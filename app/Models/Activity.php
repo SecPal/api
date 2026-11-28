@@ -11,6 +11,7 @@ namespace App\Models;
 
 use App\Models\Concerns\EnforcesTenantRouteBinding;
 use App\Relations\HistoricalActivityMorphTo;
+use Illuminate\Database\DeadlockException;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
@@ -113,7 +114,7 @@ class Activity extends SpatieActivity
         $this->organizational_unit_id = null;
     }
 
-    public static function acquireHashChainLock(int $tenantId): void
+    public static function acquireHashChainLock(int $tenantId, bool $wait = true): void
     {
         if ($tenantId < 1) {
             throw new \InvalidArgumentException('Activity hash-chain lock requires a tenant.');
@@ -125,7 +126,11 @@ class Activity extends SpatieActivity
             throw new \LogicException('Activity hash-chain lock requires an active transaction.');
         }
 
-        $connection->select('SELECT pg_advisory_xact_lock(?)', [$tenantId]);
+        if ($wait) {
+            $connection->select('SELECT pg_advisory_xact_lock(?)', [$tenantId]);
+        } elseif ($connection->scalar('SELECT pg_try_advisory_xact_lock(?)', [$tenantId]) !== true) {
+            throw new DeadlockException('The activity hash-chain transaction must be retried.', 40001);
+        }
     }
 
     /**

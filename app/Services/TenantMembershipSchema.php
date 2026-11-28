@@ -29,6 +29,7 @@ final class TenantMembershipSchema
                 $table->uuid('employee_id')->nullable();
                 $table->string('state', 16)->default('ended');
                 $table->boolean('is_suspended')->default(false);
+                $table->boolean('basis_dirty')->default(false);
                 $table->timestampTz('next_boundary_at', 6)->nullable();
 
                 $table->unique(['user_id', 'tenant_id']);
@@ -48,6 +49,8 @@ final class TenantMembershipSchema
                         CHECK (next_boundary_at IS NULL OR (state <> 'ended' AND isfinite(next_boundary_at)));
                 CREATE INDEX tenant_memberships_due
                     ON tenant_memberships (next_boundary_at, id) WHERE next_boundary_at IS NOT NULL;
+                CREATE INDEX tenant_memberships_dirty_basis
+                    ON tenant_memberships (id) WHERE basis_dirty AND user_id IS NOT NULL;
                 SQL);
         });
     }

@@ -23,15 +23,20 @@ final class AccountLifecycleFence
      * @param  positive-int  $attempts
      * @return T
      */
-    public function run(array|Closure $accounts, #[SensitiveParameter] Closure $action, int $attempts = 1): mixed
+    public function run(array|Closure $accounts, #[SensitiveParameter] Closure $action, int $attempts = 1, bool $wait = true): mixed
     {
         try {
-            return DB::transaction(static function () use ($accounts, $action): mixed {
+            return DB::transaction(static function () use ($accounts, $action, $wait): mixed {
                 try {
                     $ordered = array_unique(array_map(strtolower(...), $accounts instanceof Closure ? $accounts() : $accounts));
                     sort($ordered, SORT_STRING);
                     foreach ($ordered as $account) {
-                        DB::select('SELECT pg_advisory_xact_lock(hashtextextended(?, 0))', ['global-identity-operation:'.$account]);
+                        $lock = ['global-identity-operation:'.$account];
+                        if ($wait) {
+                            DB::select('SELECT pg_advisory_xact_lock(hashtextextended(?, 0))', $lock);
+                        } elseif (DB::scalar('SELECT pg_try_advisory_xact_lock(hashtextextended(?, 0))', $lock) !== true) {
+                            throw new DeadlockException('The account lifecycle transaction must be retried.', 40001);
+                        }
                     }
 
                     return $action($ordered);
