@@ -9,25 +9,28 @@ namespace App\Services;
 
 use App\Contracts\CustomerSiteAccess;
 use App\Exceptions\CustomerDomainDependencyConflictException;
+use App\Exceptions\CustomerSiteWriteException;
 use App\Exceptions\DuplicateResourceException;
+use App\Exceptions\TenantKeyMaintenanceException;
 use App\Models\Customer;
-use App\Models\CustomerEstablishment;
+use App\Models\Organization\CustomerEstablishment;
 use App\Models\Organization\Site;
 use App\Models\User;
-use App\Repositories\CustomerEstablishmentRepository;
 use App\Repositories\CustomerRepository;
 use App\Repositories\CustomerSiteRepository;
 use App\Support\SiteCoverage;
 use Closure;
 use DomainException;
 use Illuminate\Auth\Access\AuthorizationException;
+use Illuminate\Database\DeadlockException;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\ModelNotFoundException;
-use Illuminate\Database\QueryException;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
+use PDOException;
 use SensitiveParameter;
+use Throwable;
 
 /** Tenant-local operations consumed by the coordinated application cutover. */
 final readonly class CustomerSiteService
@@ -42,7 +45,6 @@ final readonly class CustomerSiteService
 
     public function __construct(
         private CustomerRepository $customers,
-        private CustomerEstablishmentRepository $relationships,
         private CustomerSiteRepository $sites,
         private EstablishmentService $establishments,
         private CustomerSiteAccess $access,
@@ -72,12 +74,16 @@ final readonly class CustomerSiteService
     /** @return array{access_instructions?: string|null, notes?: string|null} */
     public function internalSiteFields(User $actor, int $tenantId, Site $site): array
     {
-        if (! $site->exists || $site->trashed() || $site->tenant_id !== $tenantId || ! $this->access->allows($actor, $tenantId, 'sites.update',
-            ['customer' => $site->customer_id, 'establishment' => $site->establishment_id, 'site' => $site->id])) {
+        if (! $site->exists || $site->tenant_id !== $tenantId) {
+            return [];
+        }
+        $current = $this->sites->findSite($tenantId, $site->id);
+        if ($current === null || ! $this->access->allows($actor, $tenantId, 'sites.update',
+            ['customer' => $current->customer_id, 'establishment' => $current->establishment_id, 'site' => $current->id])) {
             return [];
         }
 
-        return ['access_instructions' => $site->access_instructions, 'notes' => $site->notes];
+        return ['access_instructions' => $current->access_instructions, 'notes' => $current->notes];
     }
 
     /** @param array<string, mixed> $attributes */
@@ -111,12 +117,7 @@ final readonly class CustomerSiteService
     {
         $this->write(function () use ($actor, $tenantId, $id): void {
             $this->authorizeTarget($actor, $tenantId, 'customers.delete', ['customer' => $id]);
-            $customer = $this->lockCustomer($tenantId, $id);
-            if ($this->customers->hasDomainDependencies($customer)) {
-                throw new CustomerDomainDependencyConflictException('The resource is still in use.');
-            }
-
-            $this->customers->delete($customer);
+            $this->customers->delete($this->lockCustomer($tenantId, $id));
         });
     }
 
@@ -131,19 +132,19 @@ final readonly class CustomerSiteService
         return $this->write(function () use ($actor, $tenantId, $customerId, $establishmentId, $attributes): CustomerEstablishment {
             $this->authorizeTarget($actor, $tenantId, 'customers.update', ['customer' => $customerId, 'establishment' => $establishmentId]);
             $this->lockActivePair($tenantId, $customerId, $establishmentId);
-            $existing = $this->relationships->lockIncludingTrashed($tenantId, $customerId, $establishmentId);
+            $existing = $this->sites->lockPair($tenantId, $customerId, $establishmentId);
             if ($existing !== null) {
                 if (! $existing->trashed()) {
                     throw new DuplicateResourceException('A matching record already exists.');
                 }
 
-                return $this->relationships->restore($existing, $this->privateFields($attributes, self::CONTACT_FIELDS, clearMissing: true));
+                return $this->sites->restoreRelationship($existing, $this->privateFields($attributes, self::CONTACT_FIELDS, clearMissing: true));
             }
 
-            return $this->relationships->create([
+            return $this->sites->createRelationship([
                 'tenant_id' => $tenantId, 'customer_id' => $customerId, 'establishment_id' => $establishmentId,
                 ...$this->privateFields($attributes, self::CONTACT_FIELDS),
-            ])->refresh();
+            ]);
         });
     }
 
@@ -157,18 +158,14 @@ final readonly class CustomerSiteService
         return $this->write(function () use ($actor, $tenantId, $id, $attributes): CustomerEstablishment {
             $relationship = $this->authorizedRelationship($actor, $tenantId, $id);
 
-            return $this->relationships->update($relationship, $this->privateFields($attributes, self::CONTACT_FIELDS));
+            return $this->sites->updateRelationship($relationship, $this->privateFields($attributes, self::CONTACT_FIELDS));
         });
     }
 
     public function deleteRelationship(User $actor, int $tenantId, string $id): void
     {
         $this->write(function () use ($actor, $tenantId, $id): void {
-            $relationship = $this->authorizedRelationship($actor, $tenantId, $id);
-            if ($this->relationships->hasSites($relationship)) {
-                throw new CustomerDomainDependencyConflictException('The resource is still in use.');
-            }
-            $this->relationships->delete($relationship);
+            $this->sites->deleteRelationship($this->authorizedRelationship($actor, $tenantId, $id));
         });
     }
 
@@ -201,7 +198,7 @@ final readonly class CustomerSiteService
     public function updateSite(User $actor, int $tenantId, string $id, #[SensitiveParameter] array $attributes): Site
     {
         return $this->write(function () use ($actor, $tenantId, $id, $attributes): Site {
-            $site = $this->sites->lockSite($tenantId, $id) ?? throw new ModelNotFoundException;
+            $site = $this->sites->findSite($tenantId, $id, lock: true) ?? throw new ModelNotFoundException;
             $this->authorizeTarget($actor, $tenantId, 'sites.update',
                 ['customer' => $site->customer_id, 'establishment' => $site->establishment_id, 'site' => $id]);
 
@@ -229,12 +226,9 @@ final readonly class CustomerSiteService
     public function deleteSite(User $actor, int $tenantId, string $id): void
     {
         $this->write(function () use ($actor, $tenantId, $id): void {
-            $site = $this->sites->lockSite($tenantId, $id) ?? throw new ModelNotFoundException;
+            $site = $this->sites->findSite($tenantId, $id, lock: true) ?? throw new ModelNotFoundException;
             $this->authorizeTarget($actor, $tenantId, 'sites.delete',
                 ['customer' => $site->customer_id, 'establishment' => $site->establishment_id, 'site' => $id]);
-            if ($this->sites->hasActiveCostCenters($site)) {
-                throw new CustomerDomainDependencyConflictException('The resource is still in use.');
-            }
             $this->sites->deleteSite($site);
         });
     }
@@ -270,7 +264,7 @@ final readonly class CustomerSiteService
     private function lockActiveRelationship(int $tenantId, string $customerId, string $establishmentId): void
     {
         $this->lockActivePair($tenantId, $customerId, $establishmentId);
-        $relationship = $this->relationships->lockIncludingTrashed($tenantId, $customerId, $establishmentId);
+        $relationship = $this->sites->lockPair($tenantId, $customerId, $establishmentId);
         if ($relationship === null || $relationship->trashed()) {
             throw $this->unavailableRelationship();
         }
@@ -312,22 +306,47 @@ final readonly class CustomerSiteService
      * @param  Closure(): T  $operation
      * @return T
      */
-    private function write(Closure $operation): mixed
+    private function write(#[SensitiveParameter] Closure $operation): mixed
     {
         try {
             return DB::transaction($operation);
-        } catch (QueryException $exception) {
-            if ((string) $exception->getCode() === '23505') {
+        } catch (AuthorizationException) {
+            throw new AuthorizationException;
+        } catch (ModelNotFoundException) {
+            throw new ModelNotFoundException;
+        } catch (DuplicateResourceException) {
+            throw new DuplicateResourceException('A matching record already exists.');
+        } catch (ValidationException $failure) {
+            throw ValidationException::withMessages($failure->errors());
+        } catch (TenantKeyMaintenanceException) {
+            throw new TenantKeyMaintenanceException;
+        } catch (PDOException $failure) {
+            $driver = $failure instanceof DeadlockException ? $failure->getPrevious() : $failure;
+            $state = (string) ($driver?->getCode() ?? $failure->getCode());
+            if ($state === '40001') {
+                throw new DeadlockException('The customer or site transaction must be retried.', 40001);
+            }
+            if ($state === '40P01' || $failure instanceof DeadlockException) {
+                throw new DeadlockException('A customer or site database deadlock was detected.');
+            }
+            if ($state === '23505') {
                 throw new DuplicateResourceException('A matching record already exists.');
             }
-            $driverMessage = $exception->errorInfo[2] ?? null;
-            if ((string) $exception->getCode() === '23514'
-                && is_string($driverMessage)
-                && str_contains($driverMessage, '"'.CustomerSiteSchema::SITE_VALIDITY.'"')) {
-                throw ValidationException::withMessages(['valid_until' => __('The end date must be on or after the start date.')]);
+            $driverMessage = $failure->errorInfo[2] ?? null;
+            if ($state === '23514' && is_string($driverMessage)) {
+                if (str_contains($driverMessage, '"'.CustomerSiteSchema::SITE_VALIDITY.'"')) {
+                    throw ValidationException::withMessages(['valid_until' => __('The end date must be on or after the start date.')]);
+                }
+                if (str_contains($driverMessage, CustomerSiteSchema::DEPENDENCY_CONFLICT)) {
+                    throw new CustomerDomainDependencyConflictException('The resource is still in use.');
+                }
             }
 
-            throw $exception;
+            throw new CustomerSiteWriteException($state);
+        } catch (Throwable) {
+            // Eloquent arguments and transaction callbacks may retain
+            // plaintext even when the outer public parameters are sensitive.
+            throw new CustomerSiteWriteException;
         }
     }
 }

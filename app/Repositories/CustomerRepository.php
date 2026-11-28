@@ -23,7 +23,7 @@ final class CustomerRepository
         Tenant::query()
             ->select('id')
             ->whereKey($tenantId)
-            ->lockForUpdate()
+            ->lock('for no key update')
             ->firstOrFail();
     }
 

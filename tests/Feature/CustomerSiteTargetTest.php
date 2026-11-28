@@ -236,6 +236,9 @@ it('preserves independent encrypted local contacts and exposes only authorized r
         ->and($edited->contact_name)->toBe('Harbour contact')
         ->and($restored->id)->toBe($second->id)
         ->and($restored->contact_name)->toBeNull();
+
+    $visible = $service->visibleRelationships($actor, $tenant)->whereHas('establishment')->sole();
+    expect($visible->establishment->id)->toBe($this->harbour);
 });
 
 it('requires a visible authorized site domain and preserves coverage reductions after branch closure', function (): void {
@@ -329,16 +332,33 @@ it('holds the customer relationship through Site creation and blocks deletion wh
     $siteData = ['name' => 'Synthetic site', 'address' => $this->address];
     $observer = DB::build(config('database.connections.pgsql'));
     $observer->statement("SET lock_timeout TO '250ms'");
+    $older = DB::build([...config('database.connections.pgsql'), 'name' => 'customer-site-old-snapshot']);
+    $older->beginTransaction();
+    $older->statement('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ');
+    expect($older->table('sites')->count())->toBe(0);
 
     try {
-        $site = DB::transaction(function () use ($actor, $tenant, $customerId, $link, $observer, $service, $siteData) {
+        [$site, $tenantLock] = DB::transaction(function () use ($actor, $tenant, $customerId, $link, $observer, $service, $siteData) {
             $site = $service->createSite($actor, $tenant, $customerId, $this->harbour, $siteData);
+            try {
+                $tenantLock = $observer->table('tenants')->where('id', $tenant)->lock('for key share')->sole()->id;
+            } catch (QueryException $failure) {
+                $tenantLock = $failure->getCode();
+            }
             expect(fn () => $observer->table('customer_establishments')->where('id', $link->id)
                 ->update(['deleted_at' => now()]))->toThrow(QueryException::class, '55P03');
 
-            return $site;
+            return [$site, $tenantLock];
         });
 
+        try {
+            $older->table('customer_establishments')->where('id', $link->id)->lockForUpdate()->sole();
+            $snapshotState = 'locked';
+        } catch (QueryException $failure) {
+            $snapshotState = $failure->getCode();
+        }
+
+        expect([$tenantLock, $snapshotState])->toBe([$tenant, '40001']);
         expect(fn () => $service->deleteRelationship($actor, $tenant, $link->id))
             ->toThrow(CustomerDomainDependencyConflictException::class, 'The resource is still in use.');
         $access->targetPermissions['sites.delete'] = [[...$target, 'site' => $site->id]];
@@ -355,6 +375,127 @@ it('holds the customer relationship through Site creation and blocks deletion wh
         expect(fn () => $service->createSite($actor, $tenant, $customerId, $this->harbour, $siteData))
             ->toThrow(ValidationException::class);
     } finally {
+        $older->rollBack();
+        $older->disconnect();
         $observer->disconnect();
     }
+});
+
+it('reads Site secrets only for the current stored domain and retains the final coverage day', function (): void {
+    $tenant = $this->tenant->id;
+    $actor = new User;
+    $customer = customerSiteInsertCustomer($tenant, 'Customer', $this->address);
+    customerSiteInsertLink($tenant, $customer, $this->harbour);
+    customerSiteInsertLink($tenant, $customer, $this->warehouse);
+    $target = ['customer' => $customer, 'establishment' => $this->harbour];
+    $access = new CustomerSiteTestAccess($actor, $tenant);
+    $access->targetPermissions['sites.create'] = [$target];
+    $this->app->instance(CustomerSiteAccess::class, $access);
+    $service = app(CustomerSiteService::class);
+    $day = now()->toDateString();
+    $this->travelTo(now()->setTime(14, 0));
+    $site = $service->createSite($actor, $tenant, $customer, $this->harbour, [
+        'name' => 'Synthetic site', 'address' => $this->address, 'valid_from' => $day, 'valid_until' => $day,
+        'access_instructions' => 'Restricted Site field',
+    ]);
+    $access->targetPermissions['sites.update'] = [[...$target, 'site' => $site->id]];
+
+    $before = $service->internalSiteFields($actor, $tenant, $site);
+    DB::table('sites')->where('tenant_id', $tenant)->where('id', $site->id)->update(['establishment_id' => $this->warehouse]);
+    $after = $service->internalSiteFields($actor, $tenant, $site);
+    expect([$site->is_expired, $before['access_instructions'] ?? null, $after])->toBe([false, 'Restricted Site field', []]);
+});
+
+it('keeps private input out of the exception chain and trace on failed encrypted writes', function (): void {
+    $tenant = $this->tenant->id;
+    $actor = new User;
+    $customer = customerSiteInsertCustomer($tenant, 'Customer', $this->address);
+    customerSiteInsertLink($tenant, $customer, $this->harbour);
+    $access = new CustomerSiteTestAccess($actor, $tenant);
+    $access->targetPermissions = [
+        'sites.create' => [['customer' => $customer, 'establishment' => $this->harbour]],
+        'customers.update' => [['customer' => $customer, 'establishment' => $this->warehouse]],
+    ];
+    $this->app->instance(CustomerSiteAccess::class, $access);
+    $service = app(CustomerSiteService::class);
+    $previous = ini_get('zend.exception_ignore_args');
+    ini_set('zend.exception_ignore_args', '0');
+    TenantKey::setKekPath(getTestKekPath().'.missing');
+
+    $marker = 'Synthetic private write value';
+    try {
+        foreach (['site', 'link'] as $kind) {
+            try {
+                if ($kind === 'site') {
+                    $service->createSite($actor, $tenant, $customer, $this->harbour, [
+                        'name' => 'Site', 'address' => $this->address, 'notes' => $marker,
+                    ]);
+                } else {
+                    $service->linkCustomer($actor, $tenant, $customer, $this->warehouse, ['phone' => $marker]);
+                }
+            } catch (RuntimeException $failure) {
+                $seen = new SplObjectStorage;
+                $containsMarker = function (mixed $value) use (&$containsMarker, $seen, $marker): bool {
+                    if (is_string($value)) {
+                        return str_contains($value, $marker);
+                    }
+                    if (is_array($value)) {
+                        return array_any($value, $containsMarker);
+                    }
+                    if ($value instanceof Closure && ! $seen->contains($value)) {
+                        $seen->attach($value);
+
+                        return $containsMarker((new ReflectionFunction($value))->getStaticVariables());
+                    }
+
+                    return false;
+                };
+
+                expect($failure->getPrevious())->toBeNull()
+                    ->and($containsMarker($failure->getMessage()))->toBeFalse()
+                    ->and($containsMarker($failure->getTrace()))->toBeFalse();
+
+                continue;
+            }
+            $this->fail('An unavailable key must abort the encrypted write.');
+        }
+    } finally {
+        TenantKey::setKekPath(getTestKekPath());
+        ini_set('zend.exception_ignore_args', $previous);
+    }
+
+    expect(DB::table('sites')->count())->toBe(0)
+        ->and(DB::table('customer_establishments')->count())->toBe(1);
+});
+
+it('invalidates older snapshots at adjacent customer and cost-center ownership boundaries', function (): void {
+    $tenant = $this->tenant->id;
+    $customer = customerSiteInsertCustomer($tenant, 'Customer', $this->address);
+    $observer = DB::build(config('database.connections.pgsql'));
+
+    try {
+        $observer->beginTransaction();
+        $observer->statement('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ');
+        expect($observer->table('customer_establishments')->count())->toBe(0);
+        customerSiteInsertLink($tenant, $customer, $this->harbour);
+        expect(fn () => $observer->table('customers')->where('id', $customer)->update(['deleted_at' => now()]))
+            ->toThrow(QueryException::class, '40001');
+        $observer->rollBack();
+
+        customerSiteInsertSite($tenant, $customer, $this->harbour, $this->address);
+        $site = DB::table('sites')->value('id');
+        $observer->beginTransaction();
+        $observer->statement('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ');
+        expect($observer->table('cost_centers')->count())->toBe(0);
+        DB::table('cost_centers')->insert(['id' => (string) Str::uuid7(), 'tenant_id' => $tenant, 'site_id' => $site,
+            'code' => 'SYNTHETIC', 'name' => 'Assigned cost center']);
+        expect(fn () => $observer->table('sites')->where('id', $site)->update(['deleted_at' => now()]))
+            ->toThrow(QueryException::class, '40001');
+    } finally {
+        $observer->rollBack();
+        $observer->disconnect();
+    }
+
+    expect(DB::table('customers')->where('id', $customer)->value('deleted_at'))->toBeNull()
+        ->and(DB::table('sites')->where('id', $site)->value('deleted_at'))->toBeNull();
 });

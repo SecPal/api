@@ -7,8 +7,7 @@ declare(strict_types=1);
 
 namespace App\Repositories;
 
-use App\Models\CostCenter;
-use App\Models\CustomerEstablishment;
+use App\Models\Organization\CustomerEstablishment;
 use App\Models\Organization\Site;
 use App\Support\SiteNumber;
 use Closure;
@@ -48,10 +47,51 @@ final class CustomerSiteRepository
             ->where('tenant_id', $tenantId)->whereKey($id)->lockForUpdate()->first() : null;
     }
 
-    public function lockSite(int $tenantId, string $id): ?Site
+    public function findSite(int $tenantId, string $id, bool $lock = false): ?Site
     {
-        return Str::isUuid($id) ? Site::query()
-            ->where('tenant_id', $tenantId)->whereKey($id)->lockForUpdate()->first() : null;
+        if (! Str::isUuid($id)) {
+            return null;
+        }
+        $query = Site::query()->where('tenant_id', $tenantId)->whereKey($id);
+
+        return ($lock ? $query->lockForUpdate() : $query)->first();
+    }
+
+    public function lockPair(int $tenantId, string $customerId, string $establishmentId): ?CustomerEstablishment
+    {
+        return CustomerEstablishment::withTrashed()
+            ->where('tenant_id', $tenantId)
+            ->where('customer_id', $customerId)
+            ->where('establishment_id', $establishmentId)
+            ->lockForUpdate()
+            ->first();
+    }
+
+    /** @param array<string, mixed> $attributes */
+    public function createRelationship(#[SensitiveParameter] array $attributes): CustomerEstablishment
+    {
+        return CustomerEstablishment::query()->create($attributes)->refresh();
+    }
+
+    /** @param array<string, mixed> $attributes */
+    public function updateRelationship(CustomerEstablishment $relationship, #[SensitiveParameter] array $attributes): CustomerEstablishment
+    {
+        $relationship->update($attributes);
+
+        return $relationship->refresh();
+    }
+
+    /** @param array<string, mixed> $attributes */
+    public function restoreRelationship(CustomerEstablishment $relationship, #[SensitiveParameter] array $attributes): CustomerEstablishment
+    {
+        $relationship->restore();
+
+        return $this->updateRelationship($relationship, $attributes);
+    }
+
+    public function deleteRelationship(CustomerEstablishment $relationship): void
+    {
+        $relationship->delete();
     }
 
     /** @param array<string, mixed> $attributes */
@@ -71,12 +111,6 @@ final class CustomerSiteRepository
         $site->update($attributes);
 
         return $site->refresh();
-    }
-
-    public function hasActiveCostCenters(Site $site): bool
-    {
-        return CostCenter::query()->where('tenant_id', $site->tenant_id)->where('site_id', $site->id)
-            ->where('is_active', true)->exists();
     }
 
     public function deleteSite(Site $site): void

@@ -10,7 +10,9 @@ namespace App\Models\Organization;
 use App\Casts\EncryptedWithDek;
 use App\Models\Concerns\HasSitePresentation;
 use App\Models\TenantEncryptedModel;
+use App\Support\SiteCoverage;
 use Carbon\CarbonImmutable;
+use Illuminate\Database\Eloquent\Casts\Attribute;
 use Illuminate\Database\Eloquent\Concerns\HasUuids;
 use Illuminate\Database\Eloquent\SoftDeletes;
 use RuntimeException;
@@ -70,6 +72,12 @@ final class Site extends TenantEncryptedModel
             ->logOnlyDirty()
             ->dontLogEmptyChanges()
             ->useLogName('site_management');
+    }
+
+    /** @return Attribute<bool, never> */
+    protected function isExpired(): Attribute
+    {
+        return Attribute::get(fn (): bool => SiteCoverage::expired($this->valid_until, now()->startOfDay()));
     }
 
     /** @param array<array-key, mixed>|null $value */
