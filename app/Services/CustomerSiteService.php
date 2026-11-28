@@ -77,23 +77,28 @@ final readonly class CustomerSiteService
         if (! $site->exists || $site->tenant_id !== $tenantId) {
             return [];
         }
-        $current = $this->sites->findSite($tenantId, $site->id);
-        if ($current === null || ! $this->access->allows($actor, $tenantId, 'sites.update',
-            ['customer' => $current->customer_id, 'establishment' => $current->establishment_id, 'site' => $current->id])) {
-            return [];
-        }
 
-        return ['access_instructions' => $current->access_instructions, 'notes' => $current->notes];
+        $read = function () use ($actor, $tenantId, $site): array {
+            $current = $this->sites->findSite($tenantId, $site->id);
+            if ($current === null || ! $this->access->allows($actor, $tenantId, 'sites.update',
+                ['customer' => $current->customer_id, 'establishment' => $current->establishment_id, 'site' => $current->id])) {
+                return [];
+            }
+
+            return ['access_instructions' => $current->access_instructions, 'notes' => $current->notes];
+        };
+
+        // Reuse the caller's transaction so its retry sees the original SQLSTATE.
+        return DB::transactionLevel() > 0 ? $read() : DB::transaction($read);
     }
 
     /** @param array<string, mixed> $attributes */
     public function createCustomer(User $actor, int $tenantId, #[SensitiveParameter] array $attributes): Customer
     {
-        return $this->write(function () use ($actor, $tenantId, $attributes): Customer {
+        return $this->write($tenantId, function () use ($actor, $tenantId, $attributes): Customer {
             if (! $this->access->allows($actor, $tenantId, 'customers.create', [])) {
                 throw new AuthorizationException;
             }
-            $this->customers->lockTenant($tenantId);
             $data = array_intersect_key($attributes, array_flip(self::CUSTOMER_FIELDS));
             $data['customer_number'] ??= $this->customers->nextCustomerNumber($tenantId);
             $data['is_active'] ??= true;
@@ -105,7 +110,7 @@ final readonly class CustomerSiteService
     /** @param array<string, mixed> $attributes */
     public function updateCustomer(User $actor, int $tenantId, string $id, #[SensitiveParameter] array $attributes): Customer
     {
-        return $this->write(function () use ($actor, $tenantId, $id, $attributes): Customer {
+        return $this->write($tenantId, function () use ($actor, $tenantId, $id, $attributes): Customer {
             $this->authorizeTarget($actor, $tenantId, 'customers.update', ['customer' => $id]);
 
             return $this->customers->update($this->lockCustomer($tenantId, $id),
@@ -115,7 +120,7 @@ final readonly class CustomerSiteService
 
     public function deleteCustomer(User $actor, int $tenantId, string $id): void
     {
-        $this->write(function () use ($actor, $tenantId, $id): void {
+        $this->write($tenantId, function () use ($actor, $tenantId, $id): void {
             $this->authorizeTarget($actor, $tenantId, 'customers.delete', ['customer' => $id]);
             $this->customers->delete($this->lockCustomer($tenantId, $id));
         });
@@ -129,7 +134,7 @@ final readonly class CustomerSiteService
         string $establishmentId,
         #[SensitiveParameter] array $attributes = [],
     ): CustomerEstablishment {
-        return $this->write(function () use ($actor, $tenantId, $customerId, $establishmentId, $attributes): CustomerEstablishment {
+        return $this->write($tenantId, function () use ($actor, $tenantId, $customerId, $establishmentId, $attributes): CustomerEstablishment {
             $this->authorizeTarget($actor, $tenantId, 'customers.update', ['customer' => $customerId, 'establishment' => $establishmentId]);
             $this->lockActivePair($tenantId, $customerId, $establishmentId);
             $existing = $this->sites->lockPair($tenantId, $customerId, $establishmentId);
@@ -155,7 +160,7 @@ final readonly class CustomerSiteService
         string $id,
         #[SensitiveParameter] array $attributes,
     ): CustomerEstablishment {
-        return $this->write(function () use ($actor, $tenantId, $id, $attributes): CustomerEstablishment {
+        return $this->write($tenantId, function () use ($actor, $tenantId, $id, $attributes): CustomerEstablishment {
             $relationship = $this->authorizedRelationship($actor, $tenantId, $id);
 
             return $this->sites->updateRelationship($relationship, $this->privateFields($attributes, self::CONTACT_FIELDS));
@@ -164,7 +169,7 @@ final readonly class CustomerSiteService
 
     public function deleteRelationship(User $actor, int $tenantId, string $id): void
     {
-        $this->write(function () use ($actor, $tenantId, $id): void {
+        $this->write($tenantId, function () use ($actor, $tenantId, $id): void {
             $this->sites->deleteRelationship($this->authorizedRelationship($actor, $tenantId, $id));
         });
     }
@@ -177,12 +182,9 @@ final readonly class CustomerSiteService
         string $establishmentId,
         #[SensitiveParameter] array $attributes,
     ): Site {
-        return $this->write(function () use ($actor, $tenantId, $customerId, $establishmentId, $attributes): Site {
+        return $this->write($tenantId, function () use ($actor, $tenantId, $customerId, $establishmentId, $attributes): Site {
             $this->authorizeTarget($actor, $tenantId, 'sites.create', ['customer' => $customerId, 'establishment' => $establishmentId]);
-            $this->customers->lockTenant($tenantId);
             $data = array_intersect_key($attributes, array_flip(self::SITE_FIELDS));
-            // Number allocation may lock a Site. Take that lock before its
-            // domain locks, matching existing Site updates.
             $data['site_number'] ??= $this->sites->nextSiteNumber($tenantId);
             $data['is_active'] ??= true;
             $this->lockActiveRelationship($tenantId, $customerId, $establishmentId);
@@ -197,7 +199,7 @@ final readonly class CustomerSiteService
     /** @param array<string, mixed> $attributes */
     public function updateSite(User $actor, int $tenantId, string $id, #[SensitiveParameter] array $attributes): Site
     {
-        return $this->write(function () use ($actor, $tenantId, $id, $attributes): Site {
+        return $this->write($tenantId, function () use ($actor, $tenantId, $id, $attributes): Site {
             $site = $this->sites->findSite($tenantId, $id, lock: true) ?? throw new ModelNotFoundException;
             $this->authorizeTarget($actor, $tenantId, 'sites.update',
                 ['customer' => $site->customer_id, 'establishment' => $site->establishment_id, 'site' => $id]);
@@ -225,7 +227,7 @@ final readonly class CustomerSiteService
 
     public function deleteSite(User $actor, int $tenantId, string $id): void
     {
-        $this->write(function () use ($actor, $tenantId, $id): void {
+        $this->write($tenantId, function () use ($actor, $tenantId, $id): void {
             $site = $this->sites->findSite($tenantId, $id, lock: true) ?? throw new ModelNotFoundException;
             $this->authorizeTarget($actor, $tenantId, 'sites.delete',
                 ['customer' => $site->customer_id, 'establishment' => $site->establishment_id, 'site' => $id]);
@@ -306,10 +308,16 @@ final readonly class CustomerSiteService
      * @param  Closure(): T  $operation
      * @return T
      */
-    private function write(#[SensitiveParameter] Closure $operation): mixed
+    private function write(int $tenantId, #[SensitiveParameter] Closure $operation): mixed
     {
         try {
-            return DB::transaction($operation);
+            return DB::transaction(function () use ($tenantId, $operation): mixed {
+                // Acquire the same tenant fence before all record locks.
+                // This also orders separately called operations in one transaction.
+                $this->sites->fenceWrites($tenantId);
+
+                return $operation();
+            });
         } catch (AuthorizationException) {
             throw new AuthorizationException;
         } catch (ModelNotFoundException) {
@@ -327,17 +335,18 @@ final readonly class CustomerSiteService
                 throw new DeadlockException('The customer or site transaction must be retried.', 40001);
             }
             if ($state === '40P01' || $failure instanceof DeadlockException) {
-                throw new DeadlockException('A customer or site database deadlock was detected.');
+                throw new DeadlockException('Database deadlock detected while saving a customer or site change.');
             }
             if ($state === '23505') {
                 throw new DuplicateResourceException('A matching record already exists.');
             }
             $driverMessage = $failure->errorInfo[2] ?? null;
             if ($state === '23514' && is_string($driverMessage)) {
-                if (str_contains($driverMessage, '"'.CustomerSiteSchema::SITE_VALIDITY.'"')) {
+                $diagnostic = explode("\n", $driverMessage, 2)[0];
+                if (str_contains($diagnostic, '"'.CustomerSiteSchema::SITE_VALIDITY.'"')) {
                     throw ValidationException::withMessages(['valid_until' => __('The end date must be on or after the start date.')]);
                 }
-                if (str_contains($driverMessage, CustomerSiteSchema::DEPENDENCY_CONFLICT)) {
+                if (str_contains($diagnostic, CustomerSiteSchema::DEPENDENCY_CONFLICT)) {
                     throw new CustomerDomainDependencyConflictException('The resource is still in use.');
                 }
             }

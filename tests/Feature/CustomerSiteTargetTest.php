@@ -16,6 +16,7 @@ use App\Services\CustomerSiteService;
 use App\Services\EstablishmentSchema;
 use App\Services\EstablishmentService;
 use Illuminate\Auth\Access\AuthorizationException;
+use Illuminate\Database\DeadlockException;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\ModelNotFoundException;
 use Illuminate\Database\QueryException;
@@ -45,8 +46,8 @@ beforeEach(function (): void {
     app(CustomerSiteSchema::class)->apply();
     app(CustomerSiteSchema::class)->constrainCostCenters();
 
-    incrementTestKekCounter();
-    TenantKey::setKekPath(getTestKekPath());
+    $this->kekPath = storage_path(TEST_KEK_BASE_PATH.'/'.$this->schema.'.key');
+    TenantKey::setKekPath($this->kekPath);
     TenantKey::generateKek();
     $this->tenant = Tenant::factory()->create();
     $this->foreign = Tenant::factory()->create();
@@ -59,7 +60,9 @@ beforeEach(function (): void {
 });
 
 afterEach(function (): void {
-    cleanupTestKekFile();
+    if (isset($this->kekPath) && is_file($this->kekPath)) {
+        unlink($this->kekPath);
+    }
     TenantKey::setKekPath(null);
     DB::purge();
     config(['database.connections.pgsql.search_path' => $this->originalSearchPath]);
@@ -404,6 +407,37 @@ it('reads Site secrets only for the current stored domain and retains the final 
     DB::table('sites')->where('tenant_id', $tenant)->where('id', $site->id)->update(['establishment_id' => $this->warehouse]);
     $after = $service->internalSiteFields($actor, $tenant, $site);
     expect([$site->is_expired, $before['access_instructions'] ?? null, $after])->toBe([false, 'Restricted Site field', []]);
+
+    DB::table('sites')->where('id', $site->id)->update(['establishment_id' => $this->harbour]);
+    $observer = DB::build([...config('database.connections.pgsql'), 'name' => 'customer-site-authoritative-read']);
+    $observer->statement("SET lock_timeout TO '250ms'");
+    try {
+        $policy = Mockery::mock(CustomerSiteAccess::class);
+        $policy->shouldReceive('allows')->once()->with($actor, $tenant, 'sites.update', [...$target, 'site' => $site->id])
+            ->andReturnUsing(function () use ($site, $observer): bool {
+                expect(fn () => $observer->table('sites')->where('id', $site->id)
+                    ->update(['establishment_id' => $this->warehouse]))->toThrow(QueryException::class, '55P03');
+
+                return true;
+            });
+        $this->app->instance(CustomerSiteAccess::class, $policy);
+        expect(app(CustomerSiteService::class)->internalSiteFields($actor, $tenant, $site)['access_instructions'])
+            ->toBe('Restricted Site field');
+
+        $attempts = 0;
+        $fields = DB::transaction(function () use ($actor, $tenant, $site, $observer, $service, &$attempts): array {
+            DB::statement('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ');
+            DB::table('sites')->where('id', $site->id)->sole();
+            if (++$attempts === 1) {
+                $observer->table('sites')->where('id', $site->id)->update(['establishment_id' => $this->warehouse]);
+            }
+
+            return $service->internalSiteFields($actor, $tenant, $site);
+        }, attempts: 2);
+        expect($attempts)->toBe(2)->and($fields)->toBe([]);
+    } finally {
+        $observer->disconnect();
+    }
 });
 
 it('keeps private input out of the exception chain and trace on failed encrypted writes', function (): void {
@@ -420,7 +454,7 @@ it('keeps private input out of the exception chain and trace on failed encrypted
     $service = app(CustomerSiteService::class);
     $previous = ini_get('zend.exception_ignore_args');
     ini_set('zend.exception_ignore_args', '0');
-    TenantKey::setKekPath(getTestKekPath().'.missing');
+    TenantKey::setKekPath($this->kekPath.'.missing');
 
     $marker = 'Synthetic private write value';
     try {
@@ -460,7 +494,7 @@ it('keeps private input out of the exception chain and trace on failed encrypted
             $this->fail('An unavailable key must abort the encrypted write.');
         }
     } finally {
-        TenantKey::setKekPath(getTestKekPath());
+        TenantKey::setKekPath($this->kekPath);
         ini_set('zend.exception_ignore_args', $previous);
     }
 
@@ -498,4 +532,151 @@ it('invalidates older snapshots at adjacent customer and cost-center ownership b
 
     expect(DB::table('customers')->where('id', $customer)->value('deleted_at'))->toBeNull()
         ->and(DB::table('sites')->where('id', $site)->value('deleted_at'))->toBeNull();
+});
+
+it('aborts a stale Site write when DEK rotation committed before the first relationship', function (): void {
+    $tenant = $this->tenant->id;
+    $actor = new User;
+    $customer = customerSiteInsertCustomer($tenant, 'Customer', $this->address);
+    $target = ['customer' => $customer, 'establishment' => $this->harbour];
+    $access = new CustomerSiteTestAccess($actor, $tenant);
+    $access->targetPermissions = ['customers.update' => [$target], 'sites.create' => [$target]];
+    $this->app->instance(CustomerSiteAccess::class, $access);
+    $service = app(CustomerSiteService::class);
+    $attributes = ['name' => 'Site', 'address' => $this->address, 'notes' => 'Protected Site note'];
+    $write = function () use ($actor, $tenant, $customer, $service, $attributes) {
+        $service->linkCustomer($actor, $tenant, $customer, $this->harbour);
+
+        return $service->createSite($actor, $tenant, $customer, $this->harbour, $attributes);
+    };
+    $rotation = DB::build([...config('database.connections.pgsql'), 'name' => 'customer-site-key-rotation']);
+
+    try {
+        expect(fn () => DB::transaction(function () use ($tenant, $rotation, $write): void {
+            DB::statement('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ');
+            $oldVersion = TenantKey::forTenant($tenant)->key_version;
+            $primary = DB::getDefaultConnection();
+            DB::setDefaultConnection($rotation->getName());
+            try {
+                expect(Artisan::call('keys:rotate-dek', ['tenant' => (string) $tenant]))->toBe(0)
+                    ->and(TenantKey::forTenant($tenant)->key_version)->toBe($oldVersion + 1);
+            } finally {
+                DB::setDefaultConnection($primary);
+            }
+            $write();
+        }))->toThrow(DeadlockException::class, 'must be retried');
+    } finally {
+        $rotation->disconnect();
+    }
+
+    expect(DB::table('sites')->count())->toBe(0)
+        ->and(DB::table('customer_establishments')->count())->toBe(0)
+        ->and(DB::transaction($write)->notes)->toBe('Protected Site note');
+});
+
+it('preserves an enclosing Laravel retry after redacting a PostgreSQL deadlock', function (): void {
+    $tenant = $this->tenant->id;
+    $actor = new User;
+    $attempts = 0;
+    $access = Mockery::mock(CustomerSiteAccess::class);
+    $access->shouldReceive('allows')->with($actor, $tenant, 'customers.create', [])->twice()
+        ->andReturnUsing(function () use (&$attempts): bool {
+            if (++$attempts === 1) {
+                DB::unprepared(<<<'SQL'
+                    DO $$ BEGIN
+                        RAISE EXCEPTION 'Synthetic deadlock detected during write' USING ERRCODE = '40P01';
+                    END $$;
+                    SQL);
+            }
+
+            return true;
+        });
+    $this->app->instance(CustomerSiteAccess::class, $access);
+    $service = app(CustomerSiteService::class);
+    $customer = DB::transaction(fn () => $service->createCustomer($actor, $tenant, [
+        'name' => 'Retry customer', 'billing_address' => $this->address,
+    ]), attempts: 2);
+
+    expect($attempts)->toBe(2)->and($customer->name)->toBe('Retry customer');
+});
+
+it('fences stale snapshots before allocating Customer and Site numbers', function (): void {
+    $tenant = $this->tenant->id;
+    $actor = new User;
+    $access = new CustomerSiteTestAccess($actor, $tenant);
+    $access->tenantPermissions = ['customers.create'];
+    $this->app->instance(CustomerSiteAccess::class, $access);
+    $service = app(CustomerSiteService::class);
+    $observer = DB::build([...config('database.connections.pgsql'), 'name' => 'customer-site-number-observer']);
+
+    $allocationState = function (Closure $write) use ($observer, $tenant): string {
+        $observer->beginTransaction();
+        try {
+            $observer->statement('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ');
+            $observer->table('tenants')->where('id', $tenant)->sole();
+            $write();
+            try {
+                $observer->table('tenants')->where('id', $tenant)->lock('for no key update')->sole();
+
+                return 'stale allocation allowed';
+            } catch (QueryException $failure) {
+                return (string) $failure->getCode();
+            }
+        } finally {
+            $observer->rollBack();
+        }
+    };
+    try {
+        $customer = $service->createCustomer($actor, $tenant, ['name' => 'First', 'billing_address' => $this->address]);
+        $target = ['customer' => $customer->id, 'establishment' => $this->harbour];
+        $access->targetPermissions['sites.create'] = [$target];
+        $access->targetPermissions['customers.update'] = [['customer' => $customer->id], $target];
+        customerSiteInsertLink($tenant, $customer->id, $this->harbour);
+
+        $master = $allocationState(fn () => $service->createCustomer($actor, $tenant, ['name' => 'Second', 'billing_address' => $this->address]));
+        $site = null;
+        $allocation = $allocationState(function () use ($service, $actor, $tenant, $customer, &$site): void {
+            $site = $service->createSite($actor, $tenant, $customer->id, $this->harbour, [
+                'name' => 'Allocated Site', 'address' => $this->address,
+            ]);
+        });
+        $access->targetPermissions['sites.update'] = [[...$target, 'site' => $site->id]];
+        $customerRenumber = $allocationState(fn () => $service->updateCustomer($actor, $tenant, $customer->id, [
+            'customer_number' => 'MANUAL-2',
+        ]));
+        $siteRenumber = $allocationState(fn () => $service->updateSite($actor, $tenant, $site->id, [
+            'site_number' => 'MANUAL-3',
+        ]));
+
+        expect([$master, $allocation, $customerRenumber, $siteRenumber])->toBe(array_fill(0, 4, '40001'));
+    } finally {
+        $observer->disconnect();
+    }
+});
+
+it('takes the common write fence before linking a Customer and keeps it through a composed Site create', function (): void {
+    $tenant = $this->tenant->id;
+    $actor = new User;
+    $customerId = customerSiteInsertCustomer($tenant, 'Customer', $this->address);
+    $target = ['customer' => $customerId, 'establishment' => $this->harbour];
+    $access = new CustomerSiteTestAccess($actor, $tenant);
+    $access->targetPermissions = ['customers.update' => [$target], 'sites.create' => [$target]];
+    $this->app->instance(CustomerSiteAccess::class, $access);
+    $service = app(CustomerSiteService::class);
+    $observer = DB::build([...config('database.connections.pgsql'), 'name' => 'customer-site-composed-writer']);
+
+    try {
+        $site = DB::transaction(function () use ($service, $actor, $tenant, $customerId, $observer) {
+            $service->linkCustomer($actor, $tenant, $customerId, $this->harbour);
+            expect(fn () => $observer->table('tenants')->where('id', $tenant)
+                ->lock('for no key update nowait')->sole())->toThrow(QueryException::class, '55P03');
+
+            return $service->createSite($actor, $tenant, $customerId, $this->harbour, [
+                'name' => 'Composed Site', 'address' => $this->address,
+            ]);
+        });
+        expect($site->customer_id)->toBe($customerId);
+    } finally {
+        $observer->disconnect();
+    }
 });
