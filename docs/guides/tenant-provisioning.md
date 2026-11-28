@@ -197,7 +197,6 @@ class ProvisionTenant extends Command
             $this->warn('⚠️  SECURITY REMINDER:');
             $this->warn('   - Store the bootstrap password securely (e.g., password manager)');
             $this->warn('   - Bootstrap user should rotate the password after first login');
-            $this->warn('   - Tenant encryption keys backed up automatically');
 
             return Command::SUCCESS;
         } catch (\Exception $e) {
@@ -683,12 +682,11 @@ class StrongPassword implements Rule
 
 ### 2. Tenant Key Backup
 
-The accepted recovery set binds the database snapshot to the exact external
-Tenant KEK identity and generation. The snapshot retains tenant ownership,
-both wrapped keys and their nonces, and the committed generation state.
-Follow [Tenant KEK recovery](../tenant-kek.md#rewrap-and-restart) and the
-[deployment recovery contract](../deployment.md) for the associated external
-key retention and isolated restore.
+Use the [Tenant KEK application interface](../tenant-kek.md#rewrap-and-restart)
+for the exact key reference required by the API. Deployment owns
+[external Tenant KEK custody](https://github.com/SecPal/deployment/blob/main/docs/architecture/production-secrets.md#tenant-kek-contract)
+and the
+[coordinated recovery inputs](https://github.com/SecPal/deployment/blob/main/docs/architecture/production-state.md#recovery-inputs-for-the-portable-layout).
 
 ### 3. Audit Logging
 
@@ -720,7 +718,7 @@ Before provisioning a new tenant:
 - [ ] Organizational structure requirements gathered
 - [ ] Initial user list prepared (roles defined)
 - [ ] Data migration plan (if migrating from another system)
-- [ ] KEK backup verified (can restore if needed)
+- [ ] Deployment recovery inputs verified under [Tenant Key Backup](#2-tenant-key-backup)
 - [ ] Monitoring and alerting configured
 
 After provisioning:
