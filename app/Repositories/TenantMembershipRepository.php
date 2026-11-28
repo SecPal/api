@@ -27,6 +27,11 @@ final class TenantMembershipRepository
         return TenantMembership::query()->where('tenant_id', $tenantId)->where('user_id', $userId)->first();
     }
 
+    public function byId(int $tenantId, string $membershipId): ?TenantMembership
+    {
+        return TenantMembership::query()->where('tenant_id', $tenantId)->whereKey($membershipId)->first();
+    }
+
     public function setEmployee(int $tenantId, string $userId, ?TenantMembership $membership, ?string $employeeId): TenantMembership
     {
         $membership ??= new TenantMembership;
@@ -46,7 +51,7 @@ final class TenantMembershipRepository
 
     public function project(TenantMembership $membership, TenantMembershipState $state, ?CarbonImmutable $boundary): TenantMembership
     {
-        $membership->forceFill(['state' => $state, 'next_boundary_at' => $boundary])->save();
+        $membership->forceFill(['state' => $state, 'next_boundary_at' => $boundary, 'basis_dirty' => false])->save();
 
         return $membership;
     }
@@ -64,7 +69,8 @@ final class TenantMembershipRepository
     /** @return Collection<int, TenantMembership> */
     public function due(CarbonImmutable $at, int $limit): Collection
     {
-        return TenantMembership::query()->where('next_boundary_at', '<=', $at->format('Y-m-d H:i:s.uP'))
+        return TenantMembership::query()->whereNotNull('user_id')
+            ->where(fn ($query) => $query->where('basis_dirty', true)->orWhere('next_boundary_at', '<=', $at->format('Y-m-d H:i:s.uP')))
             ->orderBy('next_boundary_at')->orderBy('id')->limit($limit)->get();
     }
 }

@@ -1,0 +1,274 @@
+<?php
+
+// SPDX-FileCopyrightText: 2026 SecPal Contributors
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+declare(strict_types=1);
+
+namespace App\Services\Access;
+
+use App\Enums\TenantMembershipState;
+use App\Models\AccessAssignment;
+use App\Models\Activity;
+use App\Models\TenantMembership;
+use App\Models\User;
+use App\Repositories\AccessAssignmentRepository;
+use App\Repositories\AccessScopeRepository;
+use App\Repositories\TenantMembershipRepository;
+use App\Services\GlobalIdentity\AccountLifecycleFence;
+use App\Services\TenantMembershipService;
+use Carbon\CarbonImmutable;
+use Closure;
+use Illuminate\Auth\Access\AuthorizationException;
+use Illuminate\Database\Eloquent\ModelNotFoundException;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Str;
+use InvalidArgumentException;
+use LogicException;
+
+/** Entry points for the server-resolved membership context. */
+final readonly class AccessAssignmentService
+{
+    public function __construct(
+        private TenantMembershipService $memberships,
+        private AccessGrantBasis $grants,
+        private AccessScopeRepository $scopes,
+        private AccessAssignmentRepository $assignments,
+        private TenantMembershipRepository $membershipRecords,
+        private AccountLifecycleFence $lifecycle,
+    ) {}
+
+    public function allows(TenantMembership $context, string $permission, AccessScope $scope): bool
+    {
+        $userId = $context->user_id;
+        if ($userId === null || ! AccessPermissionCatalog::applies($permission, $scope->type)) {
+            return false;
+        }
+        try {
+            return $this->lifecycle->run([$userId], function () use ($context, $userId, $permission, $scope): bool {
+                $membership = $this->memberships->reconcile($context->tenant_id, $userId);
+                $at = now()->toImmutable();
+                if ($membership->id !== $context->id || $membership->state !== TenantMembershipState::Active
+                    || ! $this->scopes->isApplicable($membership, $scope)) {
+                    return false;
+                }
+                foreach ($this->grants->effective($membership, $at) as $grant) {
+                    if ($grant->allows($permission, $scope, now()->toImmutable())) {
+                        return true;
+                    }
+                }
+
+                return false;
+            }, wait: DB::transactionLevel() === 0);
+        } catch (ModelNotFoundException) {
+            return false;
+        }
+    }
+
+    public function grant(TenantMembership $actor, TenantMembership $recipient, AccessAssignmentInput $input): AccessAssignment
+    {
+        return $this->withAuthority($actor, $recipient, function (TenantMembership $authority, CarbonImmutable $at) use ($recipient, $input): AccessAssignment {
+            $roleCeiling = $input->roleId === null ? [] : $this->assignments->rolePermissions($authority->tenant_id, $input->roleId, forIssue: true);
+            $rights = $input->permission === null ? $roleCeiling : [$input->permission];
+            if (! AccessPermissionCatalog::permitsAll($rights, $input->targets)) {
+                throw new AuthorizationException;
+            }
+            $ceiling = iterator_to_array($this->grants->effective($authority, $at), preserve_keys: false);
+            $controls = [
+                $input->roleId === null ? AccessPermissionCatalog::ASSIGN_PERMISSION : AccessPermissionCatalog::ASSIGN_ROLE,
+                AccessPermissionCatalog::ASSIGN_SCOPE,
+                ...array_map(AccessPermissionCatalog::delegationCeiling(...), $rights),
+            ];
+            $assignment = null;
+            $this->changeRecipient($recipient, function (TenantMembership $current) use ($authority, $input, $roleCeiling, $ceiling, $controls, &$assignment): void {
+                foreach ($input->targets as $scope) {
+                    if (! $this->scopes->isApplicable($current, $scope, forIssue: true)) {
+                        throw new AuthorizationException;
+                    }
+                }
+                $issuedAt = now()->toImmutable();
+                if ($input->until !== null && $input->until <= $issuedAt) {
+                    throw new AuthorizationException;
+                }
+                foreach ($input->targets as $scope) {
+                    foreach ($controls as $permission) {
+                        if (! array_any($ceiling, static fn (EffectiveAccessAssignment $grant): bool => $grant->covers($permission, $scope, $issuedAt, $input))) {
+                            throw new AuthorizationException;
+                        }
+                    }
+                }
+                $assignment = $this->assignments->issue($current, $authority->id, $input, $roleCeiling);
+            });
+            if ($assignment === null) {
+                throw new LogicException('The authorized assignment was not recorded.');
+            }
+            $this->audit($assignment, 'granted', $authority);
+
+            return $assignment;
+        });
+    }
+
+    public function revoke(TenantMembership $actor, TenantMembership $recipient, string $assignmentId): bool
+    {
+        if (! Str::isUuid($assignmentId)) {
+            throw new AuthorizationException;
+        }
+
+        return $this->withAuthority($actor, $recipient, function (TenantMembership $authority, CarbonImmutable $at) use ($recipient, $assignmentId): bool {
+            $ceiling = iterator_to_array($this->grants->effective($authority, $at), preserve_keys: false);
+            $auditEvent = null;
+            $assignment = null;
+            $this->changeRecipient($recipient, function (TenantMembership $current) use ($assignmentId, $ceiling, &$assignment, &$auditEvent): void {
+                $assignment = $this->assignments->lock($current->tenant_id, $current->id, $assignmentId) ?? throw new AuthorizationException;
+                $targets = $this->assignments->targets($assignment);
+                if ($targets === []) {
+                    throw new AuthorizationException;
+                }
+                $at = now()->toImmutable();
+                foreach ($targets as $scope) {
+                    if (! array_any($ceiling, static fn (EffectiveAccessAssignment $grant): bool => $grant->allows(AccessPermissionCatalog::REVOKE, $scope, $at))) {
+                        throw new AuthorizationException;
+                    }
+                }
+                if ($assignment->valid_until !== null && $assignment->valid_until <= $at) {
+                    if ($this->expireIfDue($assignment, $at)) {
+                        $auditEvent = 'expired';
+                    }
+                } elseif ($assignment->revoked_at === null) {
+                    $this->assignments->revoke($assignment, $at);
+                    $auditEvent = 'revoked';
+                }
+            });
+            if ($assignment !== null && $auditEvent !== null) {
+                $this->audit($assignment, $auditEvent, $auditEvent === 'revoked' ? $authority : null);
+            }
+
+            return $auditEvent === 'revoked';
+        });
+    }
+
+    /** The shared lifecycle scheduler can observe a bounded batch of expired assignments. */
+    public function recordDueExpiries(int $limit = 100): int
+    {
+        if ($limit < 1) {
+            throw new InvalidArgumentException('The expiry batch size must be positive.');
+        }
+        if (DB::transactionLevel() !== 0) {
+            throw new LogicException('Access expiry requires independent lifecycle transactions.');
+        }
+        $processed = 0;
+        foreach ($this->assignments->due(now()->toImmutable(), $limit) as $observed) {
+            $owner = $this->membershipRecords->byId($observed->tenant_id, $observed->membership_id);
+            if ($owner === null) {
+                continue;
+            }
+            try {
+                $processed += (int) DB::transaction(fn (): bool => $this->markDue($observed, $owner));
+            } catch (ModelNotFoundException) {
+                // A concurrent account removal leaves its historical row for the next sweep.
+                continue;
+            }
+        }
+
+        return $processed;
+    }
+
+    private function markDue(AccessAssignment $observed, TenantMembership $owner): bool
+    {
+        $expired = null;
+        $update = function () use ($observed, &$expired): void {
+            $assignment = $this->assignments->lock($observed->tenant_id, $observed->membership_id, $observed->id);
+            if ($assignment !== null && $this->expireIfDue($assignment, now()->toImmutable())) {
+                $expired = $assignment;
+            }
+        };
+        if ($owner->user_id === null) {
+            $update();
+        } else {
+            $this->changeRecipient($owner, $update);
+        }
+        if ($expired === null) {
+            return false;
+        }
+        $this->audit($expired, 'expired', null);
+
+        return true;
+    }
+
+    private function expireIfDue(AccessAssignment $assignment, CarbonImmutable $at): bool
+    {
+        if ($assignment->revoked_at !== null || $assignment->expiry_recorded_at !== null
+            || $assignment->valid_until === null || $assignment->valid_until > $at) {
+            return false;
+        }
+        $this->assignments->markExpiry($assignment, $at);
+
+        return true;
+    }
+
+    /**
+     * @template T
+     *
+     * @param  Closure(TenantMembership, CarbonImmutable): T  $action
+     * @return T
+     */
+    private function withAuthority(TenantMembership $actor, TenantMembership $recipient, Closure $action): mixed
+    {
+        $actorId = $actor->user_id;
+        $recipientId = $recipient->user_id;
+        if ($actorId === null || $recipientId === null || $actor->tenant_id !== $recipient->tenant_id) {
+            throw new AuthorizationException;
+        }
+
+        try {
+            // An enclosing action may already hold one account from an authorization check.
+            return $this->lifecycle->run([$actorId, $recipientId], function () use ($actor, $actorId, $action): mixed {
+                $authority = $this->memberships->reconcile($actor->tenant_id, $actorId);
+                if ($authority->id !== $actor->id || $authority->state !== TenantMembershipState::Active) {
+                    throw new AuthorizationException;
+                }
+
+                return $action($authority, now()->toImmutable());
+            }, wait: DB::transactionLevel() === 0);
+        } catch (ModelNotFoundException) {
+            throw new AuthorizationException;
+        }
+    }
+
+    /** @param Closure(TenantMembership): void $action */
+    private function changeRecipient(TenantMembership $recipient, Closure $action): void
+    {
+        $userId = $recipient->user_id ?? throw new AuthorizationException;
+        $this->memberships->change($recipient->tenant_id, $userId, static function (TenantMembership $current) use ($recipient, $action): void {
+            if ($current->id !== $recipient->id) {
+                throw new AuthorizationException;
+            }
+            $action($current);
+        });
+    }
+
+    private function audit(AccessAssignment $assignment, string $event, ?TenantMembership $actor): void
+    {
+        if (DB::scalar('SHOW transaction_isolation') !== 'read committed') {
+            throw new LogicException('Access assignment auditing requires READ COMMITTED.');
+        }
+        // Append after membership projection. Other operations may already hold the chain.
+        Activity::acquireHashChainLock($assignment->tenant_id, wait: false);
+        $logger = activity('rbac_changes')->causedByAnonymous();
+        if ($actor !== null) {
+            $logger->causedBy(User::query()->findOrFail($actor->user_id));
+        }
+        $logged = $logger->performedOn($assignment)
+            ->event('access_assignment.'.$event)->withProperties([
+                'membership_id' => $assignment->membership_id,
+                'actor_membership_id' => $actor?->id,
+            ])->tap(function ($activity) use ($assignment): void {
+                /** @var Activity $activity */
+                $activity->tenant_id = $assignment->tenant_id;
+                $activity->suppressRequestOrganizationalUnitCapture();
+            })->log('Access assignment '.$event);
+        if ($logged === null) {
+            throw new LogicException('Access assignment audit unavailable.');
+        }
+    }
+}

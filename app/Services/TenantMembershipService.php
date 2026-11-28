@@ -91,7 +91,7 @@ final readonly class TenantMembershipService
     }
 
     /**
-     * The cutover's scheduler consumes this bounded boundary re-evaluation.
+     * The cutover's scheduler re-evaluates time boundaries and invalidated grant bases.
      * Recheck each candidate under its account lock and with the current clock.
      */
     public function reconcileDue(int $limit = 100): int
@@ -116,7 +116,8 @@ final readonly class TenantMembershipService
                 }
                 $live = $this->memberships->find($observed->tenant_id, $userId);
                 $at = now()->toImmutable();
-                if ($live === null || $live->id !== $observed->id || $live->next_boundary_at === null || $live->next_boundary_at > $at) {
+                if ($live === null || $live->id !== $observed->id
+                    || (! $live->basis_dirty && ($live->next_boundary_at === null || $live->next_boundary_at > $at))) {
                     return false;
                 }
                 $this->evaluate($live, $at);

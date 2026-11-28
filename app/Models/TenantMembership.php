@@ -21,6 +21,7 @@ use Illuminate\Database\Eloquent\Model;
  * @property string|null $employee_id
  * @property TenantMembershipState $state
  * @property bool $is_suspended
+ * @property bool $basis_dirty
  * @property CarbonImmutable|null $next_boundary_at
  */
 final class TenantMembership extends Model
@@ -37,6 +38,7 @@ final class TenantMembership extends Model
         return [
             'state' => TenantMembershipState::class,
             'is_suspended' => 'boolean',
+            'basis_dirty' => 'boolean',
             'next_boundary_at' => 'immutable_datetime',
         ];
     }
