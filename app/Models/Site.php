@@ -6,8 +6,9 @@
 namespace App\Models;
 
 use App\Models\Concerns\EnforcesTenantRouteBinding;
+use App\Models\Concerns\HasSitePresentation;
+use App\Support\SiteNumber;
 use Illuminate\Database\Eloquent\Builder;
-use Illuminate\Database\Eloquent\Casts\Attribute;
 use Illuminate\Database\Eloquent\Concerns\HasUuids;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
@@ -15,7 +16,6 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\BelongsToMany;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Database\Eloquent\SoftDeletes;
-use Illuminate\Support\Facades\DB;
 use Spatie\Activitylog\Models\Concerns\LogsActivity;
 use Spatie\Activitylog\Support\LogOptions;
 
@@ -71,7 +71,7 @@ use Spatie\Activitylog\Support\LogOptions;
 class Site extends Model
 {
     /** @use HasFactory<\Database\Factories\SiteFactory> */
-    use EnforcesTenantRouteBinding, HasFactory, HasUuids, LogsActivity, SoftDeletes {
+    use EnforcesTenantRouteBinding, HasFactory, HasSitePresentation, HasUuids, LogsActivity, SoftDeletes {
         EnforcesTenantRouteBinding::resolveRouteBindingQuery insteadof HasUuids;
         HasUuids::resolveRouteBindingQuery as resolveUuidRouteBindingQuery;
     }
@@ -324,71 +324,6 @@ class Site extends Model
      */
     public static function generateSiteNumber(int $tenantId): string
     {
-        return DB::transaction(function () use ($tenantId) {
-            $year = now()->year;
-
-            /** @var self|null $latest */
-            $latest = self::withTrashed()
-                ->where('tenant_id', $tenantId)
-                ->where('site_number', 'like', "OBJ-{$year}-%")
-                ->orderBy('site_number', 'desc')
-                ->lockForUpdate()
-                ->first();
-
-            $sequence = $latest !== null
-                ? ((int) substr($latest->site_number, -4)) + 1
-                : 1;
-
-            return sprintf('OBJ-%d-%04d', $year, $sequence);
-        });
-    }
-
-    /**
-     * Get the full formatted address as a string.
-     *
-     * Combines the street line, postal code, and city from the address array
-     * into a single comma-separated string.
-     *
-     * @return Attribute<string, never>
-     */
-    protected function fullAddress(): Attribute
-    {
-        return Attribute::make(
-            get: function (): string {
-                if (! is_array($this->address)) {
-                    return '';
-                }
-
-                $street = $this->address['street'] ?? null;
-                $houseNumber = $this->address['house_number'] ?? null;
-                $streetLine = trim(
-                    (is_string($street) ? $street : '').' '.(is_string($houseNumber) ? $houseNumber : '')
-                );
-
-                /** @var array<int, string> $parts */
-                $parts = array_values(array_filter([
-                    $streetLine,
-                    $this->address['postal_code'] ?? null,
-                    $this->address['city'] ?? null,
-                ], static fn (mixed $part): bool => is_string($part) && $part !== ''));
-
-                return implode(', ', $parts);
-            }
-        );
-    }
-
-    /**
-     * Check if the site validity period has expired.
-     *
-     * A site is considered expired if:
-     * - valid_until is set AND is in the past
-     *
-     * @return Attribute<bool, never>
-     */
-    protected function isExpired(): Attribute
-    {
-        return Attribute::make(
-            get: fn (): bool => $this->valid_until !== null && $this->valid_until->isPast()
-        );
+        return SiteNumber::next($tenantId);
     }
 }

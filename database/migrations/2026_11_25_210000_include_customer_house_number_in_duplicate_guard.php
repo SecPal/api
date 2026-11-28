@@ -5,6 +5,7 @@
 
 declare(strict_types=1);
 
+use App\Support\CustomerDuplicateGuard;
 use Illuminate\Database\Migrations\Migration;
 use Illuminate\Support\Facades\DB;
 
@@ -13,15 +14,15 @@ return new class extends Migration
     public function up(): void
     {
         DB::statement('DROP INDEX customers_tenant_legal_entity_name_address_normalized_unique');
-        DB::statement(<<<'SQL'
+        DB::statement(sprintf(<<<'SQL'
             CREATE UNIQUE INDEX customers_tenant_legal_entity_name_address_normalized_unique
             ON customers (
                 tenant_id,
                 legal_entity_id,
                 name_billing_address_normalized,
-                (regexp_replace(lower(COALESCE(billing_address->>'house_number', '')), '[[:space:]]+', '', 'g'))
+                %s
             )
-            SQL);
+            SQL, CustomerDuplicateGuard::NORMALIZED_HOUSE_NUMBER));
     }
 
     public function down(): void
