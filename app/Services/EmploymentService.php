@@ -18,7 +18,6 @@ use DateTimeInterface;
 use Illuminate\Database\DeadlockException;
 use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Database\Eloquent\ModelNotFoundException;
-use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Validator;
 use Illuminate\Support\Str;
 use Illuminate\Validation\Rule;
@@ -33,6 +32,7 @@ final readonly class EmploymentService
     public function __construct(
         private EmploymentRepository $employment,
         private TenantKekRegistry $keys,
+        private TenantMembershipService $memberships,
     ) {}
 
     /** @param array<string, mixed> $conditions */
@@ -45,19 +45,22 @@ final readonly class EmploymentService
         #[SensitiveParameter] array $conditions,
     ): EmploymentPeriod {
         return $this->writeConditions($evidenceId, $conditions, null, function (#[SensitiveParameter] array $conditions) use ($tenantId, $employeeId, $from, $until, $evidenceId): EmploymentPeriod {
-            $this->employment->lockEmployee($tenantId, $employeeId);
-            $initialTermsId = (string) Str::uuid7();
-            $period = $this->employment->createPeriod([
-                'tenant_id' => $tenantId,
-                'employee_id' => $employeeId,
-                'valid_from' => $from,
-                'valid_until' => $until,
-                'end_evidence_id' => $until === null ? null : $evidenceId,
-                'initial_terms_id' => $initialTermsId,
-            ]);
-            $this->employment->appendTerms($initialTermsId, $period, $from, $evidenceId, $conditions, null);
+            return $this->memberships->changeEmployment($tenantId, $employeeId, fn (): EmploymentPeriod => $this->keys->withLease(
+                function () use ($tenantId, $employeeId, $from, $until, $evidenceId, $conditions): EmploymentPeriod {
+                    $initialTermsId = (string) Str::uuid7();
+                    $period = $this->employment->createPeriod([
+                        'tenant_id' => $tenantId,
+                        'employee_id' => $employeeId,
+                        'valid_from' => $from,
+                        'valid_until' => $until,
+                        'end_evidence_id' => $until === null ? null : $evidenceId,
+                        'initial_terms_id' => $initialTermsId,
+                    ]);
+                    $this->employment->appendTerms($initialTermsId, $period, $from, $evidenceId, $conditions, null);
 
-            return $period;
+                    return $period;
+                },
+            ));
         });
     }
 
@@ -71,9 +74,15 @@ final readonly class EmploymentService
         ?string $replacesId = null,
     ): EmploymentTermsVersion {
         return $this->writeConditions($evidenceId, $conditions, $replacesId, function (#[SensitiveParameter] array $conditions) use ($tenantId, $periodId, $from, $evidenceId, $replacesId): EmploymentTermsVersion {
-            $period = $this->employment->lockPeriod($tenantId, $periodId);
+            $employeeId = $this->employment->employeeForPeriod($tenantId, $periodId);
 
-            return $this->employment->appendTerms((string) Str::uuid7(), $period, $from, $evidenceId, $conditions, $replacesId);
+            return $this->memberships->changeEmployment($tenantId, $employeeId, fn (): EmploymentTermsVersion => $this->keys->withLease(
+                function () use ($tenantId, $periodId, $from, $evidenceId, $conditions, $replacesId): EmploymentTermsVersion {
+                    $period = $this->employment->lockPeriod($tenantId, $periodId);
+
+                    return $this->employment->appendTerms((string) Str::uuid7(), $period, $from, $evidenceId, $conditions, $replacesId);
+                },
+            ), requiredActive: false);
         });
     }
 
@@ -82,11 +91,13 @@ final readonly class EmploymentService
     {
         Validator::make(['evidence_id' => $evidenceId], ['evidence_id' => ['required', 'uuid']])->validate();
 
-        return DB::transaction(function () use ($tenantId, $periodId, $until, $evidenceId): EmploymentPeriod {
+        $employeeId = $this->employment->employeeForPeriod($tenantId, $periodId);
+
+        return $this->memberships->changeEmployment($tenantId, $employeeId, function () use ($tenantId, $periodId, $until, $evidenceId): EmploymentPeriod {
             $period = $this->employment->lockPeriod($tenantId, $periodId);
 
             return $this->employment->end($period, $until, $evidenceId);
-        });
+        }, requiredActive: false);
     }
 
     /** Resolve applicable terms. Pin the returned version ID to replay prior decisions. */
@@ -132,7 +143,7 @@ final readonly class EmploymentService
         try {
             $conditions = $this->validateTerms($evidenceId, $conditions, $replacesId);
 
-            return $this->keys->withLease(fn () => $operation($conditions));
+            return $operation($conditions);
         } catch (ValidationException $failure) {
             throw ValidationException::withMessages($failure->errors());
         } catch (TenantKeyMaintenanceException) {
