@@ -8,7 +8,7 @@ namespace App\Services;
 use App\Models\Site;
 use App\Models\SiteAssignment;
 use App\Repositories\DomainAccessRepository;
-use Carbon\CarbonInterface;
+use App\Support\SiteCoverage;
 
 class OrganizationalUnitAssignmentService
 {
@@ -20,16 +20,7 @@ class OrganizationalUnitAssignmentService
         $updatedSite = clone $site;
         $updatedSite->fill($validated);
 
-        if (! $this->siteHasCurrentOrFutureCoverage($updatedSite)) {
-            return false;
-        }
-
-        if (! $this->siteHasCurrentOrFutureCoverage($site)) {
-            return true;
-        }
-
-        return $this->startsCoverageEarlier($site->valid_from, $updatedSite->valid_from)
-            || $this->endsCoverageLater($site->valid_until, $updatedSite->valid_until);
+        return SiteCoverage::siteExpands($site, $updatedSite);
     }
 
     /** @param array<string, mixed> $validated */
@@ -38,13 +29,7 @@ class OrganizationalUnitAssignmentService
         $updatedAssignment = clone $assignment;
         $updatedAssignment->fill($validated);
 
-        if (! $this->assignmentHasCurrentOrFutureCoverage($updatedAssignment)) {
-            return false;
-        }
-
-        return $this->startsCoverageEarlier($assignment->valid_from, $updatedAssignment->valid_from)
-            || $this->endsCoverageLater($assignment->valid_until, $updatedAssignment->valid_until)
-            || ($assignment->role !== $updatedAssignment->role);
+        return SiteCoverage::assignmentExpands($assignment, $updatedAssignment);
     }
 
     public function siteAcceptsAssignments(?Site $site): bool
@@ -78,40 +63,5 @@ class OrganizationalUnitAssignmentService
             $legalEntityId,
             $establishmentId,
         );
-    }
-
-    private function startsCoverageEarlier(?CarbonInterface $currentValidFrom, ?CarbonInterface $updatedValidFrom): bool
-    {
-        $today = now()->startOfDay();
-        $currentStart = $currentValidFrom?->greaterThan($today) ? $currentValidFrom : $today;
-        $updatedStart = $updatedValidFrom?->greaterThan($today) ? $updatedValidFrom : $today;
-
-        return $updatedStart->lessThan($currentStart);
-    }
-
-    private function endsCoverageLater(?CarbonInterface $currentValidUntil, ?CarbonInterface $updatedValidUntil): bool
-    {
-        if ($currentValidUntil === null) {
-            return false;
-        }
-
-        if ($updatedValidUntil === null) {
-            return true;
-        }
-
-        return ! $updatedValidUntil->lessThan(now()->startOfDay())
-            && $updatedValidUntil->greaterThan($currentValidUntil);
-    }
-
-    private function siteHasCurrentOrFutureCoverage(Site $site): bool
-    {
-        return $site->is_active
-            && ($site->valid_until === null || ! $site->valid_until->lessThan(now()->startOfDay()));
-    }
-
-    private function assignmentHasCurrentOrFutureCoverage(SiteAssignment $assignment): bool
-    {
-        return $assignment->valid_until === null
-            || ! $assignment->valid_until->lessThan(now()->startOfDay());
     }
 }
