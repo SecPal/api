@@ -1,0 +1,70 @@
+<?php
+
+// SPDX-FileCopyrightText: 2026 SecPal Contributors
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+declare(strict_types=1);
+
+namespace App\Repositories;
+
+use App\Enums\TenantMembershipState;
+use App\Models\TenantMembership;
+use Carbon\CarbonImmutable;
+use Illuminate\Database\Eloquent\Collection;
+use Illuminate\Support\Facades\DB;
+
+final class TenantMembershipRepository
+{
+    public function fenceUser(string $userId): bool
+    {
+        // Advance the database row version without changing account data.
+        // Older repeatable-read snapshots cannot cross a committed basis change.
+        return DB::table('users')->where('id', $userId)->update(['updated_at' => DB::raw('updated_at')]) === 1;
+    }
+
+    public function find(int $tenantId, string $userId): ?TenantMembership
+    {
+        return TenantMembership::query()->where('tenant_id', $tenantId)->where('user_id', $userId)->first();
+    }
+
+    public function setEmployee(int $tenantId, string $userId, ?TenantMembership $membership, ?string $employeeId): TenantMembership
+    {
+        $membership ??= new TenantMembership;
+        $membership->forceFill([
+            'tenant_id' => $tenantId,
+            'user_id' => $userId,
+            'employee_id' => $employeeId,
+        ])->save();
+
+        return $membership->refresh();
+    }
+
+    public function setSuspended(TenantMembership $membership, bool $suspended): void
+    {
+        $membership->forceFill(['is_suspended' => $suspended])->save();
+    }
+
+    public function project(TenantMembership $membership, TenantMembershipState $state, ?CarbonImmutable $boundary): TenantMembership
+    {
+        $membership->forceFill(['state' => $state, 'next_boundary_at' => $boundary])->save();
+
+        return $membership;
+    }
+
+    /** @return list<string> */
+    public function usersForEmployee(int $tenantId, string $employeeId): array
+    {
+        /** @var list<string> $users */
+        $users = TenantMembership::query()->where('tenant_id', $tenantId)->where('employee_id', $employeeId)
+            ->whereNotNull('user_id')->orderBy('user_id')->pluck('user_id')->all();
+
+        return $users;
+    }
+
+    /** @return Collection<int, TenantMembership> */
+    public function due(CarbonImmutable $at, int $limit): Collection
+    {
+        return TenantMembership::query()->where('next_boundary_at', '<=', $at->format('Y-m-d H:i:s.uP'))
+            ->orderBy('next_boundary_at')->orderBy('id')->limit($limit)->get();
+    }
+}

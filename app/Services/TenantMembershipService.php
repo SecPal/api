@@ -1,0 +1,243 @@
+<?php
+
+// SPDX-FileCopyrightText: 2026 SecPal Contributors
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+declare(strict_types=1);
+
+namespace App\Services;
+
+use App\Contracts\TenantMembershipGrantBasis;
+use App\Enums\TenantMembershipState;
+use App\Models\Employee;
+use App\Models\TenantMembership;
+use App\Models\User;
+use App\Repositories\EmploymentRepository;
+use App\Repositories\TenantMembershipRepository;
+use App\Services\GlobalIdentity\AccountLifecycleFence;
+use Carbon\CarbonImmutable;
+use Closure;
+use Illuminate\Database\DeadlockException;
+use Illuminate\Database\Eloquent\ModelNotFoundException;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Str;
+use InvalidArgumentException;
+use LogicException;
+
+/** Lifecycle persistence for callers with an independently authorized Tenant and action. */
+final readonly class TenantMembershipService
+{
+    public function __construct(
+        private TenantMembershipRepository $memberships,
+        private EmploymentRepository $employment,
+        private AccountLifecycleFence $lifecycle,
+        private TenantMembershipGrantBasis $grants,
+    ) {}
+
+    /** A null Employee explicitly removes the live link. */
+    public function link(int $tenantId, string $userId, ?string $employeeId): TenantMembership
+    {
+        $userId = $this->accountId($userId);
+        $employeeId = $employeeId === null ? null : strtolower($employeeId);
+
+        return $this->forAccount($userId, function () use ($tenantId, $userId, $employeeId): TenantMembership {
+            $existing = $this->memberships->find($tenantId, $userId);
+            $employees = array_unique(array_filter([$existing?->employee_id, $employeeId], static fn (?string $id): bool => $id !== null));
+            sort($employees, SORT_STRING);
+            foreach ($employees as $id) {
+                $this->employment->lockEmployee($tenantId, $id, requiredActive: $id === $employeeId);
+            }
+
+            $membership = $this->memberships->setEmployee($tenantId, $userId, $existing, $employeeId);
+
+            return $this->evaluate($membership, now()->toImmutable());
+        });
+    }
+
+    public function setSuspended(int $tenantId, string $userId, bool $suspended): TenantMembership
+    {
+        return $this->change($tenantId, $userId, function (TenantMembership $membership) use ($suspended): void {
+            $this->memberships->setSuspended($membership, $suspended);
+        });
+    }
+
+    /**
+     * Re-evaluate after a participating mutation of the membership's bases.
+     * Grant writes and their derived state commit together.
+     *
+     * @param  Closure(TenantMembership): void  $update
+     */
+    public function change(int $tenantId, string $userId, Closure $update): TenantMembership
+    {
+        $userId = $this->accountId($userId);
+
+        return $this->forAccount($userId, function () use ($tenantId, $userId, $update): TenantMembership {
+            $membership = $this->memberships->find($tenantId, $userId) ?? throw new ModelNotFoundException;
+            $update($membership);
+
+            return $this->evaluate($membership->refresh(), now()->toImmutable());
+        });
+    }
+
+    /** Use a fresh reconciliation when deciding whether a context is active. */
+    public function reconcile(int $tenantId, string $userId): TenantMembership
+    {
+        $userId = $this->accountId($userId);
+
+        return $this->forAccount($userId, fn (): TenantMembership => $this->evaluate(
+            $this->memberships->find($tenantId, $userId) ?? throw new ModelNotFoundException,
+            now()->toImmutable(),
+        ));
+    }
+
+    /**
+     * The cutover's scheduler consumes this bounded boundary re-evaluation.
+     * Recheck each candidate under its account lock and with the current clock.
+     */
+    public function reconcileDue(int $limit = 100): int
+    {
+        if ($limit < 1) {
+            throw new InvalidArgumentException('The due membership batch size must be positive.');
+        }
+        if (DB::transactionLevel() !== 0) {
+            throw new LogicException('Due memberships require independent account transactions.');
+        }
+
+        $processed = 0;
+        foreach ($this->memberships->due(now()->toImmutable(), $limit) as $observed) {
+            $userId = $observed->user_id;
+            if ($userId === null) {
+                continue;
+            }
+
+            $processed += (int) $this->lifecycle->run([$userId], function () use ($observed, $userId): bool {
+                if (! $this->memberships->fenceUser($userId)) {
+                    return false;
+                }
+                $live = $this->memberships->find($observed->tenant_id, $userId);
+                $at = now()->toImmutable();
+                if ($live === null || $live->id !== $observed->id || $live->next_boundary_at === null || $live->next_boundary_at > $at) {
+                    return false;
+                }
+                $this->evaluate($live, $at);
+
+                return true;
+            });
+        }
+
+        return $processed;
+    }
+
+    /**
+     * Tenant-spanning mutation seam for callers that must recheck current
+     * and future bases before credential or identity changes.
+     *
+     * @template T
+     *
+     * @param  Closure(): T  $action
+     * @return T
+     */
+    public function forAccount(string $userId, Closure $action): mixed
+    {
+        $userId = $this->accountId($userId);
+
+        return $this->lifecycle->run([$userId], function () use ($userId, $action): mixed {
+            if (! $this->memberships->fenceUser($userId)) {
+                throw (new ModelNotFoundException)->setModel(User::class);
+            }
+
+            return $action();
+        });
+    }
+
+    /**
+     * Discover the linked accounts without record locks. A change of the
+     * observed links causes a retry from discovery, never an inverse lock order.
+     *
+     * @template T
+     *
+     * @param  Closure(): T  $write
+     * @return T
+     */
+    public function changeEmployment(int $tenantId, string $employeeId, Closure $write, bool $requiredActive = true): mixed
+    {
+        if (! Str::isUuid($employeeId)) {
+            throw (new ModelNotFoundException)->setModel(Employee::class);
+        }
+
+        return $this->lifecycle->run(
+            fn (): array => $this->memberships->usersForEmployee($tenantId, $employeeId),
+            function (array $accounts) use ($tenantId, $employeeId, $write, $requiredActive): mixed {
+                foreach ($accounts as $account) {
+                    if (! $this->memberships->fenceUser($account)) {
+                        throw new DeadlockException('The employment membership transaction must be retried.', 40001);
+                    }
+                }
+                $this->employment->lockEmployee($tenantId, $employeeId, $requiredActive);
+                if ($this->memberships->usersForEmployee($tenantId, $employeeId) !== $accounts) {
+                    throw new DeadlockException('The employment membership transaction must be retried.', 40001);
+                }
+
+                $result = $write();
+                $at = now()->toImmutable();
+                foreach ($accounts as $account) {
+                    $membership = $this->memberships->find($tenantId, $account) ?? throw new LogicException('Locked membership is unavailable.');
+                    $this->evaluate($membership, $at);
+                }
+
+                return $result;
+            },
+            attempts: 2,
+        );
+    }
+
+    private function evaluate(TenantMembership $membership, CarbonImmutable $at): TenantMembership
+    {
+        $current = false;
+        $boundary = null;
+        foreach ($this->intervals($membership, $at) as ['from' => $from, 'until' => $until]) {
+            if ($until !== null && $until <= $from) {
+                throw new LogicException('Invalid membership basis interval.');
+            }
+            if ($until !== null && $until <= $at) {
+                continue;
+            }
+            $current = $current || $from <= $at;
+            $next = $from > $at ? $from : $until;
+            if ($next !== null && ($boundary === null || $next < $boundary)) {
+                $boundary = $next;
+            }
+        }
+        $state = match (true) {
+            ! $current && $boundary === null => TenantMembershipState::Ended,
+            $membership->is_suspended => TenantMembershipState::Suspended,
+            $current => TenantMembershipState::Active,
+            default => TenantMembershipState::Planned,
+        };
+
+        return $this->memberships->project($membership, $state, $boundary);
+    }
+
+    /** @return iterable<array{from: CarbonImmutable, until: ?CarbonImmutable}> */
+    private function intervals(TenantMembership $membership, CarbonImmutable $at): iterable
+    {
+        if ($membership->employee_id !== null) {
+            foreach ($this->employment->basis($membership->tenant_id, $membership->employee_id, $at) as $period) {
+                if ($period !== null) {
+                    yield ['from' => $period->valid_from, 'until' => $period->valid_until];
+                }
+            }
+        }
+
+        yield from $this->grants->intervals($membership, $at);
+    }
+
+    private function accountId(string $id): string
+    {
+        if (! Str::isUuid($id)) {
+            throw (new ModelNotFoundException)->setModel(User::class);
+        }
+
+        return strtolower($id);
+    }
+}

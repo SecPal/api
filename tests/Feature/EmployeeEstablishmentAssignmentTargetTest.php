@@ -5,6 +5,7 @@
 
 declare(strict_types=1);
 
+use App\Contracts\TenantMembershipGrantBasis;
 use App\Models\Employee;
 use App\Models\EmployeeDocument;
 use App\Models\Employment\EmploymentPeriod;
@@ -16,6 +17,7 @@ use App\Services\EmploymentSchema;
 use App\Services\EmploymentService;
 use App\Services\EstablishmentSchema;
 use App\Services\EstablishmentService;
+use App\Services\TenantMembershipSchema;
 use Carbon\CarbonImmutable;
 use Illuminate\Database\Eloquent\ModelNotFoundException;
 use Illuminate\Database\Events\QueryExecuted;
@@ -49,6 +51,8 @@ beforeEach(function (): void {
     DB::statement('DROP TABLE establishments CASCADE');
     app(EstablishmentSchema::class)->apply();
     app(EmploymentSchema::class)->apply();
+    app(TenantMembershipSchema::class)->apply();
+    $this->app->instance(TenantMembershipGrantBasis::class, Mockery::mock(TenantMembershipGrantBasis::class));
     app(EmployeeEstablishmentAssignmentSchema::class)->apply();
 
     $this->establishments = app(EstablishmentService::class);

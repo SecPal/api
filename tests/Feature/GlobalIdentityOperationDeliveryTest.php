@@ -8,6 +8,7 @@ declare(strict_types=1);
 use App\Exceptions\GlobalIdentityKeyException;
 use App\Jobs\DeliverGlobalIdentityOperation;
 use App\Models\GlobalIdentityOperation;
+use App\Services\GlobalIdentity\AccountLifecycleFence;
 use App\Services\GlobalIdentity\FileGlobalIdentityRootProvider;
 use App\Services\GlobalIdentity\GlobalIdentityDeliveryOutcome as Outcome;
 use App\Services\GlobalIdentity\GlobalIdentityDeliveryRenderer;
@@ -51,6 +52,7 @@ beforeEach(function (): void {
         app(App\Services\GlobalIdentity\GlobalIdentityOperationCodec::class),
         $this->subject,
         app(App\Services\GlobalIdentity\GlobalEmailRepository::class),
+        app(AccountLifecycleFence::class),
     );
     $this->transport = new SyntheticIdentityTransport;
     $this->renderer = new SyntheticIdentityRenderer;

@@ -12,19 +12,51 @@ use App\Models\Employment\EmploymentPeriod;
 use App\Models\Employment\EmploymentPeriodEnd;
 use App\Models\Employment\EmploymentTermsVersion;
 use DateTimeInterface;
+use Illuminate\Database\DeadlockException;
 use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\ModelNotFoundException;
 use Illuminate\Database\Query\Builder;
+use Illuminate\Database\QueryException;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 use SensitiveParameter;
 
 final class EmploymentRepository
 {
-    public function lockEmployee(int $tenantId, string $employeeId): void
+    public function lockEmployee(int $tenantId, string $employeeId, bool $requiredActive = true): void
     {
         $this->requireUuid($employeeId, Employee::class);
-        Employee::query()->where('tenant_id', $tenantId)->whereKey($employeeId)->lockForUpdate()->firstOrFail(['id']);
+        $query = DB::table('employees')->where('tenant_id', $tenantId)->where('id', $employeeId);
+        if ($requiredActive) {
+            $query->whereNull('deleted_at');
+        }
+
+        try {
+            // Account locks are already held. An existing Employee writer may
+            // acquire the account lock next, so never wait in the opposite order.
+            $employee = (clone $query)->lock('for no key update nowait')->first(['id']);
+        } catch (QueryException $failure) {
+            if ((string) $failure->getCode() === '55P03') {
+                throw new DeadlockException('The employment owner transaction must be retried.', 40001);
+            }
+
+            throw $failure;
+        }
+        if ($employee === null) {
+            throw (new ModelNotFoundException)->setModel(Employee::class);
+        }
+
+        // Membership link changes and employment writes share this row fence.
+        $query->update(['updated_at' => DB::raw('updated_at')]);
+    }
+
+    public function employeeForPeriod(int $tenantId, string $periodId): string
+    {
+        $this->requireUuid($periodId, EmploymentPeriod::class);
+
+        return EmploymentPeriod::query()->where('tenant_id', $tenantId)->whereKey($periodId)
+            ->firstOrFail(['employee_id'])->employee_id;
     }
 
     public function lockPeriod(int $tenantId, string $periodId): EmploymentPeriod

@@ -5,6 +5,7 @@
 
 declare(strict_types=1);
 
+use App\Contracts\TenantMembershipGrantBasis;
 use App\Exceptions\EmploymentTermsWriteException;
 use App\Models\Employee;
 use App\Models\EmployeeDocument;
@@ -14,6 +15,7 @@ use App\Models\TenantKey;
 use App\Models\User;
 use App\Services\EmploymentSchema;
 use App\Services\EmploymentService;
+use App\Services\TenantMembershipSchema;
 use Carbon\CarbonImmutable;
 use Illuminate\Database\Eloquent\ModelNotFoundException;
 use Illuminate\Database\QueryException;
@@ -35,6 +37,8 @@ beforeEach(function (): void {
     expect(Artisan::call('migrate', ['--force' => true]))->toBe(0)
         ->and(Schema::hasTable('employment_periods'))->toBeFalse();
     app(EmploymentSchema::class)->apply();
+    app(TenantMembershipSchema::class)->apply();
+    $this->app->instance(TenantMembershipGrantBasis::class, Mockery::mock(TenantMembershipGrantBasis::class));
     incrementTestKekCounter();
     TenantKey::setKekPath(getTestKekPath());
     TenantKey::generateKek();

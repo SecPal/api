@@ -28,6 +28,7 @@ final readonly class GlobalIdentityOperationService
         private GlobalIdentityOperationCodec $codec,
         private GlobalIdentityOperationSubject $subject,
         private GlobalEmailRepository $email,
+        private AccountLifecycleFence $lifecycle,
     ) {}
 
     /**
@@ -38,7 +39,7 @@ final readonly class GlobalIdentityOperationService
      */
     public function forAccount(string $userId, Closure $action): mixed
     {
-        return $this->forAccounts([$userId], $action);
+        return $this->lifecycle->run([$userId], $action);
     }
 
     /**
@@ -55,29 +56,10 @@ final readonly class GlobalIdentityOperationService
     {
         $accounts = $observed->map(static fn (GlobalIdentityOperation $operation): ?string => $operation->user_id)
             ->filter(static fn (?string $account): bool => $account !== null)->unique()->values()->all();
-        sort($accounts, SORT_STRING);
 
-        return $this->forAccounts($accounts, static fn (): mixed => $action(
+        return $this->lifecycle->run(array_values($accounts), static fn (): mixed => $action(
             GlobalIdentityOperation::query()->whereKey($observed->modelKeys())->orderBy('id')->lockForUpdate()->get(),
         ));
-    }
-
-    /**
-     * @template T
-     *
-     * @param  list<string>  $accounts
-     * @param  Closure(): T  $action
-     * @return T
-     */
-    private function forAccounts(array $accounts, Closure $action): mixed
-    {
-        return DB::transaction(static function () use ($accounts, $action): mixed {
-            foreach ($accounts as $account) {
-                DB::select('SELECT pg_advisory_xact_lock(hashtextextended(?, 0))', ['global-identity-operation:'.$account]);
-            }
-
-            return $action();
-        });
     }
 
     public function create(
