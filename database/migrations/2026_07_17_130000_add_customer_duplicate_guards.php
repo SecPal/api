@@ -5,6 +5,7 @@
 
 declare(strict_types=1);
 
+use App\Support\CustomerDuplicateGuard;
 use Illuminate\Database\Migrations\Migration;
 use Illuminate\Database\Query\Builder;
 use Illuminate\Support\Facades\DB;
@@ -29,19 +30,7 @@ return new class extends Migration
             );
         }
 
-        DB::statement(<<<'SQL'
-            ALTER TABLE customers
-            ADD COLUMN vat_id_normalized text GENERATED ALWAYS AS (
-                NULLIF(regexp_replace(lower(btrim(COALESCE(vat_id, ''))), '[^[:alnum:]]+', '', 'g'), '')
-            ) STORED,
-            ADD COLUMN name_billing_address_normalized text GENERATED ALWAYS AS (
-                regexp_replace(lower(btrim(name)), '[[:space:]]+', ' ', 'g') || '|' ||
-                regexp_replace(lower(btrim(billing_address->>'street')), '[[:space:]]+', ' ', 'g') || '|' ||
-                regexp_replace(lower(btrim(billing_address->>'city')), '[[:space:]]+', ' ', 'g') || '|' ||
-                regexp_replace(lower(btrim(billing_address->>'postal_code')), '[[:space:]]+', ' ', 'g') || '|' ||
-                regexp_replace(lower(btrim(billing_address->>'country')), '[[:space:]]+', ' ', 'g')
-            ) STORED
-            SQL);
+        CustomerDuplicateGuard::addNormalizedColumns();
 
         DB::statement(<<<'SQL'
             ALTER TABLE customer_establishments

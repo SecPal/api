@@ -55,8 +55,10 @@ abstract class TenantEncryptedModel extends Model
         $saved = app(TenantKekRegistry::class)->withLease(function () use ($persist): bool {
             if ($this->tenantDekWrite !== null) {
                 $tenant = Tenant::parseId($this->getAttribute('tenant_id'));
+                // A locking read rejects a snapshot that predates a committed
+                // DEK change, even when the encryption read that same snapshot.
                 if ($tenant !== $this->tenantDekWrite['tenant']
-                    || TenantKey::forTenant($tenant)->key_version !== $this->tenantDekWrite['version']) {
+                    || TenantKey::query()->where('tenant_id', $tenant)->sharedLock()->value('key_version') !== $this->tenantDekWrite['version']) {
                     throw new RuntimeException('Tenant DEK changed before persistence.');
                 }
             }
