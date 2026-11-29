@@ -456,8 +456,12 @@ podman exec "$client" php -r '
         requireSmoke(is_array($document) && array_keys($document) === ["id"], "document-response-shape");
         [$status, $body, $headers] = probe($path, headers: ["Authorization: Bearer ".$argv[2]]);
         $metadata = json_decode($body, true);
-        requireSmoke($status === 200 && str_contains($headers, "cache-control: no-store")
-            && is_array($metadata) && count($metadata) === 1 && ($metadata[0]["id"] ?? null) === $document["id"]
+        requireSmoke($status === 200, "document-metadata-status-".$status);
+        $hasCacheControl = preg_match("/^cache-control:([^\\r\\n]*)$/m", $headers, $cacheControl) === 1;
+        requireSmoke($hasCacheControl && in_array("no-store", array_map("trim", explode(",", $cacheControl[1])), true),
+            "document-metadata-no-store");
+        requireSmoke(is_array($metadata) && count($metadata) === 1
+            && ($metadata[0]["id"] ?? null) === $document["id"]
             && array_keys($metadata[0]) === ["id", "classification", "title", "file_name"], "private-document-metadata");
         $download = $path."/".$document["id"]."/download";
         [$status] = probe($download);

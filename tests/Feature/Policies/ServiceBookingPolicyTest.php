@@ -9,6 +9,8 @@ use App\Models\ServiceBooking;
 use App\Models\Tenant;
 use App\Models\TenantKey;
 use App\Models\User;
+use App\Services\Access\AccessPermissionCatalog;
+use App\Services\Access\AccessScopeType;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Gate;
 
@@ -61,3 +63,12 @@ test('instance policy enforces tenant equality but not lifecycle or invoice stat
     expect(Gate::forUser($this->actor)->allows($ability, $local))->toBeTrue()
         ->and(Gate::forUser($this->actor)->allows($ability, $foreign))->toBeFalse();
 })->with(['view', 'update', 'retire']);
+
+it('grants Service Booking abilities only at scopes supported by their Contract owner', function (string $action): void {
+    $permission = 'service_bookings.'.$action;
+    expect(AccessPermissionCatalog::applies($permission, AccessScopeType::Tenant))->toBeTrue()
+        ->and(AccessPermissionCatalog::applies($permission, AccessScopeType::Customer))->toBeTrue()
+        ->and(AccessPermissionCatalog::applies($permission, AccessScopeType::Site))->toBeFalse()
+        ->and(AccessPermissionCatalog::applies($permission, AccessScopeType::Establishment))->toBeFalse()
+        ->and(AccessPermissionCatalog::applies($permission, AccessScopeType::LinkedEmployee))->toBeFalse();
+})->with(['read', 'create', 'update', 'retire']);

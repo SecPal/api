@@ -211,6 +211,10 @@ it('serializes acceptance with two database sessions and rolls back account and 
     ];
     Auth::forgetGuards();
     $this->withoutToken();
+    $this->postJson($path, [...$payload, 'password' => 'x'])->assertUnprocessable()->assertJsonValidationErrors('password');
+    expect($operation->fresh()->terminal_reason)->toBeNull()
+        ->and(app(GlobalIdentityAccounts::class)->find($email))->toBeNull();
+
     $interrupt = true;
     TenantInvitation::saving(static function (TenantInvitation $invitation) use (&$interrupt): void {
         if ($interrupt && $invitation->accepted_at !== null) {

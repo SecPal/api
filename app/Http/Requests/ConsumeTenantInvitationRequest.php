@@ -10,6 +10,7 @@ namespace App\Http\Requests;
 use App\Services\Invitations\EmployeeLinkProof;
 use App\Services\Invitations\InvitationRegistration;
 use Illuminate\Foundation\Http\FormRequest;
+use Illuminate\Validation\Rules\Password;
 use Illuminate\Validation\Validator;
 
 final class ConsumeTenantInvitationRequest extends FormRequest
@@ -20,7 +21,7 @@ final class ConsumeTenantInvitationRequest extends FormRequest
         return $this->json()->all();
     }
 
-    /** @return array<string, list<string>> */
+    /** @return array<string, list<string|Password>> */
     public function rules(): array
     {
         $rules = [
@@ -33,7 +34,7 @@ final class ConsumeTenantInvitationRequest extends FormRequest
 
         if ($this->routeIs('identity.invitations.register')) {
             $rules['name'] = ['required', 'string', 'max:255'];
-            $rules['password'] = ['required', 'string', 'max:512'];
+            $rules['password'] = ['required', 'string', 'max:512', Password::defaults()];
         }
 
         return $rules;

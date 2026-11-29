@@ -59,12 +59,12 @@ final class AccessPermissionCatalog
 
     private const CONTRACT = [
         'contracts.read', 'contracts.create', 'contracts.update', 'contracts.retire',
+        'service_bookings.read', 'service_bookings.create', 'service_bookings.update', 'service_bookings.retire',
     ];
 
     private const SITE = [
         'sites.read', 'sites.update', 'sites.delete',
         'cost-centers.read', 'cost-centers.create', 'cost-centers.update', 'cost-centers.delete',
-        'service_bookings.read', 'service_bookings.create', 'service_bookings.update', 'service_bookings.retire',
         'shifts.read', 'shifts.create', 'shifts.update', 'shifts.delete', 'shifts.publish', 'shifts.approve_as_br',
         'works_council.approve_shift_plans', 'guardbook.write', 'site_documents.read',
     ];
