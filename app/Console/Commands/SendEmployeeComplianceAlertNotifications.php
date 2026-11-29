@@ -59,7 +59,7 @@ class SendEmployeeComplianceAlertNotifications extends Command
 
         Employee::where('status', Employee::STATUS_ACTIVE)
             ->whereNotNull('user_id')
-            ->whereNotNull('email')
+            ->whereNotNull('email_enc')
             ->with('user')
             ->chunkById(100, function ($employees) use ($complianceService, $isDryRun, &$notifications, &$errors, &$severityCounts): void {
                 foreach ($employees as $employee) {
@@ -71,7 +71,7 @@ class SendEmployeeComplianceAlertNotifications extends Command
 
                     $severity = (string) $documents->first()['status'];
 
-                    $this->line("  Notifying: {$employee->first_name} {$employee->last_name} (ID: {$employee->id}) - {$severity}");
+                    $this->line("  Notifying: employee {$employee->id} - {$severity}");
 
                     try {
                         if (! $isDryRun) {
@@ -82,10 +82,10 @@ class SendEmployeeComplianceAlertNotifications extends Command
                         $severityCounts[$severity]++;
                     } catch (\Throwable $e) {
                         $errors++;
-                        $this->error("  Failed to queue notification for employee {$employee->id}: {$e->getMessage()}");
+                        $this->error("  Failed to queue notification for employee {$employee->id}");
                         Log::error('Failed to queue compliance alert notification', [
                             'employee_id' => $employee->id,
-                            'error' => $e->getMessage(),
+                            'exception' => $e::class,
                         ]);
                     }
                 }

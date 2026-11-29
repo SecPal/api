@@ -193,7 +193,9 @@ test('non-current customer assignments no longer grant employee write access', f
         ->assertUnprocessable()
         ->assertJsonValidationErrors([$expectedValidationField]);
 
-    expect(Employee::query()->where('email', 'erika.musterfrau@secpal.dev')->exists())->toBeFalse();
+    expect(Employee::query()->where('tenant_id', $this->tenant->id)
+        ->where('email_idx', Employee::emailBlindIndex($this->tenant->id, 'erika.musterfrau@secpal.dev'))
+        ->exists())->toBeFalse();
 })->with(['customer', 'legal entity']);
 
 test('employee update validates the resulting pair and effective access', function (): void {

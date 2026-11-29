@@ -71,8 +71,9 @@ test('OnboardingDemoUserSeeder creates pre-contract employee at SecPal Holding',
         ->and(Hash::check('password', (string) $user->password))->toBeTrue()
         ->and($user->email_verified_at)->not->toBeNull();
 
-    $employee = Employee::query()->where('email', 'onboarding@example.com')->first();
+    $employee = Employee::query()->where('employee_number', OnboardingDemoUserSeeder::DEMO_EMPLOYEE_NUMBER)->first();
     expect($employee)->not->toBeNull()
+        ->and($employee->email)->toBe('onboarding@example.com')
         ->and($employee->status)->toBe(Employee::STATUS_PRE_CONTRACT)
         ->and($employee->position)->toBe('Sicherheitsmitarbeiter')
         ->and($employee->management_level)->toBe(0)
@@ -89,7 +90,7 @@ test('OnboardingDemoUserSeeder is idempotent', function (): void {
     artisan('db:seed', ['--class' => OnboardingDemoUserSeeder::class]);
     artisan('db:seed', ['--class' => OnboardingDemoUserSeeder::class]);
 
-    expect(Employee::query()->where('email', 'onboarding@example.com')->count())->toBe(1)
+    expect(Employee::query()->where('employee_number', OnboardingDemoUserSeeder::DEMO_EMPLOYEE_NUMBER)->count())->toBe(1)
         ->and(app(App\Services\GlobalIdentity\GlobalIdentityAccounts::class)->find('onboarding@example.com'))->toBeInstanceOf(User::class);
 });
 
@@ -105,7 +106,7 @@ test('OnboardingDemoUserSeeder restores model events when invoked from an eventl
     });
 
     $employee = Employee::query()
-        ->where('email', 'onboarding@example.com')
+        ->where('employee_number', OnboardingDemoUserSeeder::DEMO_EMPLOYEE_NUMBER)
         ->firstOrFail();
 
     expect($employee->first_name_idx)->not->toBeNull()

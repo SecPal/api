@@ -106,20 +106,10 @@ test('logs user without employee', function () {
     expect($activity->organizational_unit_id)->toBe($this->orgUnit->id);
 });
 
-/**
- * Test login failure with employee but no user.
- *
- * Scenario: Email has employee record but no user account.
- * Expected: user_exists=false, employee_exists=true, has_ou=true
- *
- * This was the case that caused the original inconsistency:
- * user_exists=false but has_organizational_unit=true without
- * the employee_exists flag to explain why.
- */
-test('logs employee without user account', function () {
+test('a failed login does not use an unverified address to find a tenant employee', function () {
     $employee = Employee::factory()->create([
         'tenant_id' => $this->tenant->id,
-        'user_id' => null, // No user account
+        'user_id' => null,
         'email' => 'employee-no-user@example.com',
     ]);
 
@@ -127,12 +117,9 @@ test('logs employee without user account', function () {
 
     expect($activity)->not->toBeNull();
     expect($activity->properties['user_exists'])->toBeFalse();
-    expect($activity->properties['employee_exists'])->toBeTrue();
+    expect($activity->properties['employee_exists'])->toBeFalse();
     expect($activity->properties['has_organizational_unit'])->toBeFalse();
     expect($activity->organizational_unit_id)->toBeNull();
-
-    // This combination is now logically consistent:
-    // No user account exists, but employee record provides the OU
 });
 
 /**

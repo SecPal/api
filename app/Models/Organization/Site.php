@@ -60,8 +60,10 @@ final class Site extends TenantEncryptedModel
         return [
             'tenant_id' => 'integer', 'address' => 'array', 'is_active' => 'boolean',
             'valid_from' => 'immutable_date', 'valid_until' => 'immutable_date',
-            'contact_enc' => EncryptedWithDek::class, 'metadata_enc' => EncryptedWithDek::class,
-            'access_instructions_enc' => EncryptedWithDek::class, 'notes_enc' => EncryptedWithDek::class,
+            'contact_enc' => EncryptedWithDek::class.':contact_enc',
+            'metadata_enc' => EncryptedWithDek::class.':metadata_enc',
+            'access_instructions_enc' => EncryptedWithDek::class.':access_instructions_enc',
+            'notes_enc' => EncryptedWithDek::class.':notes_enc',
         ];
     }
 

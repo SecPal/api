@@ -536,6 +536,7 @@ return new class extends Migration
                 $submissionState = $this->resolveMigratedSubmissionState($submission, $formData);
 
                 OnboardingFormSubmission::query()->create([
+                    'tenant_id' => $submission->tenant_id,
                     'employee_id' => $submission->employee_id,
                     'form_template_id' => $nationalityTemplateId,
                     'form_data' => $formData,
@@ -582,6 +583,7 @@ return new class extends Migration
                 }
 
                 OnboardingFormSubmission::query()->create([
+                    'tenant_id' => $submission->tenant_id,
                     'employee_id' => $submission->employee_id,
                     'form_template_id' => $personalInformationTemplateId,
                     'form_data' => $formData,

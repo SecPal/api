@@ -7,6 +7,7 @@ namespace App\Mail;
 
 use App\Models\EmployeeQualification;
 use Illuminate\Bus\Queueable;
+use Illuminate\Contracts\Queue\ShouldBeEncrypted;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Mail\Mailable;
 use Illuminate\Mail\Mailables\Content;
@@ -22,7 +23,7 @@ use Illuminate\Queue\SerializesModels;
  * - Renewal instructions
  * - HR contact
  */
-class QualificationExpiringMail extends Mailable implements ShouldQueue
+class QualificationExpiringMail extends Mailable implements ShouldBeEncrypted, ShouldQueue
 {
     use Queueable, SerializesModels;
 

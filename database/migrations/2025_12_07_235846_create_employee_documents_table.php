@@ -16,12 +16,15 @@ return new class extends Migration
     {
         Schema::create('employee_documents', function (Blueprint $table) {
             $table->uuid('id')->primary();
-            $table->foreignUuid('employee_id')->constrained('employees')->cascadeOnDelete();
+            $table->foreignId('tenant_id')->constrained()->restrictOnDelete();
+            $table->uuid('employee_id');
+            $table->foreign(['tenant_id', 'employee_id'])
+                ->references(['tenant_id', 'id'])->on('employees')->cascadeOnDelete();
             $table->foreignUuid('uploaded_by')->constrained('users');
 
             // Document Metadata
-            $table->string('title');
-            $table->text('description')->nullable();
+            $table->text('title_enc');
+            $table->text('description_enc')->nullable();
             $table->enum('document_type', [
                 'contract',              // Arbeitsvertrag
                 'id_document',           // Personalausweis
@@ -34,8 +37,8 @@ return new class extends Migration
             ]);
 
             // File Storage
-            $table->string('file_path'); // Path in storage (e.g., "employees/{employee_id}/documents/{filename}")
-            $table->string('file_name'); // Original filename
+            $table->string('file_path')->unique(); // Opaque path of the encrypted blob
+            $table->text('file_name_enc');
             $table->string('mime_type'); // application/pdf, image/jpeg, etc.
             $table->unsignedBigInteger('file_size'); // Bytes
 

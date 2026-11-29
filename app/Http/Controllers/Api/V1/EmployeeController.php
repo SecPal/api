@@ -24,6 +24,7 @@ use App\Services\EmployeeComplianceService;
 use App\Services\EmployeeLifecycleService;
 use App\Services\EmployeeOnboardingInvitationService;
 use App\Services\GlobalIdentity\IdentityDisplay;
+use App\Services\TenantDekReader;
 use App\Services\TenantKekRegistry;
 use App\Support\LikePattern;
 use Illuminate\Database\Eloquent\Builder;
@@ -59,7 +60,7 @@ class EmployeeController extends Controller
      * - establishment_id
      * - search (email, employee_number)
      */
-    public function index(IndexEmployeeRequest $request): AnonymousResourceCollection
+    public function index(IndexEmployeeRequest $request): JsonResponse
     {
         $this->authorize('viewAny', Employee::class);
 
@@ -69,7 +70,10 @@ class EmployeeController extends Controller
 
         $this->identityDisplay->prepare($employees, 'user');
 
-        return EmployeeResource::collection($employees);
+        return app(TenantDekReader::class)->withinTenant(
+            $request->integer('tenant_id'),
+            fn (): JsonResponse => EmployeeResource::collection($employees)->response($request),
+        );
     }
 
     /**
@@ -140,14 +144,16 @@ class EmployeeController extends Controller
             $query->where('establishment_id', $request->input('establishment_id'));
         }
 
-        // Search by email or employee_number
+        // Email matches only by normalized equality within the authorized tenant.
         if ($request->has('search')) {
             /** @var string $search */
             $search = $request->input('search');
             $escapedSearch = LikePattern::escape($search);
-            $query->where(function ($q) use ($escapedSearch) {
-                $q->where('email', 'like', "%{$escapedSearch}%")
-                    ->orWhere('employee_number', 'like', "%{$escapedSearch}%");
+            $emailIndex = str_contains($search, '@')
+                ? Employee::emailBlindIndex($tenantId, $search) : null;
+            $query->where(function ($q) use ($escapedSearch, $emailIndex): void {
+                $q->where('employee_number', 'like', "%{$escapedSearch}%")
+                    ->when($emailIndex !== null, fn ($scope) => $scope->orWhere('email_idx', $emailIndex));
             });
         }
 

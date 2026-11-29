@@ -6,12 +6,15 @@
 namespace App\Mail;
 
 use App\Models\Employee;
+use App\Services\TenantPayloadCipher;
 use Illuminate\Bus\Queueable;
+use Illuminate\Contracts\Queue\ShouldBeEncrypted;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Mail\Mailable;
 use Illuminate\Mail\Mailables\Content;
 use Illuminate\Mail\Mailables\Envelope;
 use Illuminate\Queue\SerializesModels;
+use SensitiveParameter;
 
 /**
  * OnboardingNameChangedMail sent to HR when employee changes name during onboarding.
@@ -21,9 +24,13 @@ use Illuminate\Queue\SerializesModels;
  * - Medium (50-80% similar): Significant change (additional name, hyphenation)
  * - Major (<50% similar): Fundamental change (blocked by system)
  */
-class OnboardingNameChangedMail extends Mailable implements ShouldQueue
+class OnboardingNameChangedMail extends Mailable implements ShouldBeEncrypted, ShouldQueue
 {
     use Queueable, SerializesModels;
+
+    private const PURPOSE = 'employee-onboarding-name-notice';
+
+    private string $changeSnapshot;
 
     /**
      * Create a new message instance.
@@ -36,11 +43,22 @@ class OnboardingNameChangedMail extends Mailable implements ShouldQueue
      */
     public function __construct(
         public Employee $employee,
-        public string $oldFirstName,
-        public string $oldLastName,
-        public ?array $firstNameValidation,
-        public ?array $lastNameValidation
-    ) {}
+        #[SensitiveParameter] string $oldFirstName,
+        #[SensitiveParameter] string $oldLastName,
+        ?array $firstNameValidation,
+        ?array $lastNameValidation,
+    ) {
+        $this->changeSnapshot = app(TenantPayloadCipher::class)->seal(
+            $employee->tenant_id, self::PURPOSE, $employee->id, json_encode([
+                'oldFirstName' => $oldFirstName,
+                'oldLastName' => $oldLastName,
+                'firstNameSeverity' => $firstNameValidation['severity'] ?? 'none',
+                'lastNameSeverity' => $lastNameValidation['severity'] ?? 'none',
+                'firstNameSimilarity' => $firstNameValidation['similarity'] ?? 100,
+                'lastNameSimilarity' => $lastNameValidation['similarity'] ?? 100,
+            ], JSON_THROW_ON_ERROR),
+        );
+    }
 
     /**
      * Get the message envelope.
@@ -59,20 +77,25 @@ class OnboardingNameChangedMail extends Mailable implements ShouldQueue
      */
     public function content(): Content
     {
+        $snapshot = app(TenantPayloadCipher::class)->open(
+            $this->employee->tenant_id, self::PURPOSE, $this->employee->id, $this->changeSnapshot,
+        );
+        try {
+            /** @var array{oldFirstName: string, oldLastName: string, firstNameSeverity: string, lastNameSeverity: string, firstNameSimilarity: float|int, lastNameSimilarity: float|int} $changes */
+            $changes = json_decode($snapshot, true, flags: JSON_THROW_ON_ERROR);
+        } finally {
+            sodium_memzero($snapshot);
+        }
+
         return new Content(
             markdown: 'emails.hr.onboarding-name-changed',
             with: [
                 'employee' => $this->employee,
-                'oldFirstName' => $this->oldFirstName,
-                'oldLastName' => $this->oldLastName,
+                ...$changes,
                 'newFirstName' => $this->employee->first_name,
                 'newLastName' => $this->employee->last_name,
-                'firstNameChanged' => $this->oldFirstName !== $this->employee->first_name,
-                'lastNameChanged' => $this->oldLastName !== $this->employee->last_name,
-                'firstNameSeverity' => $this->firstNameValidation['severity'] ?? 'none',
-                'lastNameSeverity' => $this->lastNameValidation['severity'] ?? 'none',
-                'firstNameSimilarity' => $this->firstNameValidation['similarity'] ?? 100,
-                'lastNameSimilarity' => $this->lastNameValidation['similarity'] ?? 100,
+                'firstNameChanged' => $changes['oldFirstName'] !== $this->employee->first_name,
+                'lastNameChanged' => $changes['oldLastName'] !== $this->employee->last_name,
             ],
         );
     }

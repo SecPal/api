@@ -16,6 +16,25 @@ use Illuminate\Validation\Validator;
 
 trait InteractsWithEmployeeDomainValidation
 {
+    private function validateEmployeeEmail(Validator $validator, ?Employee $employee = null): void
+    {
+        $email = $this->input('email');
+        $tenantId = $employee !== null ? $employee->tenant_id : $this->integer('tenant_id');
+        if ($tenantId < 1 || ! is_string($email) || $validator->errors()->has('email')) {
+            return;
+        }
+
+        $matching = Employee::withTrashed()->where('tenant_id', $tenantId)
+            ->where('email_idx', Employee::emailBlindIndex($tenantId, $email));
+        if ($employee !== null) {
+            $matching->whereKeyNot($employee->id);
+        }
+
+        if ($matching->exists()) {
+            $validator->errors()->add('email', __('validation.unique', ['attribute' => 'email']));
+        }
+    }
+
     private function validateEmployeeDomainAssignment(Validator $validator, ?Employee $employee = null): void
     {
         if ($validator->errors()->hasAny(['legal_entity_id', 'establishment_id', 'management_level'])) {

@@ -37,7 +37,7 @@ beforeEach(function (): void {
 
     expect(Artisan::call('migrate', ['--force' => true]))->toBe(0)
         ->and(Schema::hasColumn('customers', 'legal_entity_id'))->toBeTrue()
-        ->and(Schema::hasColumn('sites', 'access_instructions'))->toBeTrue();
+        ->and(Schema::hasColumn('sites', 'access_instructions_enc'))->toBeTrue();
     // The actual shared baseline supplies tenant, keys, audit and retained
     // dependent tables. Run the target definitions on a clean domain.
     expect(DB::scalar('SELECT current_schema()'))->toBe($this->schema);

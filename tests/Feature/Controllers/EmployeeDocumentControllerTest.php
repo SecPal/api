@@ -447,7 +447,8 @@ describe('GET /v1/employees/{employee}/documents/{document}/download', function 
         $storageService = app(EmployeeDocumentStorageService::class);
         $storedFile = $storageService->store(
             fakePdfUpload('test.pdf'),
-            $this->employee
+            $this->employee,
+            static fn (array $metadata): array => $metadata,
         );
 
         $document = EmployeeDocument::factory()->create([
@@ -473,7 +474,8 @@ describe('GET /v1/employees/{employee}/documents/{document}/download', function 
 
         $storedFile = app(EmployeeDocumentStorageService::class)->store(
             fakePdfUpload('download.pdf'),
-            $this->employee
+            $this->employee,
+            static fn (array $metadata): array => $metadata,
         );
 
         $document = EmployeeDocument::factory()->create([
@@ -560,7 +562,8 @@ describe('DELETE /v1/employees/{employee}/documents/{document}', function () {
         $storageService = app(EmployeeDocumentStorageService::class);
         $storedFile = $storageService->store(
             fakePdfUpload('delete.pdf'),
-            $this->employee
+            $this->employee,
+            static fn (array $metadata): array => $metadata,
         );
 
         $document = EmployeeDocument::factory()->create([

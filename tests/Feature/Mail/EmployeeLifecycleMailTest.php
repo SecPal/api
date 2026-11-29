@@ -421,7 +421,7 @@ test('employee compliance alert mail stores provided severity and documents', fu
     $mail = new EmployeeComplianceAlertMail($employee, $documents, 'expired');
 
     expect($mail->employee->id)->toBe($employee->id);
-    expect($mail->documents)->toBe($documents);
+    expect($mail->content()->with['documents'])->toBe($documents);
     expect($mail->severity)->toBe('expired');
 });
 

@@ -11,6 +11,7 @@ use App\Http\Controllers\Controller;
 use App\Http\Resources\Api\V1\CustomerAssignmentResource;
 use App\Http\Resources\Api\V1\SiteAssignmentResource;
 use App\Services\GlobalIdentity\IdentityDisplay;
+use App\Services\TenantDekReader;
 use Illuminate\Database\Eloquent\Collection as EloquentCollection;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -83,7 +84,8 @@ class UserAssignmentController extends Controller
 
         $assignments = $user->siteAssignments()
             ->where('tenant_id', $tenantId)
-            ->with(['user', 'site', 'site.customer'])
+            ->whereHas('site', fn ($site) => $site->withTrashed()->where('tenant_id', $tenantId))
+            ->with(['user', 'site.customer', 'site' => fn ($site) => $site->where('tenant_id', $tenantId)])
             ->when($request->boolean('active_only'), fn ($q) => $q->currentlyActive())
             ->get();
 
@@ -91,9 +93,9 @@ class UserAssignmentController extends Controller
 
         $this->identityDisplay->prepare($assignments, 'user');
 
-        return response()->json([
+        return app(TenantDekReader::class)->withinTenant($tenantId, fn (): JsonResponse => response()->json([
             'data' => SiteAssignmentResource::collection($assignments),
-        ]);
+        ]));
     }
 
     /**

@@ -67,7 +67,7 @@ test('employee compliance alert command sends warning notifications 30 days befo
     Mail::assertQueued(EmployeeComplianceAlertMail::class, function (EmployeeComplianceAlertMail $mail) use ($employee): bool {
         return $mail->employee->is($employee)
             && $mail->severity === 'warning'
-            && count($mail->documents) === 1;
+            && count($mail->content()->with['documents']) === 1;
     });
 });
 

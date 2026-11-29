@@ -36,7 +36,6 @@ test('resolves the winning upload when the tenant idempotency constraint loses a
         'document_subtype' => null,
         'idempotency_key' => str_repeat('a', 32),
         'content_fingerprint' => str_repeat('f', 64),
-        'file_name' => 'contract.pdf',
     ]);
 
     $storageService = Mockery::mock(OnboardingSubmissionFileStorageService::class);
@@ -44,7 +43,6 @@ test('resolves the winning upload when the tenant idempotency constraint loses a
         ->once()
         ->with($file, $submission, str_repeat('a', 32))
         ->andReturn(str_repeat('f', 64));
-    $storageService->shouldReceive('sanitizedFilename')->once()->andReturn('contract.pdf');
     $storageService->shouldReceive('prepare')->once()->andReturn([
         'file_path' => 'employees/employee-1/onboarding-submissions/submission-1/file.enc',
         'file_name' => 'contract.pdf',
@@ -95,7 +93,6 @@ test('fails instead of reporting success when a persisted blob cannot be cleaned
         ->once()
         ->with($file, $submission, str_repeat('a', 32))
         ->andReturn(str_repeat('f', 64));
-    $storageService->shouldReceive('sanitizedFilename')->once()->andReturn('contract.pdf');
     $storageService->shouldReceive('prepare')->once()->andReturn([
         'file_path' => $storedPath,
         'file_name' => 'contract.pdf',
@@ -110,13 +107,18 @@ test('fails instead of reporting success when a persisted blob cannot be cleaned
     $repository->shouldReceive('tenantId')->once()->andReturn(7);
     $repository->shouldReceive('findForTenantAndIdempotencyKey')->once()->andReturnNull();
     $repository->shouldReceive('create')->once()->andReturn($uploadedFile);
+    $repository->shouldReceive('hasStoredPath')->once()->with($storedPath)->andReturnFalse();
 
     DB::shouldReceive('getConnections')->andReturn([]);
-    DB::shouldReceive('transaction')->once()->andReturnUsing(function (callable $callback): never {
+    DB::shouldReceive('transactionLevel')->times(3)->andReturn(1, 0, 1);
+    DB::shouldReceive('statement')->twice()->with('SET TRANSACTION ISOLATION LEVEL READ COMMITTED')->andReturnTrue();
+    DB::shouldReceive('selectFromWriteConnection')->twice()->andReturn([]);
+    DB::shouldReceive('transaction')->once()->ordered()->andReturnUsing(function (callable $callback): never {
         $callback();
 
         throw onboardingUploadQueryException('40001', 'serialization_failure');
     });
+    DB::shouldReceive('transaction')->once()->ordered()->andReturnUsing(fn (callable $callback) => $callback());
     $disk = Mockery::mock();
     $disk->shouldReceive('delete')->once()->with($storedPath)->andReturnFalse();
     Storage::shouldReceive('disk')->once()->with('local')->andReturn($disk);
@@ -143,7 +145,6 @@ test('does not treat unrelated database failures as upload races', function (): 
         ->once()
         ->with($file, $submission, str_repeat('a', 32))
         ->andReturn(str_repeat('f', 64));
-    $storageService->shouldReceive('sanitizedFilename')->once()->andReturn('contract.pdf');
     $storageService->shouldReceive('prepare')->once()->andReturn([
         'file_path' => 'employees/employee-1/onboarding-submissions/submission-1/file.enc',
         'file_name' => 'contract.pdf',

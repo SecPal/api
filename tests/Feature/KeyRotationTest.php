@@ -90,6 +90,16 @@ describe('keys:rotate-kek Command', function () {
 });
 
 describe('keys:rotate-dek Command', function () {
+    test('dry run authenticates tenant data without persisting rotation', function (): void {
+        $original = $this->person->getRawOriginal('note_enc');
+
+        $this->artisan('keys:rotate-dek', ['tenant' => $this->tenant->tenant_id, '--dry-run' => true])
+            ->expectsOutputToContain('Authenticated tenant DEK version')->assertSuccessful();
+
+        expect($this->tenant->fresh()->dek_wrapped)->toBe($this->originalDekWrapped)
+            ->and($this->person->fresh()->getRawOriginal('note_enc'))->toBe($original);
+    });
+
     test('rejects an encrypted write prepared before the DEK changed', function (): void {
         $pending = new Person;
         $pending->tenant_id = $this->tenant->tenant_id;

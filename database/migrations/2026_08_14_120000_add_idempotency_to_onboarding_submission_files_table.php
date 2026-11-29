@@ -13,25 +13,8 @@ return new class extends Migration
     public function up(): void
     {
         Schema::table('onboarding_submission_files', function (Blueprint $table): void {
-            $table->unsignedBigInteger('tenant_id')->nullable()->after('onboarding_form_submission_id');
             $table->string('idempotency_key', 64)->nullable()->after('document_subtype');
             $table->char('content_fingerprint', 64)->nullable()->after('idempotency_key');
-        });
-
-        DB::statement(<<<'SQL'
-            UPDATE onboarding_submission_files AS files
-            SET tenant_id = employees.tenant_id
-            FROM onboarding_form_submissions AS submissions
-            INNER JOIN employees ON employees.id = submissions.employee_id
-            WHERE submissions.id = files.onboarding_form_submission_id
-            SQL);
-        DB::statement('ALTER TABLE onboarding_submission_files ALTER COLUMN tenant_id SET NOT NULL');
-
-        Schema::table('onboarding_submission_files', function (Blueprint $table): void {
-            $table->foreign('tenant_id')
-                ->references('id')
-                ->on('tenants')
-                ->restrictOnDelete();
         });
 
         DB::statement(<<<'SQL'
@@ -46,8 +29,7 @@ return new class extends Migration
         DB::statement('DROP INDEX IF EXISTS onboarding_submission_files_idempotency_unique');
 
         Schema::table('onboarding_submission_files', function (Blueprint $table): void {
-            $table->dropForeign(['tenant_id']);
-            $table->dropColumn(['tenant_id', 'idempotency_key', 'content_fingerprint']);
+            $table->dropColumn(['idempotency_key', 'content_fingerprint']);
         });
     }
 };

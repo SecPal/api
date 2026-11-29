@@ -13,13 +13,13 @@ use Illuminate\Support\Str;
 
 class OnboardingSubmissionFileStorageService
 {
+    public function __construct(private readonly TenantPayloadCipher $cipher) {}
+
     /**
      * @return array{file_path: string, file_name: string, mime_type: string, file_size: int, blob: string}
      */
     public function prepare(UploadedFile $file, OnboardingFormSubmission $submission): array
     {
-        $content = $this->readContent($file);
-        $tenant = $this->resolveTenantKey($submission);
         $employee = $submission->employee;
         if ($employee === null) {
             throw new \RuntimeException('Onboarding submission is missing its employee relation');
@@ -35,13 +35,13 @@ class OnboardingSubmissionFileStorageService
             throw new \RuntimeException('Failed to determine onboarding submission file size');
         }
 
-        $encrypted = $tenant->encrypt($content);
         $path = sprintf('employees/%s/onboarding-submissions/%s/%s.enc', $employee->id, $submission->id, Str::uuid()->toString());
-
-        $blob = json_encode([
-            'ciphertext' => base64_encode($encrypted['ciphertext']),
-            'nonce' => base64_encode($encrypted['nonce']),
-        ], JSON_THROW_ON_ERROR);
+        $content = $this->readContent($file);
+        try {
+            $blob = $this->cipher->seal($submission->tenant_id, 'onboarding-submission:'.$submission->id, $path, $content);
+        } finally {
+            sodium_memzero($content);
+        }
 
         return [
             'file_path' => $path,
@@ -74,12 +74,16 @@ class OnboardingSubmissionFileStorageService
             $file->getClientOriginalName(),
             $this->readContent($file),
         ]);
-        $tenant = $this->resolveTenantKey($submission);
-
-        return bin2hex($tenant->generateBlindIndex($fingerprintPayload));
+        try {
+            return app(TenantKekRegistry::class)->withLease(
+                fn (): string => bin2hex(TenantKey::forTenant($submission->tenant_id)->generateBlindIndex($fingerprintPayload)),
+            );
+        } finally {
+            sodium_memzero($fingerprintPayload);
+        }
     }
 
-    public function sanitizedFilename(UploadedFile $file): string
+    private function sanitizedFilename(UploadedFile $file): string
     {
         return $this->sanitizeFilename($file->getClientOriginalName());
     }
@@ -106,16 +110,6 @@ class OnboardingSubmissionFileStorageService
         }
 
         return $payload;
-    }
-
-    private function resolveTenantKey(OnboardingFormSubmission $submission): TenantKey
-    {
-        $employee = $submission->employee;
-        if ($employee === null) {
-            throw new \RuntimeException('Onboarding submission is missing its employee relation');
-        }
-
-        return TenantKey::forTenant($employee->tenant_id);
     }
 
     private function sanitizeFilename(string $fileName): string

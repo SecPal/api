@@ -8,7 +8,6 @@
 
 use Illuminate\Database\Migrations\Migration;
 use Illuminate\Database\Schema\Blueprint;
-use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 
 return new class extends Migration
@@ -32,11 +31,6 @@ return new class extends Migration
             $table->index(['tenant_id', 'phone_idx']);
         });
 
-        // PostgreSQL-specific full-text search support
-        if (DB::connection()->getDriverName() === 'pgsql') {
-            DB::statement('ALTER TABLE person ADD COLUMN note_tsv tsvector');
-            DB::statement('CREATE INDEX person_note_tsv_idx ON person USING GIN (note_tsv)');
-        }
     }
 
     /**

@@ -40,6 +40,7 @@ class StoreEmployeeRequest extends FormRequest
             $this->validateSalaryWriteAccess($validator);
             $this->validateEmployeeDomainAssignment($validator);
             $this->validateEmployeeAddressesPayload($validator);
+            $this->validateEmployeeEmail($validator);
         });
     }
 
@@ -55,7 +56,7 @@ class StoreEmployeeRequest extends FormRequest
             'first_name' => ['required', 'string', 'max:255'],
             'last_name' => ['required', 'string', 'max:255'],
             'date_of_birth' => ['required', 'date', 'before:today'],
-            'email' => ['required', 'email', 'unique:employees,email'],
+            'email' => ['required', 'email', 'max:'.Employee::CONTACT_EMAIL_MAX_LENGTH],
             'phone' => ['nullable', 'string', 'max:255'],
             'photo_path' => ['nullable', 'string', 'max:255'],
 

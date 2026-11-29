@@ -15,7 +15,7 @@ return new class extends Migration
     public function up(): void
     {
         Schema::table('employees', function (Blueprint $table) {
-            $table->json('emergency_contacts')->nullable()->after('address_history')
+            $table->text('emergency_contacts_enc')->nullable()->after('address_history')
                 ->comment('Optional emergency contacts for the employee');
         });
     }
@@ -26,7 +26,7 @@ return new class extends Migration
     public function down(): void
     {
         Schema::table('employees', function (Blueprint $table) {
-            $table->dropColumn('emergency_contacts');
+            $table->dropColumn('emergency_contacts_enc');
         });
     }
 };

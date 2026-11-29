@@ -1183,10 +1183,10 @@ test('logs name changes with enhanced activity log', function () {
         ->first();
 
     expect($activity)->not->toBeNull();
-    expect($activity->properties)->toHaveKey('old_first_name', 'OldFirst');
-    expect($activity->properties)->toHaveKey('new_first_name', 'NewFirst');
-    expect($activity->properties)->toHaveKey('old_last_name', 'OldLast');
-    expect($activity->properties)->toHaveKey('new_last_name', 'NewLast');
+    expect($activity->properties)
+        ->toHaveKey('first_name_changed', true)
+        ->toHaveKey('last_name_changed', true)
+        ->not->toHaveKeys(['old_first_name', 'new_first_name', 'old_last_name', 'new_last_name']);
     expect($activity->properties)->toHaveKey('ip');
     expect($activity->properties)->toHaveKey('user_agent');
 });
@@ -1316,9 +1316,9 @@ test('allows medium name change with warning (50-80% similar)', function () {
     // Verify HR notification was sent
     Illuminate\Support\Facades\Mail::assertQueued(App\Mail\OnboardingNameChangedMail::class, function ($mail) use ($employee) {
         return $mail->employee->id === $employee->id
-            && $mail->oldFirstName === 'Hans'
-            && $mail->oldLastName === 'Müller'
-            && ($mail->firstNameValidation['severity'] === 'medium' || $mail->lastNameValidation['severity'] === 'medium');
+            && $mail->content()->with['oldFirstName'] === 'Hans'
+            && $mail->content()->with['oldLastName'] === 'Müller'
+            && ($mail->content()->with['firstNameSeverity'] === 'medium' || $mail->content()->with['lastNameSeverity'] === 'medium');
     });
 });
 
@@ -1575,9 +1575,9 @@ test('sends HR notification when only first name changes with medium severity', 
     Illuminate\Support\Facades\Mail::assertQueued(App\Mail\OnboardingNameChangedMail::class, function ($mail) use ($employee) {
         return $mail->hasTo(config('mail.hr_email', config('mail.from.address')))
             && $mail->employee->id === $employee->id
-            && $mail->oldFirstName === 'Max'
+            && $mail->content()->with['oldFirstName'] === 'Max'
             && $mail->employee->first_name === 'Maximilian'
-            && $mail->oldLastName === 'Mustermann'
+            && $mail->content()->with['oldLastName'] === 'Mustermann'
             && $mail->employee->last_name === 'Mustermann';
     });
 });
@@ -1613,9 +1613,9 @@ test('sends HR notification when only last name changes with medium severity', f
     Illuminate\Support\Facades\Mail::assertQueued(App\Mail\OnboardingNameChangedMail::class, function ($mail) use ($employee) {
         return $mail->hasTo(config('mail.hr_email', config('mail.from.address')))
             && $mail->employee->id === $employee->id
-            && $mail->oldFirstName === 'Hans'
+            && $mail->content()->with['oldFirstName'] === 'Hans'
             && $mail->employee->first_name === 'Hans'
-            && $mail->oldLastName === 'Müller'
+            && $mail->content()->with['oldLastName'] === 'Müller'
             && $mail->employee->last_name === 'Müller-Schmidtmann';
     });
 });
@@ -1652,9 +1652,9 @@ test('sends HR notification when mixed severity changes occur', function () {
     Illuminate\Support\Facades\Mail::assertQueued(App\Mail\OnboardingNameChangedMail::class, function ($mail) use ($employee) {
         return $mail->hasTo(config('mail.hr_email', config('mail.from.address')))
             && $mail->employee->id === $employee->id
-            && $mail->oldFirstName === 'Hanz'
+            && $mail->content()->with['oldFirstName'] === 'Hanz'
             && $mail->employee->first_name === 'Hans'
-            && $mail->oldLastName === 'Schmidt'
+            && $mail->content()->with['oldLastName'] === 'Schmidt'
             && $mail->employee->last_name === 'Schmidt-Weber';
     });
 });

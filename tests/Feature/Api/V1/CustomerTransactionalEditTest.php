@@ -102,6 +102,38 @@ test('transactional customer edit requires authentication', function (): void {
     ])->assertUnauthorized();
 });
 
+test('ETag comparison reads one tenant key for the complete nested representation', function (): void {
+    CustomerEstablishment::factory()->create([
+        'tenant_id' => $this->tenant->id,
+        'legal_entity_id' => $this->legalEntity->id,
+        'customer_id' => $this->customer->id,
+        'establishment_id' => $this->establishments[0]->id,
+        'phone_plain' => '+49 30 123456',
+    ]);
+    Site::factory()->count(5)->create([
+        'tenant_id' => $this->tenant->id,
+        'legal_entity_id' => $this->legalEntity->id,
+        'customer_id' => $this->customer->id,
+        'establishment_id' => $this->establishments[0]->id,
+        'contact' => ['name' => 'Synthetic site contact'],
+        'metadata' => ['instruction' => 'Synthetic site metadata'],
+    ]);
+
+    $tenantKeyReads = 0;
+    DB::listen(static function (QueryExecuted $query) use (&$tenantKeyReads): void {
+        if (str_contains($query->sql, 'from "tenant_keys"')) {
+            $tenantKeyReads++;
+        }
+    });
+
+    $this->withToken($this->token)->withHeader('If-Match', '"stale"')
+        ->putJson("/v1/customers/{$this->customer->id}/transactional-edit", transactionalCustomerPayload(
+            $this->customer, ['name' => 'Must not persist'],
+        ))->assertStatus(412);
+
+    expect($tenantKeyReads)->toBe(1);
+});
+
 test('transactionally updates customer and replaces establishment membership with the closed projection', function (): void {
     $retained = CustomerEstablishment::factory()->create([
         'tenant_id' => $this->tenant->id,

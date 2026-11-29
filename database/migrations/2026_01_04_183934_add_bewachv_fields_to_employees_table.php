@@ -57,7 +57,7 @@ return new class extends Migration
                 ->comment('Date the BWR report was submitted to the authority');
 
             // Internal notes for BWR process (e.g., rejection reasons)
-            $table->text('bwr_notes')->nullable()->after('bwr_submission_date');
+            $table->text('bwr_notes_enc')->nullable()->after('bwr_submission_date');
 
             // ═══════════════════════════════════════════════════════════════
             // Retention Period Fields - BewachV § 21 Abs. 4 + GDPR Art. 5(1)(e)
@@ -89,17 +89,17 @@ return new class extends Migration
 
             // Previous names (e.g., due to marriage, adoption, legal name change)
             // JSON array: ["Previous Name 1", "Previous Name 2"]
-            $table->json('previous_names')->nullable()->after('birth_name_enc')
+            $table->text('previous_names_enc')->nullable()->after('birth_name_enc')
                 ->comment('Array of previous names due to name changes');
 
             // ═══════════════════════════════════════════════════════════════
             // BewachV § 16 Abs. 2 Nr. 3: Birth Location
             // ═══════════════════════════════════════════════════════════════
 
-            $table->string('birth_city', 100)->nullable()->after('date_of_birth_idx')
+            $table->text('birth_city_enc')->nullable()->after('date_of_birth_idx')
                 ->comment('City/town of birth (BewachV §16 Abs. 2 Nr. 3)');
 
-            $table->string('birth_country', 2)->nullable()->after('birth_city')
+            $table->text('birth_country_enc')->nullable()->after('birth_city_enc')
                 ->comment('ISO 3166-1 alpha-2 Geburtsland (e.g., DE, PL, TR)');
 
             // ═══════════════════════════════════════════════════════════════
@@ -108,7 +108,7 @@ return new class extends Migration
 
             // JSON array of ISO 3166-1 alpha-2 country codes: ["DE", "PL"]
             // Note: Multiple nationalities possible (dual citizenship)
-            $table->json('nationalities')->nullable()->after('birth_country')
+            $table->text('nationalities_enc')->nullable()->after('birth_country_enc')
                 ->comment('Array of ISO 3166-1 alpha-2 codes (e.g., ["DE", "TR"])');
 
             // ═══════════════════════════════════════════════════════════════
@@ -116,7 +116,7 @@ return new class extends Migration
             // BREAKING CHANGE: Replaces single address_encrypted field
             // ═══════════════════════════════════════════════════════════════
 
-            $table->text('address_street_enc')->nullable()->after('nationalities')
+            $table->text('address_street_enc')->nullable()->after('nationalities_enc')
                 ->comment('Encrypted street name (Straße)');
 
             $table->text('address_house_number_enc')->nullable()->after('address_street_enc')
@@ -164,7 +164,7 @@ return new class extends Migration
             // - 34a_abs3: Security at entry areas (bouncers)
             // - 34a_abs4: Security at refugee accommodations
             // - 34a_abs5: City patrol
-            $table->json('intended_activities')->nullable()->after('address_history')
+            $table->text('intended_activities_enc')->nullable()->after('address_history')
                 ->comment('Array of intended work activities (BewachV §16 Abs. 2 Nr. 7)');
 
             // ═══════════════════════════════════════════════════════════════
@@ -176,7 +176,7 @@ return new class extends Migration
                 'id_card',          // Personalausweis
                 'passport',         // Reisepass
                 'residence_permit', // Aufenthaltstitel
-            ])->nullable()->after('intended_activities')
+            ])->nullable()->after('intended_activities_enc')
                 ->comment('Type of identification document');
 
             // Document number (encrypted)
@@ -200,11 +200,11 @@ return new class extends Migration
             // ═══════════════════════════════════════════════════════════════
 
             // IHK identification number for Sachkunde certificate
-            $table->string('sachkunde_ihk_number', 50)->nullable()->after('sachkunde_certificate')
+            $table->text('sachkunde_ihk_number_enc')->nullable()->after('sachkunde_certificate_enc')
                 ->comment('IHK identification number (BewachV §16 Abs. 2 Nr. 8)');
 
             // Exam date for Sachkunde (required by some authorities)
-            $table->date('sachkunde_exam_date')->nullable()->after('sachkunde_ihk_number')
+            $table->date('sachkunde_exam_date')->nullable()->after('sachkunde_ihk_number_enc')
                 ->comment('Date of Sachkunde exam');
 
             // Issue date of Sachkunde certificate
@@ -237,7 +237,7 @@ return new class extends Migration
                 // Qualification enhancements
                 'sachkunde_issued_date',
                 'sachkunde_exam_date',
-                'sachkunde_ihk_number',
+                'sachkunde_ihk_number_enc',
 
                 // ID Document
                 'id_document_copy_deleted_at',
@@ -247,7 +247,7 @@ return new class extends Migration
                 'id_document_type',
 
                 // Intended Activities
-                'intended_activities',
+                'intended_activities_enc',
 
                 // Address History
                 'address_history',
@@ -262,14 +262,14 @@ return new class extends Migration
                 'address_street_enc',
 
                 // Nationalities
-                'nationalities',
+                'nationalities_enc',
 
                 // Birth Location
-                'birth_country',
-                'birth_city',
+                'birth_country_enc',
+                'birth_city_enc',
 
                 // Names
-                'previous_names',
+                'previous_names_enc',
                 'birth_name_enc',
 
                 // Gender
@@ -280,7 +280,7 @@ return new class extends Migration
                 'employment_end_date',
 
                 // BWR Fields
-                'bwr_notes',
+                'bwr_notes_enc',
                 'bwr_submission_date',
                 'bwr_registered_at',
                 'bwr_status',

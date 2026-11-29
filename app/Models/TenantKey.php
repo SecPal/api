@@ -634,13 +634,17 @@ class TenantKey extends Model
      *
      * @throws \RuntimeException if encryption fails
      */
-    public function encrypt(#[SensitiveParameter] string $plaintext): array
+    public function encrypt(#[SensitiveParameter] string $plaintext, ?string $context = null): array
     {
         $dek = $this->unwrapDek();
         $nonce = random_bytes(SODIUM_CRYPTO_SECRETBOX_NONCEBYTES);
-        $ciphertext = sodium_crypto_secretbox($plaintext, $nonce, $dek);
-
-        sodium_memzero($dek);
+        try {
+            $ciphertext = $context === null
+                ? sodium_crypto_secretbox($plaintext, $nonce, $dek)
+                : sodium_crypto_aead_xchacha20poly1305_ietf_encrypt($plaintext, $context, $nonce, $dek);
+        } finally {
+            sodium_memzero($dek);
+        }
 
         return [
             'ciphertext' => $ciphertext,
@@ -654,23 +658,41 @@ class TenantKey extends Model
      * @throws TenantKeyDecryptionException if ciphertext authentication fails
      * @throws \RuntimeException if tenant key material cannot be loaded
      */
-    public function decrypt(string $ciphertext, string $nonce): string
+    public function decrypt(string $ciphertext, string $nonce, ?string $context = null): string
+    {
+        return $this->withDecryptor(
+            fn (callable $decrypt): string => $decrypt($ciphertext, $nonce, $context),
+        );
+    }
+
+    /**
+     * @template T
+     *
+     * @param  callable(\Closure(string, string, ?string=): string): T  $read
+     * @return T
+     */
+    public function withDecryptor(callable $read): mixed
     {
         $dek = $this->unwrapDek();
-
         try {
-            $plaintext = sodium_crypto_secretbox_open($ciphertext, $nonce, $dek);
-        } catch (SodiumException $exception) {
-            throw new TenantKeyDecryptionException('Failed to decrypt data', previous: $exception);
+            return $read(static function (string $ciphertext, string $nonce, ?string $context = null) use (&$dek): string {
+                try {
+                    $plaintext = $context === null
+                        ? sodium_crypto_secretbox_open($ciphertext, $nonce, $dek)
+                        : sodium_crypto_aead_xchacha20poly1305_ietf_decrypt($ciphertext, $context, $nonce, $dek);
+                } catch (SodiumException $exception) {
+                    throw new TenantKeyDecryptionException('Failed to decrypt data', previous: $exception);
+                }
+
+                if ($plaintext === false) {
+                    throw new TenantKeyDecryptionException('Failed to decrypt data');
+                }
+
+                return $plaintext;
+            });
         } finally {
             sodium_memzero($dek);
         }
-
-        if ($plaintext === false) {
-            throw new TenantKeyDecryptionException('Failed to decrypt data');
-        }
-
-        return $plaintext;
     }
 
     /**

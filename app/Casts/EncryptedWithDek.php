@@ -10,11 +10,15 @@ namespace App\Casts;
 
 use App\Exceptions\CorruptedEncryptedAttributeException;
 use App\Exceptions\TenantKeyDecryptionException;
+use App\Models\Tenant;
 use App\Models\TenantEncryptedModel;
 use App\Models\TenantKey;
+use App\Services\TenantDekReader;
 use App\Services\TenantKekRegistry;
 use Illuminate\Contracts\Database\Eloquent\CastsAttributes;
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Support\Str;
+use JsonException;
 
 /**
  * Cast for encrypting attributes using the tenant's DEK (Data Encryption Key).
@@ -26,17 +30,26 @@ use Illuminate\Database\Eloquent\Model;
  * Storage format in DB: JSON with {ciphertext: base64, nonce: base64}
  * This allows proper key rotation via keys:rotate-dek command.
  *
- * @implements CastsAttributes<string|null, string|null>
+ * @implements CastsAttributes<string|array<array-key, mixed>|null, string|array<array-key, mixed>|null>
  */
 class EncryptedWithDek implements CastsAttributes
 {
+    public function __construct(
+        private readonly ?string $column = null,
+        private readonly string $type = 'string',
+    ) {}
+
     /**
      * Cast the given value from storage (decrypt).
      *
      * @param  array<string, mixed>  $attributes
      */
-    public function get(Model $model, string $key, mixed $value, array $attributes): ?string
+    public function get(Model $model, string $key, mixed $value, array $attributes): string|array|null
     {
+        if ($this->column !== null) {
+            $value = $attributes[$this->column] ?? null;
+        }
+
         if ($value === null) {
             return null;
         }
@@ -62,17 +75,33 @@ class EncryptedWithDek implements CastsAttributes
             throw new CorruptedEncryptedAttributeException("Failed to decode base64 data for {$key}");
         }
 
-        // Get tenant and decrypt
-        /** @var TenantKey $tenant */
-        $tenant = TenantKey::forTenant($attributes['tenant_id'] ?? null);
-
         try {
-            return $tenant->decrypt($ciphertext, $nonce);
+            $tenant = $attributes['tenant_id'] ?? null;
+            $context = $this->column === null
+                ? null : $this->context($model, $tenant, $attributes[$model->getKeyName()] ?? null);
+            $plaintext = app(TenantDekReader::class)->decrypt($tenant, $ciphertext, $nonce, $context);
         } catch (TenantKeyDecryptionException $exception) {
             throw new CorruptedEncryptedAttributeException(
                 "Failed to decrypt encrypted data for {$key}",
                 previous: $exception,
             );
+        }
+
+        if ($this->type === 'string') {
+            return $plaintext;
+        }
+
+        try {
+            $decoded = json_decode($plaintext, true, flags: JSON_THROW_ON_ERROR);
+            if (! is_array($decoded)) {
+                throw new CorruptedEncryptedAttributeException("Expected encrypted array for {$key}");
+            }
+
+            return $decoded;
+        } catch (JsonException $exception) {
+            throw new CorruptedEncryptedAttributeException("Invalid encrypted array for {$key}", previous: $exception);
+        } finally {
+            sodium_memzero($plaintext);
         }
     }
 
@@ -80,11 +109,20 @@ class EncryptedWithDek implements CastsAttributes
      * Prepare the given value for storage (encrypt).
      *
      * @param  array<string, mixed>  $attributes
+     * @return string|array<string, string|null>|null
      */
-    public function set(Model $model, string $key, #[\SensitiveParameter] mixed $value, array $attributes): ?string
+    public function set(Model $model, string $key, #[\SensitiveParameter] mixed $value, array $attributes): string|array|null
     {
         if ($value === null) {
-            return null;
+            return $this->column === null ? null : [$this->column => null];
+        }
+
+        if ($this->type === 'array') {
+            if (! is_array($value)) {
+                throw new \RuntimeException("Expected array value for {$key}");
+            }
+
+            $value = json_encode($value, JSON_THROW_ON_ERROR);
         }
 
         if (! is_string($value)) {
@@ -95,15 +133,36 @@ class EncryptedWithDek implements CastsAttributes
             throw new \LogicException('Tenant DEK writes require a persistence fence.');
         }
 
-        return app(TenantKekRegistry::class)->withLease(function () use ($model, $attributes, $value): string {
+        // Eloquent normally allocates UUIDs after it fills the model. A bound
+        // cast returns the generated identifier with its ciphertext so Eloquent
+        // persists the exact record authenticated by the initial write.
+        $record = $this->column === null ? null : ($model->getKey() ?? $model->newUniqueId());
+        $context = $this->column === null ? null : $this->context($model, $attributes['tenant_id'] ?? null, $record);
+
+        $envelope = app(TenantKekRegistry::class)->withLease(function () use ($model, $attributes, $value, $context, $record): string {
             $tenantKey = TenantKey::forTenant($attributes['tenant_id'] ?? null);
-            $encrypted = $tenantKey->encrypt($value);
-            $model->rememberTenantDekWrite($tenantKey->tenant_id, $tenantKey->key_version);
+            $encrypted = $tenantKey->encrypt($value, $context);
+            $model->rememberTenantDekWrite($tenantKey->tenant_id, $tenantKey->key_version, is_string($record) ? $record : null);
 
             return json_encode([
                 'ciphertext' => base64_encode($encrypted['ciphertext']),
                 'nonce' => base64_encode($encrypted['nonce']),
             ], JSON_THROW_ON_ERROR);
         });
+
+        return $this->column === null ? $envelope : [
+            $model->getKeyName() => is_string($record) ? $record : null,
+            $this->column => $envelope,
+        ];
+    }
+
+    private function context(Model $model, mixed $tenant, mixed $record): string
+    {
+        $id = Tenant::parseId($tenant);
+        if ($id === null || ! is_string($record) || ! Str::isUuid($record)) {
+            throw new CorruptedEncryptedAttributeException('Encrypted field context is missing its owner.');
+        }
+
+        return json_encode(['secpal/tenant-field/v1', $id, $model->getTable(), strtolower($record), $this->column], JSON_THROW_ON_ERROR);
     }
 }

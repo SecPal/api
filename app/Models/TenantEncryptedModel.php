@@ -18,11 +18,20 @@ abstract class TenantEncryptedModel extends Model
     /** @var array{tenant: int, version: int}|null */
     private ?array $tenantDekWrite = null;
 
-    public function rememberTenantDekWrite(int $tenantId, int $version): void
+    private ?string $tenantDekRecord = null;
+
+    public function rememberTenantDekWrite(int $tenantId, int $version, ?string $record = null): void
     {
         $reference = ['tenant' => $tenantId, 'version' => $version];
         if ($this->tenantDekWrite !== null && $this->tenantDekWrite !== $reference) {
             throw new RuntimeException('Tenant DEK changed before persistence.');
+        }
+
+        if ($record !== null) {
+            if ($this->tenantDekRecord !== null && $this->tenantDekRecord !== $record) {
+                throw new RuntimeException('Encrypted record identity changed before persistence.');
+            }
+            $this->tenantDekRecord = $record;
         }
 
         $this->tenantDekWrite = $reference;
@@ -61,12 +70,16 @@ abstract class TenantEncryptedModel extends Model
                     || TenantKey::query()->where('tenant_id', $tenant)->sharedLock()->value('key_version') !== $this->tenantDekWrite['version']) {
                     throw new RuntimeException('Tenant DEK changed before persistence.');
                 }
+                if ($this->tenantDekRecord !== null && $this->getKey() !== $this->tenantDekRecord) {
+                    throw new RuntimeException('Encrypted record identity changed before persistence.');
+                }
             }
 
             return $persist();
         });
         if ($saved) {
             $this->tenantDekWrite = null;
+            $this->tenantDekRecord = null;
         }
 
         return $saved;

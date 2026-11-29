@@ -5,12 +5,13 @@
 
 namespace App\Models;
 
+use App\Casts\EncryptedWithDek;
 use Illuminate\Database\Eloquent\Concerns\HasUuids;
-use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\SoftDeletes;
 
-class OnboardingSubmissionFile extends Model
+/** @property string $file_name */
+class OnboardingSubmissionFile extends TenantEncryptedModel
 {
     use HasUuids;
     use SoftDeletes;
@@ -28,6 +29,13 @@ class OnboardingSubmissionFile extends Model
         'mime_type',
         'file_size',
     ];
+
+    protected $hidden = ['file_name_enc', 'content_fingerprint', 'idempotency_key'];
+
+    protected function casts(): array
+    {
+        return ['file_name' => EncryptedWithDek::class.':file_name_enc'];
+    }
 
     /**
      * @return BelongsTo<OnboardingFormSubmission, $this>

@@ -12,7 +12,7 @@ return new class extends Migration
     public function up(): void
     {
         Schema::table('employees', function (Blueprint $table): void {
-            $table->json('runtime_access_snapshot')
+            $table->text('runtime_access_snapshot_enc')
                 ->nullable()
                 ->after('user_account_deactivated_at');
         });
@@ -21,7 +21,7 @@ return new class extends Migration
     public function down(): void
     {
         Schema::table('employees', function (Blueprint $table): void {
-            $table->dropColumn('runtime_access_snapshot');
+            $table->dropColumn('runtime_access_snapshot_enc');
         });
     }
 };

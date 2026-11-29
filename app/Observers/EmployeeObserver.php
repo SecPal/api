@@ -86,7 +86,7 @@ class EmployeeObserver
     public function updating(Employee $employee): void
     {
         // Recompute indexes if encrypted fields are dirty
-        if ($employee->isDirty(['first_name_enc', 'last_name_enc', 'date_of_birth_enc', 'phone_enc'])) {
+        if ($employee->isDirty(['first_name_enc', 'last_name_enc', 'date_of_birth_enc', 'phone_enc', 'email_enc'])) {
             $this->updateBlindIndexes($employee);
         }
 
@@ -438,81 +438,16 @@ class EmployeeObserver
             ->log('Retention period calculated (BewachV §21 - 3 years from end of calendar year)');
     }
 
-    /**
-     * Update blind indexes for first_name, last_name, date_of_birth, and phone.
-     *
-     * During create: _enc fields contain plaintext (before Cast encryption)
-     * During update: _enc fields contain JSON (after Cast encryption)
-     */
+    /** Rebuild exact-match projections from authenticated tenant attributes. */
     private function updateBlindIndexes(Employee $employee): void
     {
         $tenantKey = TenantKey::forTenant($employee->tenant_id);
 
-        // Helper to extract plaintext from _enc field (handles both plaintext and encrypted JSON)
-        $getPlaintext = function (string $encField) use ($employee): ?string {
-            $rawValue = $employee->getAttributes()[$encField] ?? null;
-
-            if ($rawValue === null) {
-                return null;
-            }
-
-            if (! is_string($rawValue)) {
-                Log::warning("Unexpected non-string value in {$encField} during blind index computation", [
-                    'employee_id' => $employee->id,
-                    'type' => gettype($rawValue),
-                ]);
-
-                return null;
-            }
-
-            // Check if it's JSON (existing record) or plaintext (new record before cast)
-            // Only treat as encrypted if JSON structure matches exactly {ciphertext, nonce}
-            try {
-                $decoded = json_decode($rawValue, true, 512, JSON_THROW_ON_ERROR);
-                if (is_array($decoded) && isset($decoded['ciphertext'], $decoded['nonce']) && count($decoded) === 2) {
-                    // Encrypted JSON with exact structure - use accessor to decrypt
-                    $field = preg_replace('/_(enc|encrypted)$/', '', $encField);
-                    $decrypted = $employee->$field;
-
-                    if (! is_string($decrypted)) {
-                        Log::warning("Decryption returned non-string value in {$encField}", [
-                            'employee_id' => $employee->id,
-                            'type' => gettype($decrypted),
-                        ]);
-
-                        return null;
-                    }
-
-                    return $decrypted;
-                }
-            } catch (\JsonException $e) {
-                // Not valid JSON, treat as plaintext (expected during create)
-            }
-
-            // Plaintext - use directly (happens during create before Cast encryption)
-            return $rawValue;
-        };
-
-        // Compute first_name_idx
-        $firstName = $getPlaintext('first_name_enc');
-        if ($firstName !== null) {
-            $rawIdx = $tenantKey->generateBlindIndex(mb_strtolower($firstName));
-            $employee->first_name_idx = base64_encode($rawIdx);
-        } else {
-            $employee->first_name_idx = null;
-        }
-
-        // Compute last_name_idx
-        $lastName = $getPlaintext('last_name_enc');
-        if ($lastName !== null) {
-            $rawIdx = $tenantKey->generateBlindIndex(mb_strtolower($lastName));
-            $employee->last_name_idx = base64_encode($rawIdx);
-        } else {
-            $employee->last_name_idx = null;
-        }
+        $employee->first_name_idx = base64_encode($tenantKey->generateBlindIndex(mb_strtolower($employee->first_name)));
+        $employee->last_name_idx = base64_encode($tenantKey->generateBlindIndex(mb_strtolower($employee->last_name)));
 
         // Compute date_of_birth_idx
-        $dateOfBirth = $getPlaintext('date_of_birth_enc');
+        $dateOfBirth = $employee->date_of_birth;
         if ($dateOfBirth !== null) {
             $rawIdx = $tenantKey->generateBlindIndex($dateOfBirth);
             $employee->date_of_birth_idx = base64_encode($rawIdx);
@@ -520,12 +455,15 @@ class EmployeeObserver
             $employee->date_of_birth_idx = null;
         }
 
-        $phone = $getPlaintext('phone_enc');
+        $phone = $employee->phone;
         if ($phone !== null) {
             $rawIdx = $tenantKey->generateBlindIndex($this->normalizePhone($phone));
             $employee->phone_idx = base64_encode($rawIdx);
         } else {
             $employee->phone_idx = null;
         }
+
+        $email = $employee->email;
+        $employee->email_idx = $email !== null ? Employee::emailBlindIndex($employee->tenant_id, $email) : null;
     }
 }

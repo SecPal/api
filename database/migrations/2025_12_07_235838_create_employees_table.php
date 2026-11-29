@@ -27,13 +27,10 @@ return new class extends Migration
             $table->text('date_of_birth_enc')->nullable();
             $table->string('date_of_birth_idx', 64)->nullable(); // Blind index for age-based queries
 
-            // Email address for employee account creation and authentication.
-            // Requirements:
-            // - Must be a valid RFC 5322 email address (format validated in application and/or via DB constraint).
-            // - Must be unique across all employees (enforced by unique index).
-            // - Must be verified before account activation (see onboarding workflow).
-            // - Nullable for employees without user accounts; validation/uniqueness applies only when not null.
-            $table->string('email')->nullable()->unique(); // Copied to user.email on account creation, used for authentication
+            // Tenant-local personnel contact, searched only by exact normalized equality.
+            $table->text('email_enc')->nullable();
+            $table->string('email_idx', 44)->nullable();
+            $table->unique(['tenant_id', 'email_idx']);
             $table->string('phone')->nullable();
             $table->text('address_encrypted')->nullable();
             $table->string('photo_path')->nullable(); // ID badge photo
@@ -72,14 +69,14 @@ return new class extends Migration
             $table->text('hourly_rate_enc')->nullable(); // Salary (encrypted)
 
             // Health Insurance
-            $table->enum('health_insurance_type', ['public', 'private', 'foreign'])->nullable();
-            $table->string('health_insurance_provider')->nullable();
-            $table->string('health_insurance_number')->nullable();
+            $table->text('health_insurance_type_enc')->nullable();
+            $table->text('health_insurance_provider_enc')->nullable();
+            $table->text('health_insurance_number_enc')->nullable();
 
             // Legal Requirements (BewachV)
             // sachkunde_type can be 'unterrichtung', 'pruefung', or IHK qualification reference
             $table->string('sachkunde_type')->nullable(); // 'unterrichtung', 'pruefung', 'gssk', 'servicekraft', 'fachkraft'
-            $table->string('sachkunde_certificate')->nullable();
+            $table->text('sachkunde_certificate_enc')->nullable();
             $table->date('sachkunde_expiry')->nullable();
 
             // Work/Residence Permit (Non-EU employees)
@@ -87,7 +84,7 @@ return new class extends Migration
             $table->string('work_permit_number')->nullable();
             $table->date('work_permit_expiry')->nullable(); // NULL = unlimited
             $table->enum('residence_permit_type', ['unlimited', 'limited', 'none'])->default('none');
-            $table->string('residence_permit_number')->nullable();
+            $table->text('residence_permit_number_enc')->nullable();
             $table->date('residence_permit_expiry')->nullable(); // NULL = unlimited
 
             // Criminal Record Check
@@ -124,8 +121,8 @@ return new class extends Migration
             $table->index(['status', 'contract_start_date']);
             $table->index('user_account_active');
             $table->index('tenant_id');
+            $table->unique(['tenant_id', 'id']);
             $table->index('user_id');
-            $table->index('email');
             $table->index('employee_number');
             $table->index('termination_date');
             $table->index(['tenant_id', 'position']);
