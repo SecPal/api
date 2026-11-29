@@ -2,57 +2,51 @@
 
 // SPDX-FileCopyrightText: 2026 SecPal Contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
-
 declare(strict_types=1);
 
 namespace App\Policies;
 
 use App\Models\Contract;
 use App\Models\User;
-use Spatie\Permission\PermissionRegistrar;
+use App\Services\Access\CustomerScopeAccess;
+use Illuminate\Auth\Access\Response;
 
 final readonly class ContractPolicy
 {
-    public function __construct(private PermissionRegistrar $permissions) {}
+    public function __construct(private CustomerScopeAccess $access) {}
 
     public function viewAny(User $user): bool
     {
-        return $this->hasCapability($user, 'contracts.read');
+        return $this->access->customerIds($user, 'contracts.read') !== [];
     }
 
-    public function view(User $user, Contract $contract): bool
+    public function view(User $user, Contract $record): Response
     {
-        return $this->hasModelCapability($user, $contract, 'contracts.read');
+        return $this->record($user, $record, 'contracts.read');
     }
 
     public function create(User $user): bool
     {
-        return $this->hasCapability($user, 'contracts.create');
+        return $this->access->customerIds($user, 'contracts.create') !== [];
     }
 
-    public function update(User $user, ?Contract $contract = null): bool
+    public function update(User $user, ?Contract $record = null): bool|Response
     {
-        return $this->hasModelCapability($user, $contract, 'contracts.update');
+        return $record === null
+            ? $this->access->customerIds($user, 'contracts.update') !== []
+            : $this->record($user, $record, 'contracts.update');
     }
 
-    public function retire(User $user, ?Contract $contract = null): bool
+    public function retire(User $user, ?Contract $record = null): bool|Response
     {
-        return $this->hasModelCapability($user, $contract, 'contracts.retire');
+        return $record === null
+            ? $this->access->customerIds($user, 'contracts.retire') !== []
+            : $this->record($user, $record, 'contracts.retire');
     }
 
-    private function hasModelCapability(User $user, ?Contract $contract, string $permission): bool
+    private function record(User $user, Contract $record, string $permission): Response
     {
-        return $this->hasCapability($user, $permission)
-            && ($contract === null || $user->tenant_id === $contract->tenant_id);
-    }
-
-    private function hasCapability(User $user, string $permission): bool
-    {
-        $tenantId = $this->permissions->getPermissionsTeamId();
-
-        return is_int($tenantId)
-            && $user->tenant_id !== null
-            && $user->tenant_id === $tenantId
-            && $user->can($permission);
+        return $this->access->allows($user, $permission, $record->tenant_id, $record->customer_id)
+            ? Response::allow() : Response::denyAsNotFound();
     }
 }

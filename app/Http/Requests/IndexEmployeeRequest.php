@@ -32,10 +32,7 @@ class IndexEmployeeRequest extends FormRequest
         return [
             'status' => ['nullable', Rule::in(Employee::VALID_STATUSES)],
             'compliance_status' => ['missing'],
-            'legal_entity_id' => [
-                'nullable',
-                'uuid',
-            ],
+            'legal_entity_id' => ['missing'],
             'establishment_id' => [
                 'nullable',
                 'uuid',

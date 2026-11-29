@@ -27,43 +27,19 @@ test('fresh schema contains no obsolete Android enrollment migration or configur
             ->contains(static fn (string $migration): bool => is_file(database_path("migrations/{$migration}.php"))))
         ->toBeFalse()
         ->and(Schema::hasTable('android_enrollment_sessions'))->toBeFalse()
+        ->and(DB::table('access_permissions')->whereIn('code', ['android_enrollment.read', 'android_enrollment.write'])->exists())->toBeFalse()
         ->and($environmentExample)->toBeString()
         ->not->toContain('BOOTSTRAP_MANAGED_ANDROID_ENROLLMENT_ENABLED');
 });
 
-test('the removal migration drops existing enrollment data and configured permission grants', function (): void {
-    config([
-        'permission.table_names.permissions' => 'tenant_permissions',
-        'permission.table_names.model_has_permissions' => 'tenant_model_permissions',
-        'permission.table_names.role_has_permissions' => 'tenant_role_permissions',
-        'permission.column_names.permission_pivot_key' => 'tenant_permission_id',
-    ]);
-
+test('the removal migration drops existing enrollment data', function (): void {
     Schema::create('android_enrollment_sessions', function (Blueprint $table): void {
         $table->uuid('id')->primary();
     });
-    Schema::create('tenant_permissions', function (Blueprint $table): void {
-        $table->bigIncrements('id');
-        $table->string('name');
-    });
-    Schema::create('tenant_model_permissions', function (Blueprint $table): void {
-        $table->unsignedBigInteger('tenant_permission_id');
-    });
-    Schema::create('tenant_role_permissions', function (Blueprint $table): void {
-        $table->unsignedBigInteger('tenant_permission_id');
-    });
-
-    $permissionId = DB::table('tenant_permissions')->insertGetId(['name' => 'android_enrollment.read']);
-    DB::table('tenant_model_permissions')->insert(['tenant_permission_id' => $permissionId]);
-    DB::table('tenant_role_permissions')->insert(['tenant_permission_id' => $permissionId]);
-
     $migration = require database_path('migrations/2026_07_23_000000_drop_android_enrollment_sessions_table.php');
     $migration->up();
 
-    expect(Schema::hasTable('android_enrollment_sessions'))->toBeFalse()
-        ->and(DB::table('tenant_permissions')->where('id', $permissionId)->exists())->toBeFalse()
-        ->and(DB::table('tenant_model_permissions')->where('tenant_permission_id', $permissionId)->exists())->toBeFalse()
-        ->and(DB::table('tenant_role_permissions')->where('tenant_permission_id', $permissionId)->exists())->toBeFalse();
+    expect(Schema::hasTable('android_enrollment_sessions'))->toBeFalse();
 });
 
 test('historical enrollment audit entries remain readable without changing forensic data', function (): void {

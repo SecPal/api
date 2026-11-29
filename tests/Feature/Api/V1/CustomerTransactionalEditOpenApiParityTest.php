@@ -15,7 +15,7 @@ test('transactional edit implementation is bound to the accepted contracts deliv
             && in_array('PUT', $candidate->methods(), true));
 
     expect(CustomerTransactionalEditRequest::AUTHORITATIVE_CONTRACTS_SHA)
-        ->toBe('c2386802511826a04bd9daa163f188b798adad80')
+        ->toBe('2d97351e12ab9130586cbbc091e3f80757a2630d')
         ->and($route)->not->toBeNull()
         ->and($route->getActionName())->toBe(CustomerController::class.'@transactionalEdit')
         ->and($route->wheres['customer'] ?? null)->not->toBeNull();

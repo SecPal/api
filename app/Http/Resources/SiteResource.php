@@ -12,14 +12,19 @@ use Illuminate\Http\Resources\Json\JsonResource;
  * API Resource for Site model.
  *
  * Transforms Site model data for API responses.
- * Includes customer, legal entity, establishment, and assignment relationships when loaded.
  *
  * @see SecPal/api#314 Site CRUD API endpoints
  *
- * @mixin \App\Models\Site
+ * @mixin \App\Models\Organization\Site
  */
 class SiteResource extends JsonResource
 {
+    /** @param array{access_instructions?: ?string, notes?: ?string} $internal */
+    public function __construct(mixed $resource, private readonly array $internal = [])
+    {
+        parent::__construct($resource);
+    }
+
     /**
      * Transform the resource into an array.
      *
@@ -27,16 +32,9 @@ class SiteResource extends JsonResource
      */
     public function toArray(Request $request): array
     {
-        /** @var \App\Models\User|null $user */
-        $user = $request->user();
-
-        // Check if user can update this site (to show access_instructions and notes)
-        $canUpdate = $user?->can('update', $this->resource);
-
         return [
             'id' => $this->id,
             'customer_id' => $this->customer_id,
-            'legal_entity_id' => $this->legal_entity_id,
             'establishment_id' => $this->establishment_id,
             'site_number' => $this->site_number,
             'name' => $this->name,
@@ -44,8 +42,7 @@ class SiteResource extends JsonResource
             'address' => $this->address,
             'full_address' => $this->full_address,
             'contact' => $this->contact,
-            'access_instructions' => $this->when((bool) $canUpdate, fn () => $this->access_instructions),
-            'notes' => $this->when((bool) $canUpdate, fn () => $this->notes),
+            ...$this->internal,
             'metadata' => $this->metadata,
             'is_active' => $this->is_active,
             'is_expired' => $this->is_expired,
@@ -54,8 +51,6 @@ class SiteResource extends JsonResource
 
             // Relationships
             'customer' => new CustomerResource($this->whenLoaded('customer')),
-            'assignments' => SiteAssignmentResource::collection($this->whenLoaded('assignments')),
-            'assigned_users_count' => $this->whenCounted('assignedUsers'),
             'cost_centers_count' => $this->whenCounted('costCenters'),
 
             // Timestamps

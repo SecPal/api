@@ -7,8 +7,7 @@ declare(strict_types=1);
 
 use App\Models\CostCenter;
 use App\Models\Customer;
-use App\Models\OrganizationalUnit;
-use App\Models\Site;
+use App\Models\Organization\Site;
 use App\Models\Tenant;
 use App\Models\TenantKey;
 use Illuminate\Foundation\Testing\RefreshDatabase;
@@ -16,7 +15,6 @@ use Illuminate\Foundation\Testing\RefreshDatabase;
 /**
  * @property Tenant $tenant
  * @property Customer $customer
- * @property OrganizationalUnit $organizationalUnit
  * @property Site $site
  */
 uses(RefreshDatabase::class);
@@ -27,7 +25,6 @@ beforeEach(function (): void {
     $this->tenant = Tenant::factory()->create();
 
     $this->customer = Customer::factory()->create(['tenant_id' => $this->tenant->id]);
-    $this->organizationalUnit = OrganizationalUnit::factory()->create(['tenant_id' => $this->tenant->id]);
     $this->site = Site::factory()->create([
         'tenant_id' => $this->tenant->id,
         'customer_id' => $this->customer->id,
@@ -166,7 +163,6 @@ test('forTenant scope filters cost centers by tenant', function (): void {
 
     $tenant2 = Tenant::factory()->create();
     $customer2 = Customer::factory()->create(['tenant_id' => $tenant2->id]);
-    $orgUnit2 = OrganizationalUnit::factory()->create(['tenant_id' => $tenant2->id]);
     $site2 = Site::factory()->create([
         'tenant_id' => $tenant2->id,
         'customer_id' => $customer2->id,

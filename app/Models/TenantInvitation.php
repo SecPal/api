@@ -17,6 +17,7 @@ use Illuminate\Database\Eloquent\Model;
  * @property string|null $bootstrap_approval_id
  * @property bool $bound_to_user
  * @property string|null $intended_user_id
+ * @property string|null $intended_employee_id
  * @property list<array<string, mixed>> $grants
  * @property CarbonImmutable $created_at
  * @property CarbonImmutable $expires_at

@@ -7,18 +7,9 @@ declare(strict_types=1);
 
 namespace App\Http\Requests\Api\V1;
 
-use App\Models\CustomerEstablishment;
-use Illuminate\Foundation\Http\FormRequest;
-
-final class UpdateCustomerEstablishmentRequest extends FormRequest
+final class UpdateCustomerEstablishmentRequest extends ResourcePermissionRequest
 {
-    public function authorize(): bool
-    {
-        $customerEstablishment = $this->route('customer_establishment');
-
-        return $customerEstablishment instanceof CustomerEstablishment
-            && ($this->user()?->can('update', $customerEstablishment) ?? false);
-    }
+    protected const string PERMISSION = 'customers.update';
 
     /** @return array<string, list<string>> */
     public function rules(): array

@@ -6,8 +6,10 @@
 
 declare(strict_types=1);
 
+use App\Services\CustomerSiteSchema;
 use Illuminate\Database\Migrations\Migration;
 use Illuminate\Database\Schema\Blueprint;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 
 /**
@@ -68,6 +70,8 @@ return new class extends Migration
 
             $table->comment('Optional cost centers for billing/accounting integration at site level');
         });
+
+        app(CustomerSiteSchema::class)->constrainCostCenters();
     }
 
     /**
@@ -75,6 +79,7 @@ return new class extends Migration
      */
     public function down(): void
     {
+        DB::statement('DROP TRIGGER IF EXISTS sites_preserve_customer_site_dependents ON sites');
         Schema::dropIfExists('cost_centers');
     }
 };

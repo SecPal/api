@@ -5,19 +5,14 @@
 
 declare(strict_types=1);
 
-use App\Contracts\TenantMembershipGrantBasis;
 use App\Models\Employee;
 use App\Models\EmployeeDocument;
 use App\Models\Employment\EmploymentPeriod;
 use App\Models\Tenant;
 use App\Models\TenantKey;
-use App\Services\EmployeeEstablishmentAssignmentSchema;
 use App\Services\EmployeeEstablishmentAssignmentService;
-use App\Services\EmploymentSchema;
 use App\Services\EmploymentService;
-use App\Services\EstablishmentSchema;
 use App\Services\EstablishmentService;
-use App\Services\TenantMembershipSchema;
 use Carbon\CarbonImmutable;
 use Illuminate\Database\Eloquent\ModelNotFoundException;
 use Illuminate\Database\Events\QueryExecuted;
@@ -26,6 +21,7 @@ use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Str;
+use Tests\Support\ReviewedEmploymentEnd;
 
 uses()->group('serial');
 
@@ -37,23 +33,13 @@ beforeEach(function (): void {
     DB::purge();
 
     expect(Artisan::call('migrate', ['--force' => true]))->toBe(0)
-        ->and(Schema::hasTable('employee_establishment_assignments'))->toBeFalse();
+        ->and(Schema::hasTable('employee_establishment_assignments'))->toBeTrue();
     incrementTestKekCounter();
     TenantKey::setKekPath(getTestKekPath());
     TenantKey::generateKek();
     $this->tenant = Tenant::factory()->create();
-    $this->employee = Employee::factory()->create(['tenant_id' => $this->tenant->id, 'user_id' => null]);
+    $this->employee = Employee::factory()->create(['tenant_id' => $this->tenant->id]);
     $this->evidence = EmployeeDocument::factory()->contract()->create(['employee_id' => $this->employee->id, 'uploaded_by' => null]);
-
-    // Keep functional Employee and evidence fixtures from the normal schema.
-    // Retire the legacy Establishment and its obsolete foreign keys in this
-    // private schema before installing the actual cutover definitions.
-    DB::statement('DROP TABLE establishments CASCADE');
-    app(EstablishmentSchema::class)->apply();
-    app(EmploymentSchema::class)->apply();
-    app(TenantMembershipSchema::class)->apply();
-    $this->app->instance(TenantMembershipGrantBasis::class, Mockery::mock(TenantMembershipGrantBasis::class));
-    app(EmployeeEstablishmentAssignmentSchema::class)->apply();
 
     $this->establishments = app(EstablishmentService::class);
     $this->assignments = app(EmployeeEstablishmentAssignmentService::class);
@@ -217,9 +203,20 @@ it('serializes a competing employment end with a transfer and retains the cancel
     $observer->statement("SET lock_timeout TO '250ms'");
     $end = $this->start->addHour();
     $transfer = $end->addHour();
-    $endConcurrent = fn () => $observer->table('employment_periods')->where('id', $period->id)->update([
-        'valid_until' => $end->format('Y-m-d H:i:s.uP'), 'end_evidence_id' => $this->evidence->id,
-    ]);
+    $approve = ReviewedEmploymentEnd::prepare($period, $end);
+    $endConcurrent = function () use ($observer, $period, $approve): EmploymentPeriod {
+        $default = DB::getDefaultConnection();
+        DB::setDefaultConnection($observer->getName());
+        try {
+            return $observer->transaction(function () use ($observer, $period, $approve): EmploymentPeriod {
+                $observer->table('employment_periods')->where('id', $period->id)->lockForUpdate()->sole();
+
+                return $approve();
+            });
+        } finally {
+            DB::setDefaultConnection($default);
+        }
+    };
 
     try {
         $successor = DB::transaction(function () use ($tenant, $employee, $initial, $observer, $transfer, $endConcurrent) {
@@ -229,7 +226,7 @@ it('serializes a competing employment end with a transfer and retains the cancel
 
             return $successor;
         });
-        expect($endConcurrent())->toBe(1)
+        expect($endConcurrent()->valid_until)->toEqual($end)
             ->and($successor->fresh()->getRawOriginal('cancelled_at'))->not->toBeNull()
             ->and($this->assignments->at($tenant, $employee, $end->subMicrosecond())['assignment']->id ?? null)->toBe($initial->id)
             ->and($this->assignments->at($tenant, $employee, $end))->toBeNull()
@@ -331,7 +328,7 @@ it('preserves applied assignment history and accepts a separately evidenced earl
         ->and($initial->fresh()->valid_until)->toBeNull()
         ->and($this->assignments->at($tenant, $employee, $past)['assignment']->id ?? null)->toBe($initial->id);
 
-    $this->employment->end($tenant, $period->id, $past, $this->evidence->id);
+    ReviewedEmploymentEnd::prepare($period, $past)();
 
     expect($this->assignments->at($tenant, $employee, $start)['assignment']->id ?? null)->toBe($initial->id)
         ->and($this->assignments->at($tenant, $employee, $past))->toBeNull();
@@ -366,10 +363,11 @@ it('preserves complete coverage during employment end and transfer with immediat
     });
     $end = $this->start->addDay();
     $transfer = $end->subHour();
+    $approve = ReviewedEmploymentEnd::prepare($period, $end);
 
-    $replacement = DB::transaction(function () use ($tenant, $employee, $period, $initial, $transfer, $end) {
+    $replacement = DB::transaction(function () use ($tenant, $employee, $initial, $transfer, $end, $approve) {
         DB::statement('SET CONSTRAINTS establishment_assignments_within_employment, employment_periods_assignment_coverage IMMEDIATE');
-        expect($this->employment->end($tenant, $period->id, $end, $this->evidence->id)->valid_until)->toEqual($end);
+        expect($approve()->valid_until)->toEqual($end);
 
         return $this->assignments->schedule($tenant, $employee, $this->second->establishment_id, $transfer, $end, $initial->id);
     });

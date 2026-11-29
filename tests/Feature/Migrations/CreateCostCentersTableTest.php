@@ -25,102 +25,15 @@ afterEach(function (): void {
     TenantKey::setKekPath(null);
 });
 
-/**
- * Helper function to create test organizational unit for cost centers.
- */
-function createCostCenterTestOrgUnit(string $tenantId, string $name): string
+function createCostCenterTestCustomer(int $tenantId, string $customerNumber): string
 {
-    $orgUnitId = Str::uuid()->toString();
-    DB::table('organizational_units')->insert([
-        'id' => $orgUnitId,
-        'tenant_id' => $tenantId,
-        'type' => 'branch',
-        'name' => $name,
-        'created_at' => now(),
-        'updated_at' => now(),
-    ]);
-
-    return $orgUnitId;
+    return App\Models\Customer::factory()->forTenant($tenantId)->create(['customer_number' => $customerNumber])->id;
 }
 
-/**
- * Helper function to create test customer for cost centers.
- */
-function createCostCenterTestCustomer(string $tenantId, string $customerNumber): string
+function createCostCenterTestSite(int $tenantId, string $customerId, string $siteNumber): string
 {
-    $customerId = Str::uuid()->toString();
-    DB::table('customers')->insert([
-        'id' => $customerId,
-        'tenant_id' => $tenantId,
-        'legal_entity_id' => createCostCenterLegalEntity($tenantId),
-        'customer_number' => $customerNumber,
-        'name' => 'Test Customer',
-        'billing_address' => json_encode(['street' => 'Test', 'city' => 'Berlin', 'postal_code' => '10115', 'country' => 'DE']),
-        'is_active' => true,
-        'created_at' => now(),
-        'updated_at' => now(),
-    ]);
-
-    return $customerId;
-}
-
-function createCostCenterLegalEntity(string $tenantId): string
-{
-    $legalEntityId = Str::uuid()->toString();
-    DB::table('legal_entities')->insert([
-        'id' => $legalEntityId,
-        'tenant_id' => $tenantId,
-        'name' => 'Cost Center Legal Entity',
-        'is_active' => true,
-        'created_at' => now(),
-        'updated_at' => now(),
-    ]);
-
-    return $legalEntityId;
-}
-
-/**
- * Helper function to create test site for cost centers.
- */
-function createCostCenterTestSite(string $tenantId, string $customerId, string $orgUnitId, string $siteNumber): string
-{
-    $siteId = Str::uuid()->toString();
-    $legalEntityId = (string) DB::table('customers')->where('id', $customerId)->value('legal_entity_id');
-    $establishmentId = Str::uuid()->toString();
-    DB::table('establishments')->insert([
-        'id' => $establishmentId,
-        'tenant_id' => $tenantId,
-        'legal_entity_id' => $legalEntityId,
-        'name' => 'Cost Center Establishment',
-        'is_active' => true,
-        'created_at' => now(),
-        'updated_at' => now(),
-    ]);
-    DB::table('customer_establishments')->insert([
-        'id' => Str::uuid()->toString(),
-        'tenant_id' => $tenantId,
-        'legal_entity_id' => $legalEntityId,
-        'customer_id' => $customerId,
-        'establishment_id' => $establishmentId,
-        'created_at' => now(),
-        'updated_at' => now(),
-    ]);
-    DB::table('sites')->insert([
-        'id' => $siteId,
-        'tenant_id' => $tenantId,
-        'customer_id' => $customerId,
-        'legal_entity_id' => $legalEntityId,
-        'establishment_id' => $establishmentId,
-        'site_number' => $siteNumber,
-        'name' => 'Test Site',
-        'type' => 'permanent',
-        'address' => json_encode(['street' => 'Test', 'city' => 'Berlin', 'postal_code' => '10115', 'country' => 'DE']),
-        'is_active' => true,
-        'created_at' => now(),
-        'updated_at' => now(),
-    ]);
-
-    return $siteId;
+    return App\Models\Organization\Site::factory()->forTenant($tenantId)
+        ->create(['customer_id' => $customerId, 'site_number' => $siteNumber])->id;
 }
 
 /**
@@ -208,8 +121,7 @@ describe('CreateCostCentersTable Migration', function () {
 
         $tenant = Tenant::factory()->create();
         $customerId = createCostCenterTestCustomer($tenant->id, 'KD-2025-001');
-        $orgUnitId = createCostCenterTestOrgUnit($tenant->id, 'Test Org Unit');
-        $siteId = createCostCenterTestSite($tenant->id, $customerId, $orgUnitId, 'ST-2025-001');
+        $siteId = createCostCenterTestSite($tenant->id, $customerId, 'ST-2025-001');
         $costCenterId = createMinimalCostCenter($tenant->id, $siteId, 'KST-001');
 
         expect(DB::table('cost_centers')->where('id', $costCenterId)->exists())->toBeTrue();
@@ -223,8 +135,7 @@ describe('CreateCostCentersTable Migration', function () {
 
         $tenant = Tenant::factory()->create();
         $customerId = createCostCenterTestCustomer($tenant->id, 'KD-2025-002');
-        $orgUnitId = createCostCenterTestOrgUnit($tenant->id, 'Test Org Unit');
-        $siteId = createCostCenterTestSite($tenant->id, $customerId, $orgUnitId, 'ST-2025-002');
+        $siteId = createCostCenterTestSite($tenant->id, $customerId, 'ST-2025-002');
         $costCenterId = createMinimalCostCenter($tenant->id, $siteId, 'KST-002');
 
         expect(DB::table('cost_centers')->where('id', $costCenterId)->exists())->toBeTrue();
@@ -238,8 +149,7 @@ describe('CreateCostCentersTable Migration', function () {
 
         $tenant = Tenant::factory()->create();
         $customerId = createCostCenterTestCustomer($tenant->id, 'KD-2025-003');
-        $orgUnitId = createCostCenterTestOrgUnit($tenant->id, 'Test Org Unit');
-        $siteId = createCostCenterTestSite($tenant->id, $customerId, $orgUnitId, 'ST-2025-003');
+        $siteId = createCostCenterTestSite($tenant->id, $customerId, 'ST-2025-003');
 
         $codes = ['KST-001', 'CC-ABC-123', '9876543'];
         foreach ($codes as $code) {
@@ -253,8 +163,7 @@ describe('CreateCostCentersTable Migration', function () {
 
         $tenant = Tenant::factory()->create();
         $customerId = createCostCenterTestCustomer($tenant->id, 'KD-2025-004');
-        $orgUnitId = createCostCenterTestOrgUnit($tenant->id, 'Test Org Unit');
-        $siteId = createCostCenterTestSite($tenant->id, $customerId, $orgUnitId, 'ST-2025-004');
+        $siteId = createCostCenterTestSite($tenant->id, $customerId, 'ST-2025-004');
 
         $costCenterId = Str::uuid()->toString();
         DB::table('cost_centers')->insert([
@@ -277,8 +186,7 @@ describe('CreateCostCentersTable Migration', function () {
 
         $tenant = Tenant::factory()->create();
         $customerId = createCostCenterTestCustomer($tenant->id, 'KD-2025-005');
-        $orgUnitId = createCostCenterTestOrgUnit($tenant->id, 'Test Org Unit');
-        $siteId = createCostCenterTestSite($tenant->id, $customerId, $orgUnitId, 'ST-2025-005');
+        $siteId = createCostCenterTestSite($tenant->id, $customerId, 'ST-2025-005');
 
         $costCenterId = createMinimalCostCenter($tenant->id, $siteId, 'KST-005');
         $costCenter = DB::table('cost_centers')->where('id', $costCenterId)->first();
@@ -289,8 +197,7 @@ describe('CreateCostCentersTable Migration', function () {
 
         $tenant = Tenant::factory()->create();
         $customerId = createCostCenterTestCustomer($tenant->id, 'KD-2025-006');
-        $orgUnitId = createCostCenterTestOrgUnit($tenant->id, 'Test Org Unit');
-        $siteId = createCostCenterTestSite($tenant->id, $customerId, $orgUnitId, 'ST-2025-006');
+        $siteId = createCostCenterTestSite($tenant->id, $customerId, 'ST-2025-006');
 
         $costCenterId = createMinimalCostCenter($tenant->id, $siteId, 'KST-006');
         $costCenter = DB::table('cost_centers')->where('id', $costCenterId)->first();
@@ -301,8 +208,7 @@ describe('CreateCostCentersTable Migration', function () {
 
         $tenant = Tenant::factory()->create();
         $customerId = createCostCenterTestCustomer($tenant->id, 'KD-2025-007');
-        $orgUnitId = createCostCenterTestOrgUnit($tenant->id, 'Test Org Unit');
-        $siteId = createCostCenterTestSite($tenant->id, $customerId, $orgUnitId, 'ST-2025-007');
+        $siteId = createCostCenterTestSite($tenant->id, $customerId, 'ST-2025-007');
 
         $costCenterId = createMinimalCostCenter($tenant->id, $siteId, 'KST-007');
         $costCenter = DB::table('cost_centers')->where('id', $costCenterId)->first();
@@ -313,8 +219,7 @@ describe('CreateCostCentersTable Migration', function () {
 
         $tenant = Tenant::factory()->create();
         $customerId = createCostCenterTestCustomer($tenant->id, 'KD-2025-008');
-        $orgUnitId = createCostCenterTestOrgUnit($tenant->id, 'Test Org Unit');
-        $siteId = createCostCenterTestSite($tenant->id, $customerId, $orgUnitId, 'ST-2025-008');
+        $siteId = createCostCenterTestSite($tenant->id, $customerId, 'ST-2025-008');
         $costCenterId = createMinimalCostCenter($tenant->id, $siteId, 'KST-008');
 
         $deletedAt = now();
@@ -330,8 +235,7 @@ describe('CreateCostCentersTable Migration', function () {
 
         $tenant = Tenant::factory()->create();
         $customerId = createCostCenterTestCustomer($tenant->id, 'KD-2025-009');
-        $orgUnitId = createCostCenterTestOrgUnit($tenant->id, 'Test Org Unit');
-        $siteId = createCostCenterTestSite($tenant->id, $customerId, $orgUnitId, 'ST-2025-009');
+        $siteId = createCostCenterTestSite($tenant->id, $customerId, 'ST-2025-009');
 
         createMinimalCostCenter($tenant->id, $siteId, 'KST-DUPLICATE', 'First Cost Center');
         createMinimalCostCenter($tenant->id, $siteId, 'KST-DUPLICATE', 'Second Cost Center');
@@ -341,9 +245,8 @@ describe('CreateCostCentersTable Migration', function () {
 
         $tenant = Tenant::factory()->create();
         $customerId = createCostCenterTestCustomer($tenant->id, 'KD-2025-010');
-        $orgUnitId = createCostCenterTestOrgUnit($tenant->id, 'Test Org Unit');
-        $site1Id = createCostCenterTestSite($tenant->id, $customerId, $orgUnitId, 'ST-2025-010A');
-        $site2Id = createCostCenterTestSite($tenant->id, $customerId, $orgUnitId, 'ST-2025-010B');
+        $site1Id = createCostCenterTestSite($tenant->id, $customerId, 'ST-2025-010A');
+        $site2Id = createCostCenterTestSite($tenant->id, $customerId, 'ST-2025-010B');
 
         $code = 'KST-SAME';
 
@@ -360,8 +263,7 @@ describe('CreateCostCentersTable Migration', function () {
 
         // Create customer and site but no cost centers
         $customerId = createCostCenterTestCustomer($tenant->id, 'KD-2025-011');
-        $orgUnitId = createCostCenterTestOrgUnit($tenant->id, 'Test Org Unit');
-        $siteId = createCostCenterTestSite($tenant->id, $customerId, $orgUnitId, 'ST-2025-011');
+        $siteId = createCostCenterTestSite($tenant->id, $customerId, 'ST-2025-011');
 
         // Verify site exists
         expect(DB::table('sites')->where('id', $siteId)->exists())->toBeTrue();
@@ -375,8 +277,7 @@ describe('CreateCostCentersTable Migration', function () {
 
         $tenant = Tenant::factory()->create();
         $customerId = createCostCenterTestCustomer($tenant->id, 'KD-2025-012');
-        $orgUnitId = createCostCenterTestOrgUnit($tenant->id, 'Test Org Unit');
-        $siteId = createCostCenterTestSite($tenant->id, $customerId, $orgUnitId, 'ST-2025-012');
+        $siteId = createCostCenterTestSite($tenant->id, $customerId, 'ST-2025-012');
 
         createMinimalCostCenter($tenant->id, $siteId, 'KST-001', 'Reception');
         createMinimalCostCenter($tenant->id, $siteId, 'KST-002', 'Warehouse');

@@ -27,7 +27,7 @@ beforeEach(function () {
         ->shouldReceive('submit')
         ->andReturn('mock-ots-proof');
     $this->tenant = Tenant::factory()->create();
-    $this->user = User::factory()->create(['tenant_id' => $this->tenant->id]);
+    $this->user = User::factory()->create();
     $this->actingAs($this->user);
 });
 

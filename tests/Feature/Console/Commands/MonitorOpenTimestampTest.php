@@ -10,7 +10,6 @@ declare(strict_types=1);
 use App\Console\Commands\MonitorOpenTimestamp;
 use App\Contracts\ProcessExecutor;
 use App\Models\Activity;
-use App\Models\OrganizationalUnit;
 use App\Models\Tenant;
 use App\Services\OpenTimestampService;
 use Illuminate\Foundation\Testing\RefreshDatabase;
@@ -79,14 +78,12 @@ test('command warns about high pending count', function () {
         ->andReturn(base64_encode('fake-ots-proof'));
     $this->app->instance(OpenTimestampService::class, $otsService);
 
-    // Create a tenant and organizational unit for activities
+    // Create a Tenant for the activities
     $tenant = Tenant::factory()->create();
-    $unit = OrganizationalUnit::factory()->create(['tenant_id' => $tenant->id]);
 
     // Create 150 activities with merkle_root but no ots_proof
     Activity::factory()->count(150)->create([
         'tenant_id' => $tenant->id,
-        'organizational_unit_id' => $unit->id,
         'merkle_root' => hash('sha256', 'test'),
         'ots_proof' => null,
     ]);
@@ -118,14 +115,12 @@ test('command does not warn when pending count below threshold', function () {
         ->andReturn(base64_encode('fake-ots-proof'));
     $this->app->instance(OpenTimestampService::class, $otsService);
 
-    // Create a tenant and organizational unit for activities
+    // Create a Tenant for the activities
     $tenant = Tenant::factory()->create();
-    $unit = OrganizationalUnit::factory()->create(['tenant_id' => $tenant->id]);
 
     // Create only 50 activities (below threshold of 100)
     Activity::factory()->count(50)->create([
         'tenant_id' => $tenant->id,
-        'organizational_unit_id' => $unit->id,
         'merkle_root' => hash('sha256', 'test'),
         'ots_proof' => null,
     ]);

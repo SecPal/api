@@ -5,155 +5,95 @@
 
 namespace App\Http\Controllers\Api\V1;
 
+use App\Exceptions\DuplicateResourceException;
 use App\Http\Controllers\Controller;
 use App\Http\Requests\IndexEmployeeComplianceAlertsRequest;
 use App\Http\Requests\IndexEmployeeRequest;
 use App\Http\Requests\StoreEmployeeRequest;
-use App\Http\Requests\UpdateEmployeeBwrStatusRequest;
 use App\Http\Requests\UpdateEmployeeRequest;
 use App\Http\Resources\EmployeeResource;
 use App\Models\Employee;
 use App\Models\EmployeeAddress;
-use App\Models\EmployeeDocument;
-use App\Models\EmployeeQualification;
 use App\Models\Tenant;
+use App\Models\TenantMembership;
 use App\Models\User;
-use App\Services\BwrReportingReadiness;
-use App\Services\DomainAccessService;
+use App\Policies\EmployeePolicy;
+use App\Services\Access\AccessScope;
 use App\Services\EmployeeComplianceService;
-use App\Services\EmployeeLifecycleService;
-use App\Services\EmployeeOnboardingInvitationService;
-use App\Services\GlobalIdentity\IdentityDisplay;
+use App\Services\MembershipContext\MembershipRequestAuthorization;
 use App\Services\TenantDekReader;
 use App\Services\TenantKekRegistry;
+use App\Services\TenantMembershipService;
 use App\Support\LikePattern;
 use Illuminate\Database\Eloquent\Builder;
-use Illuminate\Database\Eloquent\Relations\HasMany;
+use Illuminate\Database\QueryException;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
-use Illuminate\Http\Resources\Json\AnonymousResourceCollection;
 use Illuminate\Http\Response;
 use Illuminate\Pagination\LengthAwarePaginator;
 use Illuminate\Support\Facades\DB;
-use Illuminate\Validation\ValidationException;
 
-/**
- * EmployeeController handles Employee resource CRUD operations.
- *
- * All operations require Sanctum authentication and are protected by EmployeePolicy.
- */
 class EmployeeController extends Controller
 {
-    public function __construct(
-        private readonly DomainAccessService $domainAccess,
-        private readonly IdentityDisplay $identityDisplay,
-    ) {}
+    public function __construct(private readonly EmployeePolicy $policy, private readonly TenantDekReader $keys) {}
 
-    /**
-     * Display a listing of employees.
-     *
-     * GET /v1/employees
-     *
-     * Supports filtering by:
-     * - status (applicant, pre_contract, active, on_leave, terminated)
-     * - legal_entity_id
-     * - establishment_id
-     * - search (email, employee_number)
-     */
     public function index(IndexEmployeeRequest $request): JsonResponse
     {
-        $this->authorize('viewAny', Employee::class);
+        /** @var User $actor */
+        $actor = $request->user();
+        $tenantId = \App\Http\Middleware\BindActiveMembership::get($request)->tenant_id;
+        $employees = $this->buildEmployeeIndexQuery($request, $actor, $tenantId)
+            ->with('tenantMembership')->orderBy('id')->paginate($request->integer('per_page', 15));
 
-        $employees = $this->buildEmployeeIndexQuery($request)
-            ->with(['user', 'legalEntity', 'establishment'])
-            ->paginate($request->integer('per_page', 15));
+        return $this->keys->withinTenant($tenantId, function () use ($employees, $actor, $request): JsonResponse {
+            $employees->through(fn (Employee $employee): EmployeeResource => $this->resource($actor, $employee));
 
-        $this->identityDisplay->prepare($employees, 'user');
-
-        return app(TenantDekReader::class)->withinTenant(
-            $request->integer('tenant_id'),
-            fn (): JsonResponse => EmployeeResource::collection($employees)->response($request),
-        );
+            return EmployeeResource::collection($employees)->response($request);
+        });
     }
 
-    /**
-     * Display employees with active compliance alerts for overview use cases.
-     */
-    public function complianceAlerts(IndexEmployeeComplianceAlertsRequest $request, EmployeeComplianceService $complianceService): AnonymousResourceCollection
+    public function complianceAlerts(IndexEmployeeComplianceAlertsRequest $request, EmployeeComplianceService $complianceService): JsonResponse
     {
-        $this->authorize('viewAny', Employee::class);
+        /** @var User $actor */
+        $actor = $request->user();
+        $tenantId = \App\Http\Middleware\BindActiveMembership::get($request)->tenant_id;
 
-        /** @var string|null $complianceStatus */
-        $complianceStatus = $request->input('compliance_status');
+        return $this->keys->withinTenant($tenantId, function () use ($request, $complianceService, $actor, $tenantId): JsonResponse {
+            /** @var string|null $status */
+            $status = $request->input('compliance_status');
+            $employees = $this->buildEmployeeIndexQuery($request, $actor, $tenantId)
+                ->whereIn('status', [Employee::STATUS_PRE_CONTRACT, Employee::STATUS_ACTIVE, Employee::STATUS_ON_LEAVE])
+                ->with('tenantMembership')->orderBy('id')->get()
+                ->filter(fn (Employee $employee): bool => $complianceService->hasAlerts($employee, $status))->values();
 
-        $perPage = $request->integer('per_page', 15);
-        $page = LengthAwarePaginator::resolveCurrentPage();
+            $perPage = $request->integer('per_page', 15);
+            $page = LengthAwarePaginator::resolveCurrentPage();
+            $result = new LengthAwarePaginator(
+                $employees->forPage($page, $perPage)->values()->map(fn (Employee $employee): EmployeeResource => $this->resource($actor, $employee)),
+                $employees->count(), $perPage, $page, ['path' => $request->url(), 'query' => $request->query()],
+            );
 
-        $employees = $this->buildEmployeeIndexQuery($request)
-            ->whereIn('status', [
-                Employee::STATUS_PRE_CONTRACT,
-                Employee::STATUS_ACTIVE,
-                Employee::STATUS_ON_LEAVE,
-            ])
-            ->with(['user', 'legalEntity', 'establishment'])
-            ->get()
-            ->filter(fn (Employee $employee): bool => $complianceService->hasAlerts($employee, $complianceStatus))
-            ->values();
-
-        $paginatedEmployees = new LengthAwarePaginator(
-            $employees->forPage($page, $perPage)->values(),
-            $employees->count(),
-            $perPage,
-            $page,
-            [
-                'path' => $request->url(),
-                'query' => $request->query(),
-            ]
-        );
-
-        $this->identityDisplay->prepare($paginatedEmployees, 'user');
-
-        return EmployeeResource::collection($paginatedEmployees);
+            return EmployeeResource::collection($result)->response($request);
+        });
     }
 
-    /**
-     * Build the common employee index query with tenant, scope, and filter handling.
-     *
-     * @return Builder<Employee>
-     */
-    private function buildEmployeeIndexQuery(IndexEmployeeRequest $request): Builder
+    /** @return Builder<Employee> */
+    private function buildEmployeeIndexQuery(IndexEmployeeRequest $request, User $actor, int $tenantId): Builder
     {
-        /** @var User $user */
-        $user = $request->user();
-
-        /** @var int $tenantId */
-        $tenantId = $request->input('tenant_id');
-
-        $query = $this->domainAccess->visibleEmployeesQuery($user, $tenantId);
-
-        // Filter by status
-        if ($request->has('status')) {
-            $query->where('status', $request->input('status'));
+        $query = $this->policy->visible($actor);
+        if ($request->filled('status')) {
+            $query->where('status', $request->string('status')->toString());
         }
-
-        if ($request->has('legal_entity_id')) {
-            $query->where('legal_entity_id', $request->input('legal_entity_id'));
+        if ($request->filled('establishment_id')) {
+            $this->policy->inEstablishments($query, [$request->string('establishment_id')->toString()]);
         }
-
-        if ($request->has('establishment_id')) {
-            $query->where('establishment_id', $request->input('establishment_id'));
-        }
-
-        // Email matches only by normalized equality within the authorized tenant.
-        if ($request->has('search')) {
-            /** @var string $search */
-            $search = $request->input('search');
-            $escapedSearch = LikePattern::escape($search);
-            $emailIndex = str_contains($search, '@')
-                ? Employee::emailBlindIndex($tenantId, $search) : null;
-            $query->where(function ($q) use ($escapedSearch, $emailIndex): void {
-                $q->where('employee_number', 'like', "%{$escapedSearch}%")
-                    ->when($emailIndex !== null, fn ($scope) => $scope->orWhere('email_idx', $emailIndex));
+        if ($request->filled('search')) {
+            $search = $request->string('search')->toString();
+            $pattern = '%'.LikePattern::escape($search).'%';
+            $emailIndex = str_contains($search, '@') ? Employee::emailBlindIndex($tenantId, $search) : null;
+            $query->where(static function (Builder $matches) use ($pattern, $emailIndex): void {
+                $matches->where('employee_number', 'like', $pattern)
+                    ->when($emailIndex !== null, static fn (Builder $employees) => $employees->orWhere('email_idx', $emailIndex));
             });
         }
 
@@ -165,94 +105,47 @@ class EmployeeController extends Controller
      *
      * POST /v1/employees
      *
-     * Creates employee and triggers EmployeeObserver to create user account if status = pre_contract.
-     * Onboarding invitations may only be requested while the employee is in pre_contract status.
+     * Membership invitations are handled separately.
      */
-    public function store(StoreEmployeeRequest $request, EmployeeOnboardingInvitationService $invitationService): JsonResponse
+    public function store(StoreEmployeeRequest $request, MembershipRequestAuthorization $authorization): JsonResponse
     {
-        $this->authorize('create', Employee::class);
+        return $authorization->runUser($request, 'employees.create', AccessScope::tenant(),
+            function (TenantMembership $actor) use ($request): JsonResponse {
+                $tenantId = $actor->tenant_id;
+                $data = $request->validated();
+                try {
+                    $employee = app(TenantKekRegistry::class)->withLease(function () use ($tenantId, $data): Employee {
+                        Tenant::query()->select('id')->whereKey($tenantId)->lockForUpdate()->firstOrFail();
+                        $addresses = $data['addresses'] ?? [];
+                        unset($data['addresses']);
+                        $status = is_string($data['status']) ? $data['status'] : Employee::STATUS_APPLICANT;
+                        $employee = Employee::create([
+                            'tenant_id' => $tenantId,
+                            'employee_number' => $this->generateEmployeeNumber($tenantId),
+                            'onboarding_steps' => $status === Employee::STATUS_PRE_CONTRACT ? Employee::getDefaultOnboardingSteps() : null,
+                            'onboarding_workflow_status' => Employee::defaultWorkflowStatusForLifecycleStatus($status),
+                            ...$data,
+                        ]);
+                        /** @var array<int, array<string, mixed>> $normalizedAddresses */
+                        $normalizedAddresses = is_array($addresses) ? $addresses : [];
+                        $this->syncEmployeeAddresses($employee, $normalizedAddresses);
 
-        /** @var int $tenantId */
-        $tenantId = $request->input('tenant_id');
+                        return $employee->refresh()->load('addresses');
+                    });
+                } catch (QueryException $failure) {
+                    throw DuplicateResourceException::fromQueryException($failure) ?? $failure;
+                }
 
-        /** @var array<string, mixed> $validated */
-        $validated = $request->validated();
-        $shouldSendInvitation = (bool) ($validated['send_invitation'] ?? false);
-        unset($validated['send_invitation']);
-
-        // Prepare data with tenant_id FIRST (required for encryption cast to work)
-        $employee = app(TenantKekRegistry::class)->withLease(function () use ($tenantId, $validated): Employee {
-            Tenant::query()->select('id')->whereKey($tenantId)->lockForUpdate()->firstOrFail();
-
-            $addresses = $validated['addresses'] ?? [];
-            unset($validated['addresses']);
-
-            $data = ['tenant_id' => $tenantId];
-            $data['employee_number'] = $this->generateEmployeeNumber($tenantId);
-
-            if ($validated['status'] === Employee::STATUS_PRE_CONTRACT) {
-                $data['onboarding_steps'] = Employee::getDefaultOnboardingSteps();
-            }
-
-            $lifecycleStatus = is_string($validated['status']) ? $validated['status'] : Employee::STATUS_ACTIVE;
-            $data['onboarding_workflow_status'] = Employee::defaultWorkflowStatusForLifecycleStatus($lifecycleStatus)
-                ?? Employee::WORKFLOW_STATUS_ACTIVE;
-
-            $employee = Employee::create(array_merge($data, $validated));
-            /** @var array<int, array<string, mixed>> $normalizedAddresses */
-            $normalizedAddresses = is_array($addresses) ? $addresses : [];
-            $this->syncEmployeeAddresses($employee, $normalizedAddresses);
-
-            return $employee;
-        });
-
-        if ($shouldSendInvitation) {
-            $employee = $invitationService->send($employee);
-        }
-
-        /** @var Employee $freshEmployee */
-        $freshEmployee = $employee->fresh();
-        $freshEmployee->load(['user', 'legalEntity', 'establishment', 'addresses']);
-
-        $this->identityDisplay->prepare($freshEmployee, 'user');
-
-        return response()->json([
-            'data' => new EmployeeResource($freshEmployee),
-        ], Response::HTTP_CREATED);
+                return response()->json(['data' => new EmployeeResource($employee)], Response::HTTP_CREATED);
+            },
+        );
     }
 
-    /**
-     * Display the specified employee.
-     *
-     * GET /api/v1/employees/{employee}
-     */
     public function show(Request $request, Employee $employee): JsonResponse
     {
         $this->authorize('view', $employee);
 
-        /** @var User $user */
-        $user = $request->user();
-        $relations = ['user', 'legalEntity', 'establishment', 'addresses'];
-
-        if ($user->can('viewAny', [EmployeeQualification::class, $employee])) {
-            $relations[] = 'employeeQualifications.qualification';
-        }
-
-        if ($user->can('viewAny', [EmployeeDocument::class, $employee])) {
-            $relations['documents'] = function (HasMany $query) use ($employee, $user): void {
-                if ($user->id === $employee->user_id) {
-                    $query->where('visible_to_employee', true);
-                }
-            };
-        }
-
-        $employee->load($relations);
-
-        $this->identityDisplay->prepare($employee, 'user', 'documents.uploader', 'employeeQualifications.employee.user');
-
-        return response()->json([
-            'data' => new EmployeeResource($employee),
-        ]);
+        return $this->employeeResponse($request, $employee);
     }
 
     /**
@@ -287,224 +180,36 @@ class EmployeeController extends Controller
             }
         });
 
-        // Note: lifecycle transitions (activate, placeOnLeave, returnFromLeave, terminate)
-        // are handled by dedicated endpoints. The observer handles passive side effects only
-        // (blind index recomputation, user account creation for pre_contract status).
-
-        /** @var Employee $freshEmployee */
-        $freshEmployee = $employee->fresh();
-        $freshEmployee->load(['user', 'legalEntity', 'establishment', 'addresses']);
-
-        $this->identityDisplay->prepare($freshEmployee, 'user');
-
-        return response()->json([
-            'data' => new EmployeeResource($freshEmployee),
-        ]);
+        return $this->employeeResponse($request, $employee->refresh());
     }
 
-    /**
-     * Update the BWR registration status for an employee.
-     */
-    public function updateBwrStatus(UpdateEmployeeBwrStatusRequest $request, Employee $employee, BwrReportingReadiness $readiness): JsonResponse
-    {
-        $this->authorize('update', $employee);
-
-        $user = $request->user();
-
-        if (! $user instanceof User) {
-            abort(Response::HTTP_UNAUTHORIZED);
-        }
-
-        $validated = $request->validated();
-        $newStatus = $validated['status'];
-        $oldStatus = $employee->bwr_status;
-
-        if (! is_string($newStatus)) {
-            abort(Response::HTTP_UNPROCESSABLE_ENTITY);
-        }
-
-        if (! BwrReportingReadiness::permitsTransition($oldStatus, $newStatus)) {
-            return response()->json([
-                'message' => sprintf('BWR status transition from %s to %s is not allowed.', $oldStatus, $newStatus),
-            ], Response::HTTP_UNPROCESSABLE_ENTITY);
-        }
-
-        if ($oldStatus !== $newStatus && $newStatus === 'pending') {
-            $errors = $readiness->errors($employee);
-
-            if ($employee->bwr_submission_date === null) {
-                array_unshift($errors, 'bwr_submission_date');
-            }
-
-            if ($errors !== []) {
-                $messages = [];
-
-                foreach ($errors as $error) {
-                    $messages[$error] = __('bwr_reporting.missing_fields.'.$error);
-                }
-
-                throw ValidationException::withMessages($messages);
-            }
-        }
-
-        $updates = [
-            'bwr_status' => $newStatus,
-        ];
-
-        if (array_key_exists('bwr_id', $validated)) {
-            $updates['bwr_id'] = $validated['bwr_id'];
-        }
-
-        if (array_key_exists('notes', $validated)) {
-            $updates['bwr_notes'] = $validated['notes'];
-        }
-
-        if ($newStatus === 'active' && $employee->bwr_registered_at === null) {
-            $updates['bwr_registered_at'] = now();
-        }
-
-        $employee->update($updates);
-
-        activity('employee_changes')
-            ->causedBy($user)
-            ->performedOn($employee)
-            ->withProperties([
-                'old_bwr_status' => $oldStatus,
-                'new_bwr_status' => $newStatus,
-                'bwr_id' => $employee->bwr_id,
-                'notes' => $employee->bwr_notes,
-            ])
-            ->log('BWR status updated');
-
-        /** @var Employee $freshEmployee */
-        $freshEmployee = $employee->fresh();
-        $freshEmployee->load(['user', 'legalEntity', 'establishment', 'addresses']);
-
-        $this->identityDisplay->prepare($freshEmployee, 'user');
-
-        return response()->json([
-            'data' => new EmployeeResource($freshEmployee),
-        ]);
-    }
-
-    /**
-     * Remove the specified employee (soft delete).
-     *
-     * DELETE /api/v1/employees/{employee}
-     */
-    public function destroy(Employee $employee): Response
+    public function destroy(Request $request, Employee $employee, TenantMembershipService $memberships): Response
     {
         $this->authorize('delete', $employee);
+        /** @var User $actor */
+        $actor = $request->user();
 
-        app(EmployeeLifecycleService::class)->delete($employee);
+        $memberships->changeEmployment($employee->tenant_id, $employee->id, fn () => $employee->deleteOrFail(),
+            decisionActorId: $actor->id);
 
         return response()->noContent();
     }
 
-    /**
-     * Activate employee (transition to active status).
-     *
-     * POST /api/v1/employees/{employee}/activate
-     *
-     * Requires onboarding_completed = true and contract_start_date <= today.
-     */
-    public function activate(Employee $employee): JsonResponse
+    private function employeeResponse(Request $request, Employee $employee): JsonResponse
     {
-        $this->authorize('activate', $employee);
-
-        if ($employee->status !== Employee::STATUS_PRE_CONTRACT) {
-            return response()->json([
-                'message' => __('Employee must be in pre_contract status to activate'),
-            ], Response::HTTP_UNPROCESSABLE_ENTITY);
+        /** @var User $actor */
+        $actor = $request->user();
+        $employee->load(['tenantMembership', 'addresses']);
+        if ($this->policy->allows($actor, $employee, 'employee_qualification.read')) {
+            $employee->load('employeeQualifications.qualification');
         }
 
-        if (! $employee->canActivate()) {
-            return response()->json([
-                'message' => __('Cannot activate: onboarding must be completed, workflow must be ready for activation, and contract start date must have passed'),
-            ], Response::HTTP_UNPROCESSABLE_ENTITY);
-        }
-
-        /** @var Employee $freshEmployee */
-        $freshEmployee = app(EmployeeLifecycleService::class)->activate($employee);
-
-        $this->identityDisplay->prepare($freshEmployee, 'user');
-
-        return response()->json([
-            'data' => new EmployeeResource($freshEmployee),
-        ]);
+        return $this->keys->withinTenant($employee->tenant_id, fn (): JsonResponse => response()->json(['data' => $this->resource($actor, $employee)]));
     }
 
-    /**
-     * Place an employee on leave and reduce runtime access to the read-only baseline.
-     */
-    public function placeOnLeave(Employee $employee): JsonResponse
+    private function resource(User $actor, Employee $employee): EmployeeResource
     {
-        $this->authorize('placeOnLeave', $employee);
-
-        if ($employee->status !== Employee::STATUS_ACTIVE) {
-            return response()->json([
-                'message' => __('Employee must be active to be placed on leave'),
-            ], Response::HTTP_UNPROCESSABLE_ENTITY);
-        }
-
-        /** @var Employee $freshEmployee */
-        $freshEmployee = app(EmployeeLifecycleService::class)->placeOnLeave($employee);
-
-        $this->identityDisplay->prepare($freshEmployee, 'user');
-
-        return response()->json([
-            'data' => new EmployeeResource($freshEmployee),
-        ]);
-    }
-
-    /**
-     * Restore a previously on-leave employee to the active runtime access model.
-     */
-    public function returnFromLeave(Employee $employee): JsonResponse
-    {
-        $this->authorize('returnFromLeave', $employee);
-
-        if ($employee->status !== Employee::STATUS_ON_LEAVE) {
-            return response()->json([
-                'message' => __('Employee must be on leave to restore active access'),
-            ], Response::HTTP_UNPROCESSABLE_ENTITY);
-        }
-
-        /** @var Employee $freshEmployee */
-        $freshEmployee = app(EmployeeLifecycleService::class)->returnFromLeave($employee);
-
-        $this->identityDisplay->prepare($freshEmployee, 'user');
-
-        return response()->json([
-            'data' => new EmployeeResource($freshEmployee),
-        ]);
-    }
-
-    /**
-     * Terminate employee (transition to terminated status).
-     *
-     * POST /api/v1/employees/{employee}/terminate
-     *
-     * Immediately deactivates user account and revokes all roles.
-     */
-    public function terminate(Employee $employee): JsonResponse
-    {
-        $this->authorize('terminate', $employee);
-
-        if (! $employee->canTerminate()) {
-            return response()->json([
-                'message' => __('Cannot terminate: employee must be active or on_leave'),
-            ], Response::HTTP_UNPROCESSABLE_ENTITY);
-        }
-
-        /** @var Employee $freshEmployee */
-        $freshEmployee = app(EmployeeLifecycleService::class)->terminate($employee);
-
-        $this->identityDisplay->prepare($freshEmployee, 'user');
-
-        return response()->json([
-            'data' => new EmployeeResource($freshEmployee),
-        ]);
+        return new EmployeeResource($employee, $this->policy->allows($actor, $employee, 'employees.read_sensitive'));
     }
 
     /**

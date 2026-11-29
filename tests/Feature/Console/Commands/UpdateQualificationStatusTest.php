@@ -9,10 +9,10 @@ declare(strict_types=1);
 use App\Mail\QualificationExpiringMail;
 use App\Models\Employee;
 use App\Models\EmployeeQualification;
-use App\Models\OrganizationalUnit;
 use App\Models\Qualification;
 use App\Models\Tenant;
 use App\Models\TenantKey;
+use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\Mail;
@@ -21,7 +21,6 @@ uses(RefreshDatabase::class);
 
 /**
  * @property Tenant $tenant
- * @property OrganizationalUnit $orgUnit
  * @property Qualification $qualification
  */
 beforeEach(function () {
@@ -32,14 +31,6 @@ beforeEach(function () {
     TenantKey::generateKek();
 
     $this->tenant = Tenant::factory()->create();
-
-    $this->orgUnit = OrganizationalUnit::create([
-        'tenant_id' => $this->tenant->id,
-        'name' => 'Test Department',
-        'code' => 'TEST',
-        'type' => 'department',
-        'is_active' => true,
-    ]);
 
     $this->qualification = Qualification::create([
         'name' => 'First Aid Certificate',
@@ -100,6 +91,7 @@ test('update qualification status command sends notification 30 days before expi
     // Activate employee
     $employee->status = Employee::STATUS_ACTIVE;
     $employee->save();
+    createTenantTestMembership($this->tenant, User::factory()->create(), ['employees.read'], $employee);
 
     $qualification = EmployeeQualification::create([
         'employee_id' => $employee->id,
@@ -178,6 +170,7 @@ test('update qualification status command processes multiple qualifications', fu
 
     // Activate employees
     $employees->each(function ($employee) {
+        createTenantTestMembership($this->tenant, User::factory()->create(), ['employees.read'], $employee);
         $employee->status = Employee::STATUS_ACTIVE;
         $employee->save();
     });

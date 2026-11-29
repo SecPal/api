@@ -20,7 +20,9 @@ final class AccessPermissionCatalog
 
     public const REVOKE = 'access_assignments.revoke';
 
-    private const ADMINISTRATION = [self::ASSIGN_PERMISSION, self::ASSIGN_ROLE, self::ASSIGN_SCOPE, self::REVOKE];
+    public const READ = 'access_assignments.read';
+
+    private const ADMINISTRATION = [self::ASSIGN_PERMISSION, self::ASSIGN_ROLE, self::ASSIGN_SCOPE, self::REVOKE, self::READ];
 
     // These ceilings allow explicit self-service grants to another member.
     // The resulting functional right still applies only to the linked Employee.
@@ -31,9 +33,11 @@ final class AccessPermissionCatalog
     ];
 
     private const TENANT_WIDE = [
-        'customers.create', 'employees.create', 'establishments.create', 'memberships.invite', 'users.reset_mfa',
+        'customers.create', 'employees.create', 'establishments.create', 'memberships.invite', 'memberships.link_employee', 'users.reset_mfa',
         'onboarding_template.read', 'onboarding_template.create', 'onboarding_template.update', 'onboarding_template.delete',
         'internal_cost_centers.read', 'internal_cost_centers.create', 'internal_cost_centers.update', 'internal_cost_centers.deactivate',
+        'qualification.read', 'qualification.write',
+        'person.read', 'person.write',
         'cost_center_allocations.read', 'cost_center_allocations.update',
         'reports.generate', 'reports.view', 'reports.export', 'activity_log.read_system',
     ];
@@ -44,7 +48,7 @@ final class AccessPermissionCatalog
         'establishments.read', 'establishments.update', 'establishments.close',
         'employees.read', 'employees.update', 'employees.delete', 'employees.read_sensitive', 'employees.read_salary',
         'employee_document.read', 'employee_document.create', 'employee_document.update', 'employee_document.delete',
-        'employee_qualification.read', 'employee_qualification.create', 'employee_qualification.update', 'employee_qualification.delete',
+        'employee_qualification.read', 'employee_qualification.write',
         'onboarding.read', 'onboarding.create', 'onboarding.update', 'onboarding.delete', 'onboarding.approve', 'onboarding.confirm',
         'works_council.access_employee_files', 'activity_log.read',
     ];
@@ -55,11 +59,12 @@ final class AccessPermissionCatalog
 
     private const CONTRACT = [
         'contracts.read', 'contracts.create', 'contracts.update', 'contracts.retire',
+        'service_bookings.read', 'service_bookings.create', 'service_bookings.update', 'service_bookings.retire',
     ];
 
     private const SITE = [
         'sites.read', 'sites.update', 'sites.delete',
-        'service_bookings.read', 'service_bookings.create', 'service_bookings.update', 'service_bookings.retire',
+        'cost-centers.read', 'cost-centers.create', 'cost-centers.update', 'cost-centers.delete',
         'shifts.read', 'shifts.create', 'shifts.update', 'shifts.delete', 'shifts.publish', 'shifts.approve_as_br',
         'works_council.approve_shift_plans', 'guardbook.write', 'site_documents.read',
     ];

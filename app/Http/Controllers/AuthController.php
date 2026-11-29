@@ -18,9 +18,10 @@ use App\Http\Requests\TokenRequest;
 use App\Http\Requests\TotpCodeRequest;
 use App\Http\Requests\UpdateUserLanguageRequest;
 use App\Http\Requests\UserMfaResetRequest;
-use App\Models\Employee;
 use App\Models\PasskeyCredential;
+use App\Models\TenantMembership;
 use App\Models\User;
+use App\Policies\UserMfaPolicy;
 use App\SecurityEvents\SecurityEventName;
 use App\Services\ActivityLogService;
 use App\Services\GlobalIdentity\AccountLifecycleFence;
@@ -28,6 +29,8 @@ use App\Services\GlobalIdentity\GlobalIdentityAccounts;
 use App\Services\GlobalIdentity\GlobalIdentityOperationType;
 use App\Services\GlobalIdentity\IdentityLifecycle;
 use App\Services\LoginMfaChallengeService;
+use App\Services\MembershipContext\CredentialMembershipService;
+use App\Services\MembershipContext\MembershipContext;
 use App\Services\MfaService;
 use App\Services\PasskeyChallengeService;
 use App\Services\PasskeyService;
@@ -35,10 +38,10 @@ use App\Services\SecurityEventRecorder;
 use Illuminate\Http\Exceptions\HttpResponseException;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Session\Store;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
-use Illuminate\Support\Facades\Gate;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\RateLimiter;
@@ -67,11 +70,8 @@ class AuthController extends Controller
 
     private const FALLBACK_DUMMY_PASSWORD_HASH = '$2y$12$fAJGA/LIzR7AAtIjg4UYxuj6V0hnGJxYaEB5pvNIjO9CJt6KPU8Hy';
 
-    /**
-     * Activity log service for authentication events.
-     */
     public function __construct(
-        private ActivityLogService $activityLogService,
+        private CredentialMembershipService $memberships,
         private LoginMfaChallengeService $loginMfaChallengeService,
         private MfaService $mfaService,
         private PasskeyChallengeService $passkeyChallengeService,
@@ -79,6 +79,7 @@ class AuthController extends Controller
         private SecurityEventRecorder $securityEventRecorder,
         private GlobalIdentityAccounts $identityAccounts,
         private IdentityLifecycle $identityLifecycle,
+        private ActivityLogService $activityLogService,
     ) {}
 
     /**
@@ -140,7 +141,7 @@ class AuthController extends Controller
             return $this->issueLoginChallenge($user, LoginMfaChallengeService::LOGIN_CONTEXT_TOKEN, $deviceName);
         }
 
-        return $this->completeTokenLogin($user, $deviceName);
+        return $this->completeTokenLogin($request, $user, $deviceName);
     }
 
     /**
@@ -181,7 +182,6 @@ class AuthController extends Controller
         $validated = $request->validated();
 
         if (! $this->mfaService->verifyEnabledTwoFactorCode($user, $validated['method'], $validated['code'])) {
-            $this->activityLogService->logLoginFailed('', 'invalid_mfa_code', $user);
             $this->securityEventRecorder->record(
                 $request,
                 SecurityEventName::AuthenticationMfaFailed,
@@ -212,7 +212,7 @@ class AuthController extends Controller
 
         $this->loginMfaChallengeService->forget($challengeId);
 
-        return $this->completeTokenLogin($user, $challenge['device_name'] ?? 'api-client', mfaCompleted: true, createdStatus: 200);
+        return $this->completeTokenLogin($request, $user, $challenge['device_name'] ?? 'api-client', mfaCompleted: true, createdStatus: 200);
     }
 
     /**
@@ -229,9 +229,6 @@ class AuthController extends Controller
         $token = $user->currentAccessToken();
 
         if ($token instanceof PersonalAccessToken) {
-            // Log logout before revoking token
-            $this->activityLogService->logLogout($user);
-
             // Idempotent token revocation; safe even if a concurrent logout already removed it
             $token->delete();
 
@@ -261,7 +258,6 @@ class AuthController extends Controller
                 ->delete();
 
             $user->forceFill(['remember_token' => null])->save();
-            $this->activityLogService->logLogoutAll($user);
         });
 
         if ($usesSessionAuthentication) {
@@ -307,29 +303,13 @@ class AuthController extends Controller
             : $this->identityOperationUnavailable();
     }
 
-    /**
-     * Get the authenticated user's information.
-     *
-     * Returns user profile along with authorization context:
-     * - roles: List of assigned role names
-     * - permissions: List of all permission names (from roles + direct assignments)
-     * - hasOrganizationalScopes: Whether user has any organizational scope assignments
-     * - hasCustomerAccess: Whether user can access the customer collection globally or via scoped access
-     * - hasSiteAccess: Whether user can access the site collection globally or via scoped access
-     *
-     * The hasOrganizationalScopes flag is used by the frontend to determine
-     * whether to show organization/customer management navigation items.
-     *
-     * Note: users with full organizational scope coverage can hold maximum
-     * viewable rank ranges (0-255), granting access to all leadership
-     * levels and non-leadership employees.
-     */
+    /** Return the caller's global identity independently of membership selection. */
     public function me(Request $request): JsonResponse
     {
         /** @var User $user */
         $user = $request->user();
 
-        return response()->json($this->buildUserAuthorizationData($user));
+        return response()->json($this->globalIdentity($user))->header('Cache-Control', 'no-store');
     }
 
     /**
@@ -797,44 +777,57 @@ class AuthController extends Controller
     /**
      * Allow a privileged operator to reset another user's MFA enrollment.
      */
-    public function resetUserMfa(UserMfaResetRequest $request, User $user): JsonResponse
-    {
-        Gate::authorize('resetMfa', $user);
+    public function resetUserMfa(
+        UserMfaResetRequest $request,
+        string $user,
+        UserMfaPolicy $policy,
+        AccountLifecycleFence $fence,
+    ): JsonResponse {
+        abort_unless(Str::isUuid($user), 404);
+        [$actor, $credential] = $this->memberships->requestCredential($request);
+        $target = strtolower($user);
 
-        /** @var User $actor */
-        $actor = $request->user();
-
-        $user->loadMissing('twoFactorAuth');
-
-        $previousStatus = $this->mfaService->buildStatusData($user);
-        $hadPendingEnrollment = $user->hasPendingTwoFactorEnrollment();
-
-        if (! $previousStatus['enabled'] && ! $hadPendingEnrollment) {
-            return response()->json([
-                'message' => __('Two-factor authentication is not configured for this account.'),
-            ], 409);
-        }
-
-        /** @var array{reason: string} $validated */
-        $validated = $request->validated();
-
-        $user->disableTwoFactorAuth();
-        $user->refresh();
-
-        $this->activityLogService->logPrivilegedMfaReset(
+        return $fence->run([$actor->id, $target], fn (): JsonResponse => $this->memberships->withCurrent(
             $actor,
-            $user,
-            $validated['reason'],
-            [
-                'previous_status' => $previousStatus,
-                'had_pending_enrollment' => $hadPendingEnrollment,
-            ]
-        );
+            $credential,
+            static fn (): bool => true,
+            function (TenantMembership $membership) use ($request, $policy, $target, $actor): JsonResponse {
+                $user = $policy->target($membership, $target);
 
-        return response()->json([
-            'message' => __('Two-factor authentication has been reset for the user.'),
-            'data' => $this->mfaService->buildStatusData($user),
-        ]);
+                $user->loadMissing('twoFactorAuth');
+
+                $previousStatus = $this->mfaService->buildStatusData($user);
+                $hadPendingEnrollment = $user->hasPendingTwoFactorEnrollment();
+
+                if (! $previousStatus['enabled'] && ! $hadPendingEnrollment) {
+                    return response()->json([
+                        'message' => __('Two-factor authentication is not configured for this account.'),
+                    ], 409);
+                }
+
+                /** @var array{reason: string} $validated */
+                $validated = $request->validated();
+
+                $user->disableTwoFactorAuth();
+                $user->refresh();
+
+                $this->activityLogService->logPrivilegedMfaReset(
+                    $membership,
+                    $actor,
+                    $user,
+                    $validated['reason'],
+                    [
+                        'previous_status' => $previousStatus,
+                        'had_pending_enrollment' => $hadPendingEnrollment,
+                    ]
+                );
+
+                return response()->json([
+                    'message' => __('Two-factor authentication has been reset for the user.'),
+                    'data' => $this->mfaService->buildStatusData($user),
+                ]);
+            },
+        ));
     }
 
     /**
@@ -939,88 +932,15 @@ class AuthController extends Controller
         ], 409)->header('Cache-Control', 'no-store');
     }
 
-    /**
-     * Build user data array with authorization context.
-     *
-     * Returns user profile along with authorization context:
-     * - roles: List of assigned role names
-     * - permissions: List of all permission names (from roles + direct assignments)
-     * - hasOrganizationalScopes: Whether user has any organizational scope assignments
-     * - hasCustomerAccess: Whether user can access the customer collection globally or via scoped access
-     * - hasSiteAccess: Whether user can access the site collection globally or via scoped access
-     * - emailVerified: Whether the user's email address has been verified
-     *
-     * The hasOrganizationalScopes flag is used by the frontend to determine
-     * whether to show organization/customer management navigation items.
-     *
-     * Note: users with full organizational scope coverage can hold maximum
-     * viewable rank ranges (0-255), granting access to all leadership
-     * levels and non-leadership employees.
-     *
-     * @return array{id: string, name: string, email: string, emailVerified: bool, roles: list<string>, permissions: list<string>, hasOrganizationalScopes: bool, hasCustomerAccess: bool, hasSiteAccess: bool, employeeStatus: string|null, onboardingWorkflowStatus: string|null, employee: array{id: string, contractStartDate: string|null}|null}
-     */
-    private function buildUserAuthorizationData(User $user): array
+    /** @return array{id: string, name: string, email: string, emailVerified: bool} */
+    private function globalIdentity(User $user): array
     {
-        $this->normalizeAuthenticatedEmployeeWorkflow($user);
-
-        // Ensure the Spatie Permission team context is set before querying
-        // roles and permissions.  Authentication routes (login, passkey verify,
-        // MFA verify) execute before the global InjectTenantId middleware can
-        // resolve an authenticated user, leaving the PermissionRegistrar with
-        // a null team.  Eager-loading then builds the roles relation on a blank
-        // model instance whose tenant_id is null, resulting in empty results.
-        // Setting the team explicitly from the concrete user prevents this.
-        if ($user->tenant_id !== null) {
-            app(\Spatie\Permission\PermissionRegistrar::class)
-                ->setPermissionsTeamId($user->tenant_id);
-        }
-
-        // Eager load relationships to reduce database queries
-        $user->load(['roles', 'permissions', 'organizationalScopes', 'employee']);
-
-        /** @var list<string> $roles */
-        $roles = $user->getRoleNames()->toArray();
-
-        /** @var list<string> $permissions */
-        $permissions = $user->getAllPermissions()->pluck('name')->toArray();
-
-        $hasCustomerAccess = $user->can('customers.read') || $user->hasAccessibleCustomers();
-        $hasSiteAccess = $user->can('sites.read') || $user->hasAccessibleSites();
-        $employee = $user->employee;
-
         return [
             'id' => $user->id,
             'name' => $user->name,
             'email' => $user->emailForDisplay(),
             'emailVerified' => $user->hasVerifiedEmail(),
-            'roles' => $roles,
-            'permissions' => $permissions,
-            'hasOrganizationalScopes' => $user->organizationalScopes->isNotEmpty(),
-            'hasCustomerAccess' => $hasCustomerAccess,
-            'hasSiteAccess' => $hasSiteAccess,
-            'employeeStatus' => $employee?->status,
-            'onboardingWorkflowStatus' => $employee?->resolveOnboardingWorkflowStatus(),
-            'employee' => $employee
-                ? [
-                    'id' => (string) $employee->id,
-                    'contractStartDate' => $employee->contract_start_date?->toDateString(),
-                ]
-                : null,
         ];
-    }
-
-    private function normalizeAuthenticatedEmployeeWorkflow(User $user): void
-    {
-        $user->loadMissing('employee');
-
-        /** @var Employee|null $employee */
-        $employee = $user->employee;
-
-        if (! $employee) {
-            return;
-        }
-
-        $user->setRelation('employee', $employee->normalizeAuthenticatedOnboardingWorkflow());
     }
 
     /**
@@ -1044,7 +964,6 @@ class AuthController extends Controller
         $passwordValid = Hash::check($password, $hashToCheck);
 
         if (! $user || ! $passwordValid) {
-            $this->activityLogService->logLoginFailed($email, 'invalid_credentials', $user);
             $this->securityEventRecorder->record(
                 $request,
                 SecurityEventName::AuthenticationFailed,
@@ -1096,92 +1015,63 @@ class AuthController extends Controller
         ], 202);
     }
 
-    /**
-     * Complete a stateful browser session login.
-     */
     private function completeSessionLogin(Request $request, User $user, bool $mfaCompleted = false, ?string $method = null): JsonResponse
     {
-        DB::transaction(function () use ($request, $user): void {
-            $this->requireCurrentCredentials($user);
-            Auth::guard('web')->login($user, remember: true);
-            $request->session()->regenerate();
-        });
-
-        $this->activityLogService->logLoginSuccess($user);
-
-        if ($mfaCompleted) {
-            return response()->json($this->buildCompletedLoginResponse($user, LoginMfaChallengeService::LOGIN_CONTEXT_SESSION, method: $method));
+        $session = $request->session();
+        if (! $session instanceof Store) {
+            throw new \Illuminate\Auth\AuthenticationException;
         }
 
-        return response()->json([
-            'user' => $this->buildUserAuthorizationData($user),
-        ]);
+        $context = $this->memberships->bindSession($user, $session, remember: true);
+
+        return $this->completeLogin(
+            $user, $context, LoginMfaChallengeService::LOGIN_CONTEXT_SESSION, $mfaCompleted, $method, 200,
+        );
     }
 
-    /**
-     * Complete a token login.
-     */
     private function completeTokenLogin(
+        Request $request,
         User $user,
         string $deviceName,
         bool $mfaCompleted = false,
         int $createdStatus = 201,
         ?string $method = null,
     ): JsonResponse {
-        $token = DB::transaction(function () use ($user, $deviceName): \Laravel\Sanctum\NewAccessToken {
-            $this->requireCurrentCredentials($user);
+        $previousRequest = $request->bearerToken() === null ? null : $request;
+        $result = $this->memberships->issueToken($user, $deviceName, $previousRequest);
 
-            return $user->issueApiToken($deviceName);
-        });
-
-        $this->activityLogService->logLoginSuccess($user);
-
-        if ($mfaCompleted) {
-            return response()->json(
-                $this->buildCompletedLoginResponse($user, LoginMfaChallengeService::LOGIN_CONTEXT_TOKEN, $token->plainTextToken, $method),
-                $createdStatus,
-            );
-        }
-
-        return response()->json([
-            'token' => $token->plainTextToken,
-            'user' => $this->buildUserAuthorizationData($user),
-        ], $createdStatus);
+        return $this->completeLogin(
+            $user, $result['membership_context'], LoginMfaChallengeService::LOGIN_CONTEXT_TOKEN,
+            $mfaCompleted, $method, $createdStatus, $result['token'],
+        );
     }
 
-    private function requireCurrentCredentials(User $user): void
-    {
-        $current = User::query()->lockForUpdate()->find($user->id);
-        if ($current === null || $current->email_version !== $user->email_version
-            || ! hash_equals($current->password, $user->password)) {
-            throw ValidationException::withMessages(['email' => ['The provided credentials are incorrect.']]);
-        }
-    }
-
-    /**
-     * Build the final successful login payload returned after MFA challenge verification.
-     *
-     * @return array{user: array{id: string, name: string, email: string, emailVerified: bool, roles: list<string>, permissions: list<string>, hasOrganizationalScopes: bool, hasCustomerAccess: bool, hasSiteAccess: bool}, authentication: array{mode: string, mfa_completed: bool, method?: string}, token?: string}
-     */
-    private function buildCompletedLoginResponse(User $user, string $mode, ?string $token = null, ?string $method = null): array
-    {
+    private function completeLogin(
+        User $user,
+        MembershipContext $context,
+        string $mode,
+        bool $mfaCompleted,
+        ?string $method,
+        int $status,
+        ?string $token = null,
+    ): JsonResponse {
         $response = [
-            'user' => $this->buildUserAuthorizationData($user),
-            'authentication' => [
-                'mode' => $mode,
-                'mfa_completed' => true,
-            ],
+            'user' => $this->globalIdentity($user),
+            'membership_context' => $context->wire(),
         ];
 
-        if ($method !== null) {
-            $response['authentication']['method'] = $method;
+        if ($mfaCompleted) {
+            $response['authentication'] = ['mode' => $mode, 'mfa_completed' => true];
+            if ($method !== null) {
+                $response['authentication']['method'] = $method;
+            }
         }
 
         if ($token !== null) {
             $response['token'] = $token;
         }
 
-        return $response;
+        return response()->json($response, $status)->header('Cache-Control', 'no-store');
     }
 
     private function requireBrowserSessionContext(Request $request): ?JsonResponse
@@ -1286,6 +1176,7 @@ class AuthController extends Controller
 
         if ($expectedLoginContext === LoginMfaChallengeService::LOGIN_CONTEXT_TOKEN) {
             return $this->completeTokenLogin(
+                $request,
                 $result['user'],
                 $challenge['device_name'] ?? 'api-client',
                 mfaCompleted: true,
@@ -1332,7 +1223,6 @@ class AuthController extends Controller
      */
     private function logoutCurrentSession(Request $request, User $user): JsonResponse
     {
-        $this->activityLogService->logLogout($user);
 
         $user->forceFill(['remember_token' => null])->save();
 

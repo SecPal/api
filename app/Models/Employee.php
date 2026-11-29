@@ -14,6 +14,7 @@ use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\BelongsToMany;
 use Illuminate\Database\Eloquent\Relations\HasMany;
+use Illuminate\Database\Eloquent\Relations\HasOne;
 use Illuminate\Database\Eloquent\SoftDeletes;
 use Illuminate\Support\Collection as SupportCollection;
 use Illuminate\Support\Facades\Auth;
@@ -103,25 +104,12 @@ use Spatie\Activitylog\Support\LogOptions;
  * @property ?\Illuminate\Support\Carbon $residence_permit_expiry
  * @property string|null $criminal_record_status valid|expired|pending
  * @property ?\Illuminate\Support\Carbon $criminal_record_check_date
- * @property string|null $user_id
- * @property bool $user_account_active
- * @property ?\Illuminate\Support\Carbon $user_account_activated_at
- * @property ?\Illuminate\Support\Carbon $user_account_deactivated_at
  * @property bool $onboarding_completed
  * @property array<string, mixed>|null $onboarding_steps
  * @property ?\Illuminate\Support\Carbon $onboarding_started_at
  * @property ?\Illuminate\Support\Carbon $onboarding_completed_at
  * @property string|null $onboarding_workflow_status invited|account_initialized|in_progress|submitted_for_review|changes_requested|contract_confirmed|ready_for_activation|active
- * @property string $onboarding_invitation_status not_requested|sent|created_not_sent|failed
- * @property ?\Illuminate\Support\Carbon $onboarding_invitation_requested_at
- * @property ?\Illuminate\Support\Carbon $onboarding_invitation_token_created_at
- * @property ?\Illuminate\Support\Carbon $onboarding_invitation_mail_sent_at
- * @property ?\Illuminate\Support\Carbon $onboarding_invitation_mail_failed_at
- * @property string|null $onboarding_invitation_failure_reason
- * @property string $legal_entity_id
- * @property string $establishment_id
  * @property string|null $position Job title/role (e.g., 'Objektleiter Flughafen Berlin')
- * @property int $management_level Management level: 0=non-management, 1=CEO/highest, 2-255=lower levels
  * @property \Illuminate\Support\Carbon $created_at
  * @property \Illuminate\Support\Carbon $updated_at
  * @property ?\Illuminate\Support\Carbon $deleted_at
@@ -138,9 +126,7 @@ use Spatie\Activitylog\Support\LogOptions;
  * @property-read string $full_name Full name (first + last)
  * @property-read SupportCollection<int, array{type: string, label: string, expiry: string, status: string, days_until_expiry: int}> $expiring_documents
  * @property-read Tenant $tenant
- * @property-read User|null $user
- * @property-read LegalEntity $legalEntity
- * @property-read Establishment $establishment
+ * @property-read TenantMembership|null $tenantMembership
  * @property-read Collection<int, EmployeeQualification> $employeeQualifications
  * @property-read Collection<int, Qualification> $qualifications
  * @property-read Collection<int, EmployeeDocument> $documents
@@ -176,19 +162,6 @@ class Employee extends TenantEncryptedModel
         self::STATUS_ON_LEAVE,
         self::STATUS_TERMINATED,
     ];
-
-    /** @var list<string> */
-    public const INVITABLE_STATUSES = [
-        self::STATUS_PRE_CONTRACT,
-    ];
-
-    public const INVITATION_STATUS_NOT_REQUESTED = 'not_requested';
-
-    public const INVITATION_STATUS_SENT = 'sent';
-
-    public const INVITATION_STATUS_CREATED_NOT_SENT = 'created_not_sent';
-
-    public const INVITATION_STATUS_FAILED = 'failed';
 
     public const WORKFLOW_STATUS_INVITED = 'invited';
 
@@ -390,25 +363,12 @@ class Employee extends TenantEncryptedModel
         'residence_permit_expiry',
         'criminal_record_status',
         'criminal_record_check_date',
-        'user_id',
-        'user_account_active',
-        'user_account_activated_at',
-        'user_account_deactivated_at',
         'onboarding_completed',
         'onboarding_steps',
         'onboarding_started_at',
         'onboarding_completed_at',
         'onboarding_workflow_status',
-        'onboarding_invitation_status',
-        'onboarding_invitation_requested_at',
-        'onboarding_invitation_token_created_at',
-        'onboarding_invitation_mail_sent_at',
-        'onboarding_invitation_mail_failed_at',
-        'onboarding_invitation_failure_reason',
-        'legal_entity_id',
-        'establishment_id',
         'position',
-        'management_level',
     ];
 
     /**
@@ -521,18 +481,11 @@ class Employee extends TenantEncryptedModel
             'weekly_hours' => 'decimal:2',
             'monthly_hours' => 'decimal:2',
             // Booleans
-            'user_account_active' => 'boolean',
             'onboarding_completed' => 'boolean',
             // Datetimes
-            'user_account_activated_at' => 'datetime',
-            'user_account_deactivated_at' => 'datetime',
             'onboarding_started_at' => 'datetime',
             'onboarding_completed_at' => 'datetime',
             'onboarding_workflow_status' => 'string',
-            'onboarding_invitation_requested_at' => 'datetime',
-            'onboarding_invitation_token_created_at' => 'datetime',
-            'onboarding_invitation_mail_sent_at' => 'datetime',
-            'onboarding_invitation_mail_failed_at' => 'datetime',
             // Arrays
             'onboarding_steps' => 'array',
         ];
@@ -546,9 +499,8 @@ class Employee extends TenantEncryptedModel
      * DSGVO-KONFORME LOGGING-STRATEGIE:
      *
      * MIT Werten geloggt (rechtlich/compliance notwendig):
-     * - employee_number, status, position, management_level
+     * - employee_number, status, position
      * - contract_type, hire_date, contract_start_date, termination_date, last_working_day
-     * - user_account_active, legal_entity_id, establishment_id
      *
      * OHNE Werte geloggt (personenbezogene Daten - DSGVO Art. 5 Abs. 1 lit. c):
      * - first_name, last_name (via booted() Event)
@@ -566,15 +518,11 @@ class Employee extends TenantEncryptedModel
                 // email and phone are logged via GDPR-compliant manual observer (see booted() method)
                 'status',
                 'position',
-                'management_level',
                 'contract_type',
                 'hire_date',
                 'contract_start_date',
                 'termination_date',
                 'last_working_day',
-                'user_account_active',
-                'legal_entity_id',
-                'establishment_id',
             ])
             ->dontLogIfAttributesChangedOnly(['updated_at'])
             ->logOnlyDirty()
@@ -730,36 +678,10 @@ class Employee extends TenantEncryptedModel
         return $this->belongsTo(Tenant::class);
     }
 
-    /**
-     * Get the user account linked to this employee.
-     *
-     * @return BelongsTo<User, $this>
-     */
-    public function user(): BelongsTo
+    /** @return HasOne<TenantMembership, $this> */
+    public function tenantMembership(): HasOne
     {
-        return $this->belongsTo(User::class);
-    }
-
-    /** @return BelongsTo<LegalEntity, $this> */
-    public function legalEntity(): BelongsTo
-    {
-        return $this->belongsTo(LegalEntity::class);
-    }
-
-    /** @return BelongsTo<Establishment, $this> */
-    public function establishment(): BelongsTo
-    {
-        return $this->belongsTo(Establishment::class);
-    }
-
-    /**
-     * Check if employee has a management level assigned.
-     *
-     * @return bool True if employee has management role (1-255), false for non-management (0)
-     */
-    public function hasManagementLevel(): bool
-    {
-        return $this->management_level > 0;
+        return $this->hasOne(TenantMembership::class)->whereNotNull('user_id');
     }
 
     /**
@@ -1195,11 +1117,6 @@ class Employee extends TenantEncryptedModel
         return $this->status === self::STATUS_TERMINATED;
     }
 
-    public function isReadyForActivation(): bool
-    {
-        return $this->resolveOnboardingWorkflowStatus() === self::WORKFLOW_STATUS_READY_FOR_ACTIVATION;
-    }
-
     public function canTransitionOnboardingWorkflowTo(string $targetStatus): bool
     {
         if (! in_array($targetStatus, self::VALID_WORKFLOW_STATUSES, true)) {
@@ -1261,13 +1178,13 @@ class Employee extends TenantEncryptedModel
         return true;
     }
 
-    public function syncActivationReadinessWorkflow(): bool
+    public function syncActivationReadinessWorkflow(bool $employmentEffective): bool
     {
         if ($this->resolveOnboardingWorkflowStatus() !== self::WORKFLOW_STATUS_CONTRACT_CONFIRMED) {
             return false;
         }
 
-        if (! $this->contract_start_date || $this->contract_start_date->isFuture()) {
+        if (! $employmentEffective) {
             return false;
         }
 
@@ -1302,15 +1219,6 @@ class Employee extends TenantEncryptedModel
         return $this;
     }
 
-    public function canActivate(): bool
-    {
-        return $this->status === self::STATUS_PRE_CONTRACT
-            && $this->isReadyForActivation()
-            && $this->onboarding_completed
-            && $this->contract_start_date
-            && $this->contract_start_date->isPast();
-    }
-
     public function resolveOnboardingWorkflowStatus(): ?string
     {
         if (is_string($this->onboarding_workflow_status)
@@ -1319,11 +1227,6 @@ class Employee extends TenantEncryptedModel
         }
 
         return self::defaultWorkflowStatusForLifecycleStatus($this->status);
-    }
-
-    public function canReceiveOnboardingInvitation(): bool
-    {
-        return in_array($this->status, self::INVITABLE_STATUSES, true);
     }
 
     public function canTerminate(): bool
@@ -1390,64 +1293,6 @@ class Employee extends TenantEncryptedModel
     public function scopeTerminated(Builder $query): void
     {
         $query->where('status', self::STATUS_TERMINATED);
-    }
-
-    /**
-     * Scope: Employees within management level range.
-     *
-     * Filters employees based on minLevel/maxLevel from organizational scope.
-     * Applies the current organizational scope and rank filters.
-     *
-     * CRITICAL SEMANTICS (null/0):
-     * - maxLevel = NULL or 0 → ONLY employees with management_level = 0 (non-management/Guards)
-     * - maxLevel = 255 → All management levels (ML1-ML255)
-     * - To see ALL employees: Need TWO scopes (one for management_level=0, one for management_level>0)
-     *
-     * @param  Builder<self>  $query
-     * @param  int|null  $minLevel  Minimum management level (inclusive, NULL = no minimum)
-     * @param  int|null  $maxLevel  Maximum management level (inclusive, NULL/0 = ONLY non-management!)
-     *
-     * @see https://github.com/SecPal/api/issues/425
-     */
-    public function scopeWithinLevelRange(Builder $query, ?int $minLevel, ?int $maxLevel): void
-    {
-        // CRITICAL: NULL or 0 in max = ONLY non-management employees!
-        if ($maxLevel === null || $maxLevel === 0) {
-            $query->where('management_level', 0);
-
-            return;
-        }
-
-        // Show employees within level range (MANAGEMENT ONLY)
-        $query->where('management_level', '>', 0);
-
-        if (! is_null($minLevel)) {
-            $query->where('management_level', '>=', $minLevel);
-        }
-
-        if (! is_null($maxLevel) && $maxLevel > 0) { // @phpstan-ignore function.impossibleType
-            $query->where('management_level', '<=', $maxLevel);
-        }
-    }
-
-    /**
-     * Scope: Employees with user accounts.
-     *
-     * @param  Builder<self>  $query
-     */
-    public function scopeWithUserAccount(Builder $query): void
-    {
-        $query->whereNotNull('user_id');
-    }
-
-    /**
-     * Scope: Employees without user accounts.
-     *
-     * @param  Builder<self>  $query
-     */
-    public function scopeWithoutUserAccount(Builder $query): void
-    {
-        $query->whereNull('user_id');
     }
 
     /**

@@ -12,38 +12,21 @@ use App\Contracts\WebPushDeliveryServiceInterface;
 use App\Contracts\WebPushTransportInterface;
 use App\Models\Contract;
 use App\Models\CostCenter;
-use App\Models\Customer;
-use App\Models\CustomerAssignment;
-use App\Models\CustomerEstablishment;
 use App\Models\Employee;
-use App\Models\EmployeeDocument;
 use App\Models\EmployeeQualification;
 use App\Models\OnboardingFormSubmission;
-use App\Models\OnboardingFormTemplate;
-use App\Models\OrganizationalUnit;
 use App\Models\Person;
 use App\Models\Qualification;
 use App\Models\ServiceBooking;
-use App\Models\Site;
-use App\Models\SiteAssignment;
 use App\Observers\EmployeeObserver;
 use App\Observers\PersonObserver;
 use App\Policies\ContractPolicy;
 use App\Policies\CostCenterPolicy;
-use App\Policies\CustomerAssignmentPolicy;
-use App\Policies\CustomerEstablishmentPolicy;
-use App\Policies\CustomerPolicy;
-use App\Policies\EmployeeDocumentPolicy;
 use App\Policies\EmployeePolicy;
 use App\Policies\EmployeeQualificationPolicy;
 use App\Policies\OnboardingFormSubmissionPolicy;
-use App\Policies\OnboardingFormTemplatePolicy;
-use App\Policies\OrganizationalUnitPolicy;
 use App\Policies\QualificationPolicy;
-use App\Policies\RoleManagementPolicy;
 use App\Policies\ServiceBookingPolicy;
-use App\Policies\SiteAssignmentPolicy;
-use App\Policies\SitePolicy;
 use App\SecurityEvents\SecurityEventName;
 use App\Services\BoundedSecurityEventEmitter;
 use App\Services\GlobalIdentity\FileGlobalIdentityKeyWrapper;
@@ -69,7 +52,6 @@ use Illuminate\Support\Facades\Queue;
 use Illuminate\Support\Facades\RateLimiter;
 use Illuminate\Support\ServiceProvider;
 use Illuminate\Validation\Rules\Password;
-use Spatie\Permission\Models\Role;
 use Symfony\Component\HttpFoundation\Response as SymfonyResponse;
 
 class AppServiceProvider extends ServiceProvider
@@ -79,8 +61,20 @@ class AppServiceProvider extends ServiceProvider
      */
     public function register(): void
     {
+        $this->app->bind(
+            \App\Contracts\TenantMembershipGrantBasis::class,
+            \App\Services\Access\AccessGrantBasis::class,
+        );
+        $this->app->bind(
+            \App\Contracts\CustomerSiteAccess::class,
+            \App\Services\Access\ActiveCustomerSiteAccess::class,
+        );
+        $this->app->bind(
+            \Illuminate\Session\Middleware\StartSession::class,
+            \App\Http\Middleware\MembershipStartSession::class,
+        );
         $this->app->scoped(\App\Services\GlobalIdentity\IdentityDisplay::class);
-        $this->app->bind(\App\Services\GlobalIdentity\GlobalIdentityOperationSubject::class, \App\Services\GlobalIdentity\IdentityOperationSubject::class);
+        $this->app->bind(\App\Services\GlobalIdentity\GlobalIdentityOperationSubject::class, \App\Services\Invitations\TenantInvitationOperationSubject::class);
         $this->app->bind(\App\Services\GlobalIdentity\GlobalIdentityDeliveryRenderer::class, \App\Services\GlobalIdentity\IdentityLinkRenderer::class);
         $this->app->bind(\App\Services\GlobalIdentity\GlobalIdentityDeliveryTransport::class, \App\Services\GlobalIdentity\IdentityMailDelivery::class);
         $this->app->bind(GlobalIdentityKeyWrapper::class, FileGlobalIdentityKeyWrapper::class);
@@ -136,7 +130,7 @@ class AppServiceProvider extends ServiceProvider
         });
         RateLimiter::for('tenant-invitation-consume', static fn (Request $request): array => [
             Limit::perMinute(20)->by('ip:'.$request->ip()),
-            Limit::perMinute(5)->by('invitation:'.(string) $request->route('invitation')),
+            Limit::perMinute(5)->by('invitation:'.(string) $request->route('operationId')),
         ]);
 
         RateLimiter::for('address-autocomplete', function (Request $request) {
@@ -298,54 +292,15 @@ class AppServiceProvider extends ServiceProvider
             });
         });
 
-        // Onboarding link validation should stay usable for legitimate reloads,
-        // so only business-level failures count toward the validate limiter.
-        RateLimiter::for('onboarding-validate', function (Request $request) {
-            return Limit::perMinutes(10, 3)
-                ->by($this->onboardingThrottleKey($request, 'validate'))
-                ->after(fn (SymfonyResponse $response): bool => $this->shouldCountOnboardingAttempt($response))
-                ->response(function () {
-                    return response()->json([
-                        'message' => __('Too many onboarding attempts. Please try again later.'),
-                    ], 429);
-                });
-        });
-
-        // Onboarding completion keeps a separate bucket so validation refreshes
-        // do not block the actual account setup step.
-        RateLimiter::for('onboarding-complete', function (Request $request) {
-            return Limit::perMinutes(10, 3)
-                ->by($this->onboardingThrottleKey($request, 'complete'))
-                ->after(fn (SymfonyResponse $response): bool => $this->shouldCountOnboardingAttempt($response))
-                ->response(function () {
-                    return response()->json([
-                        'message' => __('Too many onboarding attempts. Please try again later.'),
-                    ], 429);
-                });
-        });
-
-        // Register policy for Spatie Role model
-        Gate::policy(Role::class, RoleManagementPolicy::class);
-
         // Register policies for Customer & Site Management (Epic #210)
-        Gate::policy(Customer::class, CustomerPolicy::class);
         Gate::policy(Contract::class, ContractPolicy::class);
         Gate::policy(ServiceBooking::class, ServiceBookingPolicy::class);
-        Gate::policy(CustomerEstablishment::class, CustomerEstablishmentPolicy::class);
-        Gate::policy(Site::class, SitePolicy::class);
         Gate::policy(CostCenter::class, CostCenterPolicy::class);
-        Gate::policy(CustomerAssignment::class, CustomerAssignmentPolicy::class);
-        Gate::policy(SiteAssignment::class, SiteAssignmentPolicy::class);
-
-        // Register policies for Organizational Structure (Issue #236)
-        Gate::policy(OrganizationalUnit::class, OrganizationalUnitPolicy::class);
 
         // Register policies for Employee Management (Issue #322 - Phase 4)
         Gate::policy(Employee::class, EmployeePolicy::class);
-        Gate::policy(EmployeeDocument::class, EmployeeDocumentPolicy::class);
         Gate::policy(Qualification::class, QualificationPolicy::class);
         Gate::policy(EmployeeQualification::class, EmployeeQualificationPolicy::class);
-        Gate::policy(OnboardingFormTemplate::class, OnboardingFormTemplatePolicy::class);
         Gate::policy(OnboardingFormSubmission::class, OnboardingFormSubmissionPolicy::class);
 
         Event::listen(CommandStarting::class, function (CommandStarting $event): void {
@@ -354,54 +309,7 @@ class AppServiceProvider extends ServiceProvider
             }
         });
 
-        // Register gates for user permission management
-        $this->registerUserPermissionGates();
-        $this->registerUserMfaGates();
         $this->registerRuntimeHeartbeatHooks();
-    }
-
-    /**
-     * Register authorization gates for direct user permission management.
-     */
-    private function registerUserPermissionGates(): void
-    {
-        $policy = new \App\Policies\UserPermissionPolicy;
-
-        Gate::define('viewPermissions', function ($currentUser, $targetUser) use ($policy) {
-            assert($currentUser instanceof \App\Models\User);
-            assert($targetUser instanceof \App\Models\User);
-
-            return $policy->viewPermissions($currentUser, $targetUser);
-        });
-
-        Gate::define('assignPermission', function ($currentUser, $targetUser) use ($policy) {
-            assert($currentUser instanceof \App\Models\User);
-            assert($targetUser instanceof \App\Models\User);
-
-            return $policy->assignPermission($currentUser, $targetUser);
-        });
-
-        Gate::define('revokePermission', function ($currentUser, $targetUser) use ($policy) {
-            assert($currentUser instanceof \App\Models\User);
-            assert($targetUser instanceof \App\Models\User);
-
-            return $policy->revokePermission($currentUser, $targetUser);
-        });
-    }
-
-    /**
-     * Register authorization gates for cross-user MFA administration.
-     */
-    private function registerUserMfaGates(): void
-    {
-        $policy = new \App\Policies\UserMfaPolicy;
-
-        Gate::define('resetMfa', function ($currentUser, $targetUser) use ($policy) {
-            assert($currentUser instanceof \App\Models\User);
-            assert($targetUser instanceof \App\Models\User);
-
-            return $policy->resetMfa($currentUser, $targetUser);
-        });
     }
 
     private function registerRuntimeHeartbeatHooks(): void
@@ -419,18 +327,6 @@ class AppServiceProvider extends ServiceProvider
         Queue::failing(function (JobFailed $event) use ($runtimeHeartbeatService) {
             $runtimeHeartbeatService->recordQueueHeartbeat($event->job->getQueue());
         });
-    }
-
-    private function onboardingThrottleKey(Request $request, string $scope): string
-    {
-        $emailInput = $request->input('email');
-        $email = is_string($emailInput) ? strtolower(trim($emailInput)) : '';
-
-        $rawKey = $email === ''
-            ? $scope.'|'.$request->ip()
-            : $scope.'|'.$request->ip().'|'.$email;
-
-        return 'onboarding|'.hash('sha256', $rawKey);
     }
 
     private function bootstrapThrottleKey(Request $request): string
@@ -614,34 +510,5 @@ class AppServiceProvider extends ServiceProvider
         $fieldErrors = $errors[$field] ?? null;
 
         return is_array($fieldErrors) && $fieldErrors !== [];
-    }
-
-    private function shouldCountOnboardingAttempt(SymfonyResponse $response): bool
-    {
-        $status = $response->getStatusCode();
-
-        if ($status === 403) {
-            return true;
-        }
-
-        // 409 means the HR record is incomplete (missing DOB). The token/email pair
-        // was already confirmed valid at that point, so repeated 409 requests can be
-        // used to confirm a token is live without consuming a rate-limit slot. Count
-        // them the same way as other non-attack-but-billable failures.
-        if ($status === 409) {
-            return true;
-        }
-
-        if ($status !== 422) {
-            return false;
-        }
-
-        if (! $response instanceof JsonResponse) {
-            return true;
-        }
-
-        $data = $response->getData(true);
-
-        return ! is_array($data) || ! array_key_exists('errors', $data);
     }
 }

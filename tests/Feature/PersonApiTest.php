@@ -6,7 +6,6 @@
  * SPDX-License-Identifier: AGPL-3.0-or-later
  */
 
-use App\Models\Permission;
 use App\Models\Person;
 use App\Models\Tenant;
 use App\Models\TenantKey;
@@ -32,11 +31,9 @@ beforeEach(function (): void {
 
     // Create test user with token
     $this->user = User::factory()->create();
-    $this->token = $this->user->createToken('test-device')->plainTextToken;
+    $this->membership = createTenantTestMembership($this->tenant, $this->user, ['customers.read']);
+    $this->token = issueTenantTestToken($this->user);
 
-    // Create global permissions (not team-scoped for this test)
-    Permission::create(['name' => 'person.write', 'guard_name' => 'sanctum']);
-    Permission::create(['name' => 'person.read', 'guard_name' => 'sanctum']);
 });
 
 afterEach(function (): void {
@@ -63,7 +60,7 @@ describe('POST /v1/tenants/{tenant}/persons', function () {
     });
 
     test('returns 422 when email_plain is missing', function (): void {
-        givePermissionWithTenant($this->user, $this->tenant->id, 'person.write');
+        grantTenantTestPermission($this->membership, 'person.write');
 
         $response = $this->withToken($this->token)
             ->postJson("/v1/tenants/{$this->tenant->id}/persons", [
@@ -75,7 +72,7 @@ describe('POST /v1/tenants/{tenant}/persons', function () {
     });
 
     test('returns 422 when email_plain is invalid', function (): void {
-        givePermissionWithTenant($this->user, $this->tenant->id, 'person.write');
+        grantTenantTestPermission($this->membership, 'person.write');
 
         $response = $this->withToken($this->token)
             ->postJson("/v1/tenants/{$this->tenant->id}/persons", [
@@ -87,7 +84,7 @@ describe('POST /v1/tenants/{tenant}/persons', function () {
     });
 
     test('creates Person with valid data and returns 201', function (): void {
-        givePermissionWithTenant($this->user, $this->tenant->id, 'person.write');
+        grantTenantTestPermission($this->membership, 'person.write');
 
         $response = $this->withToken($this->token)
             ->postJson("/v1/tenants/{$this->tenant->id}/persons", [
@@ -117,7 +114,7 @@ describe('POST /v1/tenants/{tenant}/persons', function () {
     });
 
     test('does not expose encrypted fields or blind indexes in response', function (): void {
-        givePermissionWithTenant($this->user, $this->tenant->id, 'person.write');
+        grantTenantTestPermission($this->membership, 'person.write');
 
         $response = $this->withToken($this->token)
             ->postJson("/v1/tenants/{$this->tenant->id}/persons", [
@@ -136,7 +133,7 @@ describe('POST /v1/tenants/{tenant}/persons', function () {
     });
 
     test('creates Person with only required fields', function (): void {
-        givePermissionWithTenant($this->user, $this->tenant->id, 'person.write');
+        grantTenantTestPermission($this->membership, 'person.write');
 
         $response = $this->withToken($this->token)
             ->postJson("/v1/tenants/{$this->tenant->id}/persons", [
@@ -152,7 +149,7 @@ describe('POST /v1/tenants/{tenant}/persons', function () {
     });
 
     test('preserves an existing note when note_plain is omitted on update', function (): void {
-        givePermissionWithTenant($this->user, $this->tenant->id, 'person.write');
+        grantTenantTestPermission($this->membership, 'person.write');
 
         $existing = new Person;
         $existing->tenant_id = $this->tenant->id;
@@ -176,7 +173,7 @@ describe('POST /v1/tenants/{tenant}/persons', function () {
     });
 
     test('clears an existing note when note_plain is explicitly null on update', function (): void {
-        givePermissionWithTenant($this->user, $this->tenant->id, 'person.write');
+        grantTenantTestPermission($this->membership, 'person.write');
 
         $existing = new Person;
         $existing->tenant_id = $this->tenant->id;
@@ -201,7 +198,7 @@ describe('POST /v1/tenants/{tenant}/persons', function () {
     });
 
     test('returns 404 when tenant does not exist', function (): void {
-        givePermissionWithTenant($this->user, $this->tenant->id, 'person.write');
+        grantTenantTestPermission($this->membership, 'person.write');
         $nonExistentTenantId = 99999;
 
         $response = $this->withToken($this->token)
@@ -238,7 +235,7 @@ describe('GET /v1/tenants/{tenant}/persons/by-email', function () {
     });
 
     test('`GET /v1/tenants/{tenant}/persons/by-email` → returns 400 when email query parameter is missing', function (): void {
-        givePermissionWithTenant($this->user, $this->tenant->id, 'person.read');
+        grantTenantTestPermission($this->membership, 'person.read');
 
         $response = $this->withToken($this->token)
             ->getJson("/v1/tenants/{$this->tenant->id}/persons/by-email");
@@ -250,7 +247,7 @@ describe('GET /v1/tenants/{tenant}/persons/by-email', function () {
     });
 
     test('returns 422 when email query parameter is invalid', function (): void {
-        givePermissionWithTenant($this->user, $this->tenant->id, 'person.read');
+        grantTenantTestPermission($this->membership, 'person.read');
 
         $response = $this->withToken($this->token)
             ->getJson("/v1/tenants/{$this->tenant->id}/persons/by-email?email=not-an-email");
@@ -263,7 +260,7 @@ describe('GET /v1/tenants/{tenant}/persons/by-email', function () {
     });
 
     test('returns 404 when Person not found', function (): void {
-        givePermissionWithTenant($this->user, $this->tenant->id, 'person.read');
+        grantTenantTestPermission($this->membership, 'person.read');
 
         $response = $this->withToken($this->token)
             ->getJson("/v1/tenants/{$this->tenant->id}/persons/by-email?email=notfound@example.com");
@@ -275,7 +272,7 @@ describe('GET /v1/tenants/{tenant}/persons/by-email', function () {
     });
 
     test('finds Person by email and returns 200', function (): void {
-        givePermissionWithTenant($this->user, $this->tenant->id, 'person.read');
+        grantTenantTestPermission($this->membership, 'person.read');
 
         $response = $this->withToken($this->token)
             ->getJson("/v1/tenants/{$this->tenant->id}/persons/by-email?email=search@example.com");
@@ -294,7 +291,7 @@ describe('GET /v1/tenants/{tenant}/persons/by-email', function () {
     });
 
     test('search is case-insensitive', function (): void {
-        givePermissionWithTenant($this->user, $this->tenant->id, 'person.read');
+        grantTenantTestPermission($this->membership, 'person.read');
 
         $response = $this->withToken($this->token)
             ->getJson("/v1/tenants/{$this->tenant->id}/persons/by-email?email=SEARCH@EXAMPLE.COM");
@@ -306,7 +303,7 @@ describe('GET /v1/tenants/{tenant}/persons/by-email', function () {
     });
 
     test('does not expose encrypted fields or blind indexes in response', function (): void {
-        givePermissionWithTenant($this->user, $this->tenant->id, 'person.read');
+        grantTenantTestPermission($this->membership, 'person.read');
 
         $response = $this->withToken($this->token)
             ->getJson("/v1/tenants/{$this->tenant->id}/persons/by-email?email=search@example.com");
@@ -331,7 +328,7 @@ describe('GET /v1/tenants/{tenant}/persons/by-email', function () {
         $person2->email_plain = 'other@example.com';
         $person2->save();
 
-        givePermissionWithTenant($this->user, $this->tenant->id, 'person.read');
+        grantTenantTestPermission($this->membership, 'person.read');
 
         // Try to find tenant2's person using tenant1's endpoint
         $response = $this->withToken($this->token)

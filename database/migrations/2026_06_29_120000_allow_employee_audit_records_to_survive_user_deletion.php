@@ -19,20 +19,8 @@ return new class extends Migration
                 onDeleteAction: 'set null',
             );
             $this->rebuildSqliteUserReference(
-                'onboarding_submission_files',
-                'uploaded_by',
-                nullable: true,
-                onDeleteAction: 'set null',
-            );
-            $this->rebuildSqliteUserReference(
                 'onboarding_form_submissions',
                 'reviewed_by',
-                nullable: true,
-                onDeleteAction: 'set null',
-            );
-            $this->rebuildSqliteUserReference(
-                'role_assignments_log',
-                'user_id',
                 nullable: true,
                 onDeleteAction: 'set null',
             );
@@ -44,28 +32,12 @@ return new class extends Migration
         DB::statement('ALTER TABLE employee_documents ALTER COLUMN uploaded_by DROP NOT NULL');
         DB::statement('ALTER TABLE employee_documents ADD CONSTRAINT employee_documents_uploaded_by_foreign FOREIGN KEY (uploaded_by) REFERENCES users(id) ON DELETE SET NULL');
 
-        DB::statement('ALTER TABLE onboarding_submission_files DROP CONSTRAINT IF EXISTS onboarding_submission_files_uploaded_by_foreign');
-        DB::statement('ALTER TABLE onboarding_submission_files ALTER COLUMN uploaded_by DROP NOT NULL');
-        DB::statement('ALTER TABLE onboarding_submission_files ADD CONSTRAINT onboarding_submission_files_uploaded_by_foreign FOREIGN KEY (uploaded_by) REFERENCES users(id) ON DELETE SET NULL');
-
         DB::statement('ALTER TABLE onboarding_form_submissions DROP CONSTRAINT IF EXISTS onboarding_form_submissions_reviewed_by_foreign');
         DB::statement('ALTER TABLE onboarding_form_submissions ADD CONSTRAINT onboarding_form_submissions_reviewed_by_foreign FOREIGN KEY (reviewed_by) REFERENCES users(id) ON DELETE SET NULL');
-
-        DB::statement('ALTER TABLE role_assignments_log DROP CONSTRAINT IF EXISTS role_assignments_log_user_id_foreign');
-        DB::statement('ALTER TABLE role_assignments_log ALTER COLUMN user_id DROP NOT NULL');
-        DB::statement('ALTER TABLE role_assignments_log ADD CONSTRAINT role_assignments_log_user_id_foreign FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE SET NULL');
     }
 
     public function down(): void
     {
-        DB::table('role_assignments_log')
-            ->whereNull('user_id')
-            ->delete();
-
-        DB::table('onboarding_submission_files')
-            ->whereNull('uploaded_by')
-            ->delete();
-
         DB::table('employee_documents')
             ->whereNull('uploaded_by')
             ->delete();
@@ -78,22 +50,10 @@ return new class extends Migration
                 onDeleteAction: null,
             );
             $this->rebuildSqliteUserReference(
-                'onboarding_submission_files',
-                'uploaded_by',
-                nullable: false,
-                onDeleteAction: null,
-            );
-            $this->rebuildSqliteUserReference(
                 'employee_documents',
                 'uploaded_by',
                 nullable: false,
                 onDeleteAction: null,
-            );
-            $this->rebuildSqliteUserReference(
-                'role_assignments_log',
-                'user_id',
-                nullable: false,
-                onDeleteAction: 'cascade',
             );
 
             return;
@@ -102,17 +62,9 @@ return new class extends Migration
         DB::statement('ALTER TABLE onboarding_form_submissions DROP CONSTRAINT IF EXISTS onboarding_form_submissions_reviewed_by_foreign');
         DB::statement('ALTER TABLE onboarding_form_submissions ADD CONSTRAINT onboarding_form_submissions_reviewed_by_foreign FOREIGN KEY (reviewed_by) REFERENCES users(id)');
 
-        DB::statement('ALTER TABLE onboarding_submission_files DROP CONSTRAINT IF EXISTS onboarding_submission_files_uploaded_by_foreign');
-        DB::statement('ALTER TABLE onboarding_submission_files ALTER COLUMN uploaded_by SET NOT NULL');
-        DB::statement('ALTER TABLE onboarding_submission_files ADD CONSTRAINT onboarding_submission_files_uploaded_by_foreign FOREIGN KEY (uploaded_by) REFERENCES users(id)');
-
         DB::statement('ALTER TABLE employee_documents DROP CONSTRAINT IF EXISTS employee_documents_uploaded_by_foreign');
         DB::statement('ALTER TABLE employee_documents ALTER COLUMN uploaded_by SET NOT NULL');
         DB::statement('ALTER TABLE employee_documents ADD CONSTRAINT employee_documents_uploaded_by_foreign FOREIGN KEY (uploaded_by) REFERENCES users(id)');
-
-        DB::statement('ALTER TABLE role_assignments_log DROP CONSTRAINT IF EXISTS role_assignments_log_user_id_foreign');
-        DB::statement('ALTER TABLE role_assignments_log ALTER COLUMN user_id SET NOT NULL');
-        DB::statement('ALTER TABLE role_assignments_log ADD CONSTRAINT role_assignments_log_user_id_foreign FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE');
     }
 
     private function rebuildSqliteUserReference(

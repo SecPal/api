@@ -8,7 +8,7 @@ declare(strict_types=1);
 namespace Database\Factories;
 
 use App\Models\CostCenter;
-use App\Models\Site;
+use App\Models\Organization\Site;
 use App\Models\Tenant;
 use Illuminate\Database\Eloquent\Factories\Factory;
 
@@ -39,7 +39,9 @@ class CostCenterFactory extends Factory
 
         return [
             'tenant_id' => $tenant->id,
-            'site_id' => Site::factory(),
+            'site_id' => static fn (array $attributes): string => Site::factory()->forTenant(
+                Tenant::parseId($attributes['tenant_id'] ?? null) ?? throw new \LogicException('A Cost Center fixture requires a Tenant.'),
+            )->create()->id,
             'code' => sprintf('KST-%03d', $sequence),
             'name' => $this->faker->randomElement([
                 'Reception Duty',

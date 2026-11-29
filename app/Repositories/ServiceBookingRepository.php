@@ -9,6 +9,7 @@ namespace App\Repositories;
 
 use App\Models\Contract;
 use App\Models\ServiceBooking;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\QueryException;
 use Illuminate\Pagination\LengthAwarePaginator;
 
@@ -16,11 +17,18 @@ final class ServiceBookingRepository
 {
     private const INVOICED_HISTORY_GUARD_MESSAGE = 'invoiced service booking financial evidence is immutable';
 
-    /** @return LengthAwarePaginator<int, ServiceBooking> */
-    public function paginate(int $tenantId, int $page, int $perPage): LengthAwarePaginator
+    /** @param list<string>|null $customers
+     * @return LengthAwarePaginator<int, ServiceBooking>
+     */
+    public function paginate(int $tenantId, int $page, int $perPage, ?array $customers): LengthAwarePaginator
     {
-        return ServiceBooking::query()
-            ->forTenant($tenantId)
+        $bookings = ServiceBooking::query()->forTenant($tenantId);
+        if ($customers !== null) {
+            $bookings->whereHas('contract', static fn (Builder $contracts) => $contracts
+                ->where('tenant_id', $tenantId)->whereIn('customer_id', $customers));
+        }
+
+        return $bookings
             ->orderByDesc('created_at')
             ->orderByDesc('id')
             ->paginate($perPage, ['*'], 'page', $page)

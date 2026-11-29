@@ -8,15 +8,11 @@
 
 use App\Models\Employee;
 use App\Models\EmployeeQualification;
-use App\Models\OrganizationalUnit;
-use App\Models\Permission;
 use App\Models\Qualification;
 use App\Models\Tenant;
 use App\Models\TenantKey;
 use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
-use Illuminate\Support\Facades\Artisan;
-use Spatie\Permission\PermissionRegistrar;
 
 /**
  * @property Tenant $tenant
@@ -34,15 +30,9 @@ beforeEach(function (): void {
 
     $this->tenant = Tenant::factory()->create();
 
-    // Set tenant context for permission system
-    $registrar = app(PermissionRegistrar::class);
-    $registrar->setPermissionsTeamId($this->tenant->id);
-
-    // Run seeder to ensure predefined roles exist
-    Artisan::call('db:seed', ['--class' => 'RolesAndPermissionsSeeder']);
-
     $this->user = User::factory()->create();
-    $this->token = $this->user->createToken('test-device')->plainTextToken;
+    $this->membership = createTenantTestMembership($this->tenant, $this->user, ['customers.read']);
+    $this->token = issueTenantTestToken($this->user);
 
     $this->employee = Employee::factory()->create([
         'tenant_id' => $this->tenant->id,
@@ -54,8 +44,6 @@ beforeEach(function (): void {
 });
 
 afterEach(function (): void {
-    // Reset tenant context
-    app(PermissionRegistrar::class)->setPermissionsTeamId(null);
     cleanupTestKekFile();
     TenantKey::setKekPath(null);
 });
@@ -74,7 +62,7 @@ describe('GET /v1/employees/{employee}/qualifications', function () {
     });
 
     test('returns employee qualifications with relationships', function (): void {
-        givePermissionWithTenant($this->user, $this->tenant->id, 'employee_qualification.read');
+        grantTenantTestPermission($this->membership, 'employee_qualification.read');
 
         $this->employee->qualifications()->attach($this->qualification->id, [
             'id' => Illuminate\Support\Str::uuid()->toString(),
@@ -103,68 +91,27 @@ describe('GET /v1/employees/{employee}/qualifications', function () {
         expect($response->json('data'))->toHaveCount(1);
     });
 
-    test('employee can list own qualifications while organizationally scoped', function (): void {
-        $this->employee->update(['user_id' => $this->user->id]);
-        giveOrganizationalScope(
-            $this->user,
-            OrganizationalUnit::factory()->create(['tenant_id' => $this->tenant->id]),
-        );
-        $employeeQualification = EmployeeQualification::factory()->create([
+    test('linked personnel without a qualification grant cannot list their own records', function (): void {
+        app(App\Services\TenantMembershipService::class)->link($this->tenant->id, $this->user->id, $this->employee->id);
+        EmployeeQualification::factory()->create([
             'employee_id' => $this->employee->id,
             'qualification_id' => $this->qualification->id,
         ]);
 
-        $this->withToken($this->token)
-            ->getJson("/v1/employees/{$this->employee->id}/qualifications")
-            ->assertOk()
-            ->assertJsonPath('data.0.id', $employeeQualification->id);
+        $this->withToken($this->token)->getJson("/v1/employees/{$this->employee->id}/qualifications")->assertForbidden();
     });
 
-    test('manager with organizational scope cannot list qualifications of employee outside scope', function (): void {
-        $unitA = OrganizationalUnit::factory()->create(['tenant_id' => $this->tenant->id]);
-        $unitB = OrganizationalUnit::factory()->create(['tenant_id' => $this->tenant->id]);
-
-        // Create manager with scope for unitA only
-        $manager = User::factory()->create();
-        $managerToken = $manager->createToken('test-device')->plainTextToken;
-        $manager->assignRole('Manager');
-        $manager->organizationalScopes()->create([
-            'organizational_unit_id' => $unitA->id,
-            'access_level' => 'read',
-            'include_descendants' => false,
+    test('a different Establishment scope excludes qualifications for unassigned personnel', function (): void {
+        $branch = app(App\Services\EstablishmentService::class)->create($this->tenant->id, 'Other branch', 'OTHER', [
+            'street' => 'Hafenstraße', 'house_number' => '1', 'city' => 'Bremen', 'postal_code' => '28217', 'country' => 'DE',
+        ]);
+        grantTenantTestPermission($this->membership, 'employee_qualification.read', App\Services\Access\AccessScope::establishment($branch->establishment_id));
+        EmployeeQualification::factory()->create([
+            'employee_id' => $this->employee->id,
+            'qualification_id' => $this->qualification->id,
         ]);
 
-        givePermissionWithTenant($manager, $this->tenant->id, 'employee_qualification.read');
-
-        // Employee in unitA (accessible)
-        $employeeA = Employee::factory()->create([
-            'tenant_id' => $this->tenant->id,
-        ]);
-
-        // Employee in unitB (not accessible)
-        $employeeB = Employee::factory()->create([
-            'tenant_id' => $this->tenant->id,
-        ]);
-
-        $employeeA->qualifications()->attach($this->qualification->id, [
-            'id' => Illuminate\Support\Str::uuid()->toString(),
-            'obtained_date' => now()->toDateString(),
-            'status' => 'valid',
-        ]);
-
-        $employeeB->qualifications()->attach($this->qualification->id, [
-            'id' => Illuminate\Support\Str::uuid()->toString(),
-            'obtained_date' => now()->toDateString(),
-            'status' => 'valid',
-        ]);
-
-        // OU scopes cannot grant access to domain employees after the breaking change.
-        $responseA = $this->withToken($managerToken)->getJson("/v1/employees/{$employeeA->id}/qualifications");
-        $responseA->assertStatus(403);
-
-        // Manager cannot access qualifications of employeeB (outside scope)
-        $responseB = $this->withToken($managerToken)->getJson("/v1/employees/{$employeeB->id}/qualifications");
-        $responseB->assertStatus(403);
+        $this->withToken($this->token)->getJson("/v1/employees/{$this->employee->id}/qualifications")->assertForbidden();
     });
 });
 
@@ -188,12 +135,11 @@ describe('POST /v1/employees/{employee}/qualifications', function () {
         $response->assertStatus(403);
     });
 
-    test('organizationally scoped user cannot attach qualifications', function (): void {
-        givePermissionWithTenant($this->user, $this->tenant->id, 'employee_qualification.write');
-        giveOrganizationalScope(
-            $this->user,
-            OrganizationalUnit::factory()->create(['tenant_id' => $this->tenant->id]),
-        );
+    test('a different Establishment scope excludes qualification writes for unassigned personnel', function (): void {
+        $branch = app(App\Services\EstablishmentService::class)->create($this->tenant->id, 'Other branch', 'OTHER', [
+            'street' => 'Hafenstraße', 'house_number' => '1', 'city' => 'Bremen', 'postal_code' => '28217', 'country' => 'DE',
+        ]);
+        grantTenantTestPermission($this->membership, 'employee_qualification.write', App\Services\Access\AccessScope::establishment($branch->establishment_id));
 
         $this->withToken($this->token)
             ->postJson("/v1/employees/{$this->employee->id}/qualifications", [
@@ -209,7 +155,7 @@ describe('POST /v1/employees/{employee}/qualifications', function () {
     });
 
     test('returns 422 when required fields are missing', function (): void {
-        givePermissionWithTenant($this->user, $this->tenant->id, 'employee_qualification.write');
+        grantTenantTestPermission($this->membership, 'employee_qualification.write');
 
         $response = $this->withToken($this->token)
             ->postJson("/v1/employees/{$this->employee->id}/qualifications", []);
@@ -219,7 +165,7 @@ describe('POST /v1/employees/{employee}/qualifications', function () {
     });
 
     test('attaches qualification to employee with valid data', function (): void {
-        givePermissionWithTenant($this->user, $this->tenant->id, 'employee_qualification.write');
+        grantTenantTestPermission($this->membership, 'employee_qualification.write');
 
         $response = $this->withToken($this->token)
             ->postJson("/v1/employees/{$this->employee->id}/qualifications", [
@@ -248,7 +194,7 @@ describe('POST /v1/employees/{employee}/qualifications', function () {
     });
 
     test('returns 422 when qualification belongs to a different tenant', function (): void {
-        givePermissionWithTenant($this->user, $this->tenant->id, 'employee_qualification.write');
+        grantTenantTestPermission($this->membership, 'employee_qualification.write');
 
         $otherTenant = Tenant::factory()->create();
         $foreignQualification = Qualification::factory()->create([
@@ -268,7 +214,7 @@ describe('POST /v1/employees/{employee}/qualifications', function () {
     });
 
     test('allows attaching global system qualifications', function (): void {
-        givePermissionWithTenant($this->user, $this->tenant->id, 'employee_qualification.write');
+        grantTenantTestPermission($this->membership, 'employee_qualification.write');
 
         $systemQualification = Qualification::factory()->create([
             'tenant_id' => null,
@@ -287,7 +233,7 @@ describe('POST /v1/employees/{employee}/qualifications', function () {
     });
 
     test('returns 409 when qualification already attached to employee', function (): void {
-        givePermissionWithTenant($this->user, $this->tenant->id, 'employee_qualification.write');
+        grantTenantTestPermission($this->membership, 'employee_qualification.write');
 
         $this->employee->qualifications()->attach($this->qualification->id, [
             'id' => Illuminate\Support\Str::uuid()->toString(),
@@ -306,7 +252,7 @@ describe('POST /v1/employees/{employee}/qualifications', function () {
     });
 
     test('returns 422 when obtained_date is future', function (): void {
-        givePermissionWithTenant($this->user, $this->tenant->id, 'employee_qualification.write');
+        grantTenantTestPermission($this->membership, 'employee_qualification.write');
 
         $response = $this->withToken($this->token)
             ->postJson("/v1/employees/{$this->employee->id}/qualifications", [
@@ -320,7 +266,7 @@ describe('POST /v1/employees/{employee}/qualifications', function () {
     });
 
     test('returns 422 when expiry_date is before obtained_date', function (): void {
-        givePermissionWithTenant($this->user, $this->tenant->id, 'employee_qualification.write');
+        grantTenantTestPermission($this->membership, 'employee_qualification.write');
 
         $response = $this->withToken($this->token)
             ->postJson("/v1/employees/{$this->employee->id}/qualifications", [
@@ -359,7 +305,7 @@ describe('GET /v1/employee-qualifications/{employeeQualification}', function () 
     });
 
     test('returns employee qualification details with relationships', function (): void {
-        givePermissionWithTenant($this->user, $this->tenant->id, 'employee_qualification.read');
+        grantTenantTestPermission($this->membership, 'employee_qualification.read');
 
         $pivot = EmployeeQualification::factory()->create([
             'employee_id' => $this->employee->id,
@@ -382,7 +328,7 @@ describe('GET /v1/employee-qualifications/{employeeQualification}', function () 
     });
 
     test('returns 404 for invalid employee qualification id format', function (): void {
-        givePermissionWithTenant($this->user, $this->tenant->id, 'employee_qualification.read');
+        grantTenantTestPermission($this->membership, 'employee_qualification.read');
 
         $response = $this->withToken($this->token)
             ->getJson('/v1/employee-qualifications/1');
@@ -421,7 +367,7 @@ describe('PATCH /v1/employee-qualifications/{employeeQualification}', function (
     });
 
     test('updates employee qualification with valid data', function (): void {
-        givePermissionWithTenant($this->user, $this->tenant->id, 'employee_qualification.write');
+        grantTenantTestPermission($this->membership, 'employee_qualification.write');
 
         $pivot = EmployeeQualification::factory()->create([
             'employee_id' => $this->employee->id,
@@ -443,7 +389,7 @@ describe('PATCH /v1/employee-qualifications/{employeeQualification}', function (
 
 describe('document_path is not exposed via the public API', function () {
     test('attach ignores document_path in request and omits it from response', function (): void {
-        givePermissionWithTenant($this->user, $this->tenant->id, 'employee_qualification.write');
+        grantTenantTestPermission($this->membership, 'employee_qualification.write');
 
         $response = $this->withToken($this->token)
             ->postJson("/v1/employees/{$this->employee->id}/qualifications", [
@@ -461,7 +407,7 @@ describe('document_path is not exposed via the public API', function () {
     });
 
     test('update ignores document_path in request and omits it from response', function (): void {
-        givePermissionWithTenant($this->user, $this->tenant->id, 'employee_qualification.write');
+        grantTenantTestPermission($this->membership, 'employee_qualification.write');
 
         $pivot = EmployeeQualification::factory()->create([
             'employee_id' => $this->employee->id,
@@ -485,7 +431,7 @@ describe('document_path is not exposed via the public API', function () {
     });
 
     test('read endpoints omit document_path even when stored internally', function (): void {
-        givePermissionWithTenant($this->user, $this->tenant->id, 'employee_qualification.read');
+        grantTenantTestPermission($this->membership, 'employee_qualification.read');
 
         $pivot = EmployeeQualification::factory()->create([
             'employee_id' => $this->employee->id,
@@ -530,7 +476,7 @@ describe('DELETE /v1/employee-qualifications/{employeeQualification}', function 
     });
 
     test('deletes employee qualification with valid permission', function (): void {
-        givePermissionWithTenant($this->user, $this->tenant->id, 'employee_qualification.write');
+        grantTenantTestPermission($this->membership, 'employee_qualification.write');
 
         $pivot = EmployeeQualification::factory()->create([
             'employee_id' => $this->employee->id,

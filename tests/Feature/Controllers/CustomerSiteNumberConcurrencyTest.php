@@ -7,9 +7,9 @@
  */
 
 use App\Models\Customer;
-use App\Models\CustomerEstablishment;
-use App\Models\Establishment;
-use App\Models\Site;
+use App\Models\Organization\CustomerEstablishment;
+use App\Models\Organization\Establishment;
+use App\Models\Organization\Site;
 use App\Models\Tenant;
 use App\Models\TenantKey;
 use App\Models\User;
@@ -17,7 +17,6 @@ use Illuminate\Foundation\Testing\RefreshDatabaseState;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\ParallelTesting;
-use Spatie\Permission\PermissionRegistrar;
 
 uses()->group('serial');
 
@@ -57,8 +56,8 @@ function refreshCustomerSiteNumberConcurrencyDatabase(): void
 {
     ensureParallelWorkerDatabaseForSiteNumberConcurrency();
 
-    Artisan::call('migrate:fresh', ['--force' => true]);
-    app(PermissionRegistrar::class)->forgetCachedPermissions();
+    expect(Artisan::call('migrate:fresh', ['--force' => true]))->toBe(0);
+    Tests\Support\GlobalIdentityTestFixture::prepare();
 }
 
 /**
@@ -77,33 +76,23 @@ beforeEach(function (): void {
 
     $this->tenant = Tenant::factory()->create();
 
-    $registrar = app(PermissionRegistrar::class);
-    $registrar->setPermissionsTeamId($this->tenant->id);
-
-    Artisan::call('db:seed', ['--class' => 'RolesAndPermissionsSeeder']);
-
     $this->user = User::factory()->create();
-    givePermissionWithTenant($this->user, $this->tenant->id, 'customers.create');
-    givePermissionWithTenant($this->user, $this->tenant->id, 'sites.create');
-    $this->token = $this->user->createToken('test-device')->plainTextToken;
+    createTenantTestMembership($this->tenant, $this->user, ['customers.create', 'sites.create']);
+    $this->token = issueTenantTestToken($this->user);
 
     $this->customer = Customer::factory()->create([
         'tenant_id' => $this->tenant->id,
     ]);
-    $this->establishment = Establishment::factory()->create([
-        'tenant_id' => $this->tenant->id,
-        'legal_entity_id' => $this->customer->legal_entity_id,
-    ]);
+    $this->establishment = createTestEstablishment($this->tenant);
     CustomerEstablishment::query()->create([
         'tenant_id' => $this->tenant->id,
-        'legal_entity_id' => $this->customer->legal_entity_id,
+
         'customer_id' => $this->customer->id,
         'establishment_id' => $this->establishment->id,
     ]);
 });
 
 afterEach(function (): void {
-    app(PermissionRegistrar::class)->setPermissionsTeamId(null);
     refreshCustomerSiteNumberConcurrencyDatabase();
     RefreshDatabaseState::$migrated = false;
     cleanupTestKekFile();
@@ -121,7 +110,7 @@ test('concurrent customer creation requests produce distinct customer numbers', 
         $this,
         $requestCount,
         '/v1/customers',
-        fn (int $index): array => customerCreationPayload($index, $this->customer->legal_entity_id),
+        fn (int $index): array => customerCreationPayload($index),
         fn (array $body): array => [
             'status' => $body['status'],
             'customer_number' => $body['body']['data']['customer_number'] ?? null,
@@ -151,9 +140,10 @@ test('concurrent matching customer creation requests persist exactly one custome
         fn (): array => [
             'name' => 'Concurrent Duplicate GmbH',
             'vat_id' => 'DE 555-444-333',
-            'legal_entity_id' => $this->customer->legal_entity_id,
+
             'billing_address' => [
-                'street' => 'Parallelstraße 1',
+                'street' => 'Parallelstraße',
+                'house_number' => '1',
                 'city' => 'Berlin',
                 'postal_code' => '10115',
                 'country' => 'DE',
@@ -185,7 +175,6 @@ test('concurrent site creation requests produce distinct site numbers', function
         '/v1/sites',
         fn (int $index): array => siteCreationPayload(
             $this->customer->id,
-            $this->customer->legal_entity_id,
             $this->establishment->id,
             $index,
         ),
@@ -243,7 +232,6 @@ function runConcurrentJsonPosts(
 
                 DB::purge();
                 DB::reconnect();
-                app(PermissionRegistrar::class)->forgetCachedPermissions();
 
                 while (trim((string) file_get_contents($startSignalPath)) !== 'go') {
                     usleep(100_000);
@@ -305,13 +293,14 @@ function runConcurrentJsonPosts(
 /**
  * @return array<string, mixed>
  */
-function customerCreationPayload(int $index, string $legalEntityId): array
+function customerCreationPayload(int $index): array
 {
     return [
         'name' => "Concurrent Customer {$index}",
-        'legal_entity_id' => $legalEntityId,
+
         'billing_address' => [
             'street' => "Concurrency Street {$index}",
+            'house_number' => '1',
             'city' => 'Berlin',
             'postal_code' => sprintf('10%03d', $index),
             'country' => 'DE',
@@ -322,12 +311,12 @@ function customerCreationPayload(int $index, string $legalEntityId): array
 /**
  * @return array<string, mixed>
  */
-function siteCreationPayload(string $customerId, string $legalEntityId, string $establishmentId, int $index): array
+function siteCreationPayload(string $customerId, string $establishmentId, int $index): array
 {
     return [
         'name' => "Concurrent Site {$index}",
         'customer_id' => $customerId,
-        'legal_entity_id' => $legalEntityId,
+
         'establishment_id' => $establishmentId,
         'type' => 'permanent',
         'address' => [

@@ -5,7 +5,6 @@
 
 declare(strict_types=1);
 
-use App\Models\Permission;
 use App\Models\User;
 use Illuminate\Auth\Events\Login;
 use Illuminate\Auth\SessionGuard;
@@ -93,14 +92,12 @@ test('bootstrap and route registry expose no Android enrollment or provisioning 
         ->assertOk()
         ->assertJsonMissingPath('data.features.managed_android_enrollment');
 
-    $this->artisan('db:seed', ['--class' => 'RolesAndPermissionsSeeder'])->assertSuccessful();
-
     expect(collect(app('router')->getRoutes()->getRoutes())
         ->pluck('uri')
         ->filter(static fn (string $uri): bool => str_contains($uri, 'android-enrollment') || str_contains($uri, 'android/bootstrap/exchange'))
         ->all())
         ->toBe([])
-        ->and(Permission::query()->whereIn('name', [
+        ->and(Illuminate\Support\Facades\DB::table('access_permissions')->whereIn('code', [
             'android_enrollment.read',
             'android_enrollment.write',
         ])->exists())->toBeFalse()

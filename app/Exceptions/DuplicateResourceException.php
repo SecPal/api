@@ -18,6 +18,8 @@ final class DuplicateResourceException extends RuntimeException
         'customers_tenant_legal_entity_name_address_normalized_unique',
         'unique_tenant_customer_number',
         'customer_establishments_tenant_customer_establishment_unique',
+        'employees_tenant_id_email_idx_unique',
+        'employees_bwr_id_unique',
     ];
 
     public static function fromQueryException(QueryException $exception): ?self

@@ -42,7 +42,7 @@ uses(RefreshDatabase::class);
  */
 beforeEach(function () {
     $this->tenant = Tenant::factory()->create();
-    $this->user = User::factory()->create(['tenant_id' => $this->tenant->id]);
+    $this->user = User::factory()->create();
     $this->actingAs($this->user);
 });
 
@@ -98,7 +98,7 @@ test('multi-tenant concurrent processing maintains isolation', function () {
 
     // Create 20 logs per tenant concurrently (simulate concurrent requests)
     $allLogs = $tenants->flatMap(function ($tenant) {
-        $user = User::factory()->create(['tenant_id' => $tenant->id]);
+        $user = User::factory()->create();
         $this->actingAs($user);
 
         return collect(range(1, 20))->map(function ($i) use ($tenant) {

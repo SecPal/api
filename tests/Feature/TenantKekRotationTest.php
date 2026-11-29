@@ -15,6 +15,7 @@ use App\Models\Person;
 use App\Models\Tenant;
 use App\Models\TenantKey;
 use App\Services\EmployeeDocumentStorageService;
+use App\Services\PersonnelEvidence\RetentionRule;
 use App\Services\RuntimeHeartbeatService;
 use App\Services\TenantFilePublication;
 use App\Services\TenantKekReference;
@@ -22,7 +23,6 @@ use App\Services\TenantKekRegistry;
 use App\Services\TenantKekRotationPlan;
 use App\Services\TenantProvisioner;
 use Illuminate\Filesystem\Filesystem;
-use Illuminate\Foundation\Testing\DatabaseTruncation;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\DB;
@@ -30,8 +30,9 @@ use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
 use Symfony\Component\Process\Process;
 use Tests\Support\ManagesGlobalIdentityFixture;
+use Tests\Support\RebuildsTestDatabase;
 
-uses(DatabaseTruncation::class, ManagesGlobalIdentityFixture::class)->group('serial');
+uses(RebuildsTestDatabase::class, ManagesGlobalIdentityFixture::class)->group('serial');
 
 beforeEach(function (): void {
     $this->directory = sys_get_temp_dir().'/secpal-tenant-kek-'.bin2hex(random_bytes(12));
@@ -58,7 +59,6 @@ beforeEach(function (): void {
 afterEach(function (): void {
     TenantKey::setKekPath(null);
     (new Filesystem)->deleteDirectory($this->directory);
-    DB::statement('TRUNCATE tenants, tenant_keys, tenant_kek_state, tenant_kek_generations RESTART IDENTITY CASCADE');
 });
 
 test('clean setup and rewrap preserve independent tenant keys and business ciphertext', function (): void {
@@ -213,11 +213,25 @@ test('committed generation history rejects republishing old material and support
         'uploaded_by' => null,
         'file_path' => $stored['file_path'],
         'title' => 'Synthetic snapshot title',
+    ])->refresh();
+    DB::table('personnel_evidence_purposes')->insert([
+        'id' => (string) Str::uuid7(),
+        'tenant_id' => $employee->tenant_id,
+        'employee_id' => $employee->id,
+        'document_id' => $document->id,
+        'rule' => RetentionRule::ReviewedPurpose->value,
+        'rule_version' => 'synthetic-snapshot-review',
+        'legal_basis' => 'Synthetic approved retention purpose',
+        'applicability_reference' => (string) Str::uuid7(),
+        'specific_authority_reference' => (string) Str::uuid7(),
+        'reviewed_by_membership_id' => (string) Str::uuid7(),
+        'source_reviewed_on' => now()->toDateString(),
+        'review_due_at' => now()->addMonth(),
     ]);
     $tables = [
-        'tenant_kek_generations', 'tenant_kek_state', 'tenants', 'tenant_keys', 'person', 'legal_entities',
-        'establishments', 'employees', 'employee_addresses', 'onboarding_form_templates',
-        'onboarding_form_submissions', 'employee_documents',
+        'tenant_kek_generations', 'tenant_kek_state', 'tenants', 'tenant_keys', 'person',
+        'employees', 'employee_addresses', 'onboarding_form_templates',
+        'onboarding_form_submissions', 'employee_documents', 'personnel_evidence_purposes',
     ];
     $snapshot = [];
     foreach ($tables as $table) {
@@ -239,7 +253,7 @@ test('committed generation history rejects republishing old material and support
     TenantKey::setKekPath($this->targetPath);
     app()->instance(TenantKekReference::class, $this->target);
     expect($submission->fresh()->form_data)->toBe(['health' => 'Synthetic snapshot form entry'])
-        ->and($storage->retrieve($document))->toBe('Synthetic snapshot file entry')
+        ->and(DB::transaction(fn () => $storage->retrieve($document)))->toBe('Synthetic snapshot file entry')
         ->and(Storage::disk('local')->get($stored['file_path']))->toBe($snapshotBlob);
 
     $restoreSchema = 'tenant_restore_'.bin2hex(random_bytes(8));
@@ -269,10 +283,10 @@ test('committed generation history rejects republishing old material and support
             ->and(Person::query()->findOrFail($this->person->id)->note_enc)->toBe('Synthetic note')
             ->and(OnboardingFormSubmission::query()->findOrFail($submission->id)->form_data)->toBe(['health' => 'Synthetic snapshot form entry'])
             ->and($restoreDocument->title)->toBe('Synthetic snapshot title')
-            ->and($storage->retrieve($restoreDocument))->toBe('Synthetic snapshot file entry');
+            ->and(DB::transaction(fn () => $storage->retrieve($restoreDocument)))->toBe('Synthetic snapshot file entry');
 
         TenantKey::setKekPath($this->targetPath);
-        expect(fn () => $storage->retrieve($restoreDocument))->toThrow(RuntimeException::class, 'Exact Tenant KEK generation is unavailable');
+        expect(fn () => DB::transaction(fn () => $storage->retrieve($restoreDocument)))->toThrow(RuntimeException::class, 'Exact Tenant KEK generation is unavailable');
     } finally {
         Storage::set('local', $sourceStore);
         DB::purge();

@@ -7,6 +7,7 @@ declare(strict_types=1);
 
 namespace App\Console\Commands;
 
+use App\Services\Access\AccessAssignmentService;
 use App\Services\TenantMembershipService;
 use Illuminate\Console\Command;
 
@@ -16,8 +17,9 @@ final class ReconcileTenantMemberships extends Command
 
     protected $description = 'Reconcile due membership bases and retire unassigned global Users';
 
-    public function handle(TenantMembershipService $memberships): int
+    public function handle(TenantMembershipService $memberships, AccessAssignmentService $assignments): int
     {
+        $assignments->recordDueExpiries();
         $processed = $memberships->reconcileDue();
         $this->info("Reconciled {$processed} membership changes.");
 

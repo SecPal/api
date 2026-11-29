@@ -6,33 +6,13 @@
  * SPDX-License-Identifier: AGPL-3.0-or-later
  */
 
-use App\Models\Permission;
 use App\Models\Qualification;
 use App\Models\Tenant;
 use App\Models\TenantKey;
 use App\Models\User;
-use App\Policies\QualificationPolicy;
 use Illuminate\Foundation\Testing\RefreshDatabase;
-use Illuminate\Support\Facades\DB;
-use Spatie\Permission\PermissionRegistrar;
 
 uses(RefreshDatabase::class);
-
-function seedQualificationControllerPermissions(): void
-{
-    foreach (['qualification.read', 'qualification.write'] as $permissionName) {
-        Permission::firstOrCreate(['name' => $permissionName, 'guard_name' => 'sanctum']);
-    }
-}
-
-function resetQualificationControllerRbacState(): void
-{
-    DB::table('role_has_permissions')->delete();
-    DB::table('model_has_roles')->delete();
-    DB::table('model_has_permissions')->delete();
-    DB::table('permissions')->delete();
-    app(PermissionRegistrar::class)->forgetCachedPermissions();
-}
 
 /**
  * @property Tenant $tenant
@@ -45,30 +25,16 @@ beforeEach(function (): void {
     TenantKey::generateKek();
 
     $this->tenant = Tenant::factory()->create();
-    resetQualificationControllerRbacState();
 
-    $this->user = User::factory()->create([
-        'tenant_id' => $this->tenant->id,
-    ]);
-    $this->token = $this->user->createToken('test-device')->plainTextToken;
+    $this->user = User::factory()->create();
+    $this->membership = createTenantTestMembership($this->tenant, $this->user, ['customers.read']);
+    $this->token = issueTenantTestToken($this->user);
 
-    seedQualificationControllerPermissions();
 });
 
 afterEach(function (): void {
     cleanupTestKekFile();
     TenantKey::setKekPath(null);
-});
-
-describe('qualification controller RBAC bootstrap', function () {
-    test('tolerates pre-seeded permissions', function (): void {
-        expect(fn (): mixed => seedQualificationControllerPermissions())->not->toThrow(Exception::class);
-
-        expect(Permission::query()
-            ->where('guard_name', 'sanctum')
-            ->whereIn('name', ['qualification.read', 'qualification.write'])
-            ->count())->toBe(2);
-    });
 });
 
 describe('GET /v1/qualifications', function () {
@@ -82,19 +48,14 @@ describe('GET /v1/qualifications', function () {
         $response->assertStatus(403);
     });
 
-    test('returns 403 when policy denies viewAny even with qualification.read permission', function (): void {
-        givePermissionWithTenant($this->user, $this->tenant->id, 'qualification.read');
+    test('catalog write permission does not imply catalog read permission', function (): void {
+        grantTenantTestPermission($this->membership, 'qualification.write');
 
-        $this->partialMock(QualificationPolicy::class, function ($mock): void {
-            $mock->shouldReceive('viewAny')->andReturn(false);
-        });
-
-        $response = $this->withToken($this->token)->getJson('/v1/qualifications');
-        $response->assertStatus(403);
+        $this->withToken($this->token)->getJson('/v1/qualifications')->assertForbidden();
     });
 
     test('returns system and tenant qualifications', function (): void {
-        givePermissionWithTenant($this->user, $this->tenant->id, 'qualification.read');
+        grantTenantTestPermission($this->membership, 'qualification.read');
 
         Qualification::factory()->create([
             'tenant_id' => null,
@@ -121,7 +82,7 @@ describe('GET /v1/qualifications', function () {
     });
 
     test('filters by is_system_qualification', function (): void {
-        givePermissionWithTenant($this->user, $this->tenant->id, 'qualification.read');
+        grantTenantTestPermission($this->membership, 'qualification.read');
 
         Qualification::factory()->create([
             'tenant_id' => null,
@@ -142,7 +103,7 @@ describe('GET /v1/qualifications', function () {
     });
 
     test('filters by category', function (): void {
-        givePermissionWithTenant($this->user, $this->tenant->id, 'qualification.read');
+        grantTenantTestPermission($this->membership, 'qualification.read');
 
         Qualification::factory()->create([
             'tenant_id' => $this->tenant->id,
@@ -163,7 +124,7 @@ describe('GET /v1/qualifications', function () {
     });
 
     test('returns 422 for an invalid category filter', function (): void {
-        givePermissionWithTenant($this->user, $this->tenant->id, 'qualification.read');
+        grantTenantTestPermission($this->membership, 'qualification.read');
 
         $response = $this->withToken($this->token)
             ->getJson('/v1/qualifications?category=not-a-real-category');
@@ -173,7 +134,7 @@ describe('GET /v1/qualifications', function () {
     });
 
     test('does not filter by null when category is sent as empty string', function (): void {
-        givePermissionWithTenant($this->user, $this->tenant->id, 'qualification.read');
+        grantTenantTestPermission($this->membership, 'qualification.read');
 
         Qualification::factory()->create([
             'tenant_id' => $this->tenant->id,
@@ -195,7 +156,7 @@ describe('GET /v1/qualifications', function () {
     });
 
     test('filters by is_mandatory', function (): void {
-        givePermissionWithTenant($this->user, $this->tenant->id, 'qualification.read');
+        grantTenantTestPermission($this->membership, 'qualification.read');
 
         Qualification::factory()->create([
             'tenant_id' => $this->tenant->id,
@@ -238,7 +199,7 @@ describe('POST /v1/qualifications', function () {
     });
 
     test('returns 422 when required fields are missing', function (): void {
-        givePermissionWithTenant($this->user, $this->tenant->id, 'qualification.write');
+        grantTenantTestPermission($this->membership, 'qualification.write');
 
         $response = $this->withToken($this->token)
             ->postJson('/v1/qualifications', []);
@@ -248,7 +209,7 @@ describe('POST /v1/qualifications', function () {
     });
 
     test('creates custom qualification with valid data', function (): void {
-        givePermissionWithTenant($this->user, $this->tenant->id, 'qualification.write');
+        grantTenantTestPermission($this->membership, 'qualification.write');
 
         $response = $this->withToken($this->token)
             ->postJson('/v1/qualifications', [
@@ -275,7 +236,7 @@ describe('POST /v1/qualifications', function () {
     });
 
     test('forces is_system_qualification to false for custom qualifications', function (): void {
-        givePermissionWithTenant($this->user, $this->tenant->id, 'qualification.write');
+        grantTenantTestPermission($this->membership, 'qualification.write');
 
         $response = $this->withToken($this->token)
             ->postJson('/v1/qualifications', [
@@ -313,7 +274,7 @@ describe('GET /v1/qualifications/{qualification}', function () {
     });
 
     test('returns qualification details with valid permission', function (): void {
-        givePermissionWithTenant($this->user, $this->tenant->id, 'qualification.read');
+        grantTenantTestPermission($this->membership, 'qualification.read');
 
         $qualification = Qualification::factory()->create([
             'tenant_id' => $this->tenant->id,
@@ -349,7 +310,7 @@ describe('GET /v1/qualifications/{qualification}', function () {
     });
 
     test('returns 404 for invalid qualification id format', function (): void {
-        givePermissionWithTenant($this->user, $this->tenant->id, 'qualification.read');
+        grantTenantTestPermission($this->membership, 'qualification.read');
 
         $response = $this->withToken($this->token)
             ->getJson('/v1/qualifications/1');
@@ -386,7 +347,7 @@ describe('PATCH /v1/qualifications/{qualification}', function () {
     });
 
     test('updates custom qualification with valid data', function (): void {
-        givePermissionWithTenant($this->user, $this->tenant->id, 'qualification.write');
+        grantTenantTestPermission($this->membership, 'qualification.write');
 
         $qualification = Qualification::factory()->create([
             'tenant_id' => $this->tenant->id,
@@ -404,7 +365,7 @@ describe('PATCH /v1/qualifications/{qualification}', function () {
     });
 
     test('returns 403 when attempting to update system qualification', function (): void {
-        givePermissionWithTenant($this->user, $this->tenant->id, 'qualification.write');
+        grantTenantTestPermission($this->membership, 'qualification.write');
 
         $qualification = Qualification::factory()->create([
             'tenant_id' => null,
@@ -443,7 +404,7 @@ describe('DELETE /v1/qualifications/{qualification}', function () {
     });
 
     test('soft deletes custom qualification with valid permission', function (): void {
-        givePermissionWithTenant($this->user, $this->tenant->id, 'qualification.write');
+        grantTenantTestPermission($this->membership, 'qualification.write');
 
         $qualification = Qualification::factory()->create([
             'tenant_id' => $this->tenant->id,
@@ -458,7 +419,7 @@ describe('DELETE /v1/qualifications/{qualification}', function () {
     });
 
     test('returns 403 when attempting to delete system qualification', function (): void {
-        givePermissionWithTenant($this->user, $this->tenant->id, 'qualification.write');
+        grantTenantTestPermission($this->membership, 'qualification.write');
 
         $qualification = Qualification::factory()->create([
             'tenant_id' => null,

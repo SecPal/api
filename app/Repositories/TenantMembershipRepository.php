@@ -38,13 +38,15 @@ final class TenantMembershipRepository
         return TenantMembership::query()->where('user_id', $userId)->orderBy('id')->get();
     }
 
-    public function setEmployee(int $tenantId, string $userId, ?TenantMembership $membership, ?string $employeeId): TenantMembership
+    public function setEmployee(int $tenantId, string $userId, ?TenantMembership $membership, ?string $employeeId, bool $verified = false): TenantMembership
     {
+        $verifiedAt = $membership?->employee_id === $employeeId ? $membership?->employee_link_verified_at : null;
         $membership ??= new TenantMembership;
         $membership->forceFill([
             'tenant_id' => $tenantId,
             'user_id' => $userId,
             'employee_id' => $employeeId,
+            'employee_link_verified_at' => $verified ? ($verifiedAt ?? now()) : $verifiedAt,
         ])->save();
 
         return $membership->refresh();

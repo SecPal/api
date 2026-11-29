@@ -106,7 +106,6 @@ class ContractAuditRecorder
             ->tap(function ($activity) use ($contract): void {
                 /** @var Activity $activity */
                 $activity->tenant_id = $contract->tenant_id;
-                $activity->suppressRequestOrganizationalUnitCapture();
             })
             ->log('Contract financial mutation');
 

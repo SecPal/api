@@ -6,9 +6,9 @@
 test('router only registers live custom middleware aliases', function (): void {
     $aliases = app('router')->getMiddleware();
 
-    expect($aliases)->toHaveKey('tenant');
-    expect($aliases)->toHaveKey('tenant.inject');
-    expect($aliases)->toHaveKey('check.organizational.scope');
+    expect($aliases)->toHaveKey('membership.active');
+    expect($aliases)->not->toHaveKey('tenant.inject');
+    expect($aliases)->not->toHaveKey('check.organizational.scope');
     expect($aliases)->not->toHaveKey('check.customer.scope');
 
     // All custom App middleware aliases must point to existing classes

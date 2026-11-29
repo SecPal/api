@@ -275,7 +275,7 @@ final readonly class CredentialMembershipService
 
     private function authenticatedPreviousToken(User $user, Request $request): PersonalAccessToken
     {
-        [$previousUser, $previousCredential] = $this->requestCredential($request);
+        [$previousUser, $previousCredential] = $this->requestCredential($request, 'sanctum');
         $bearer = $request->bearerToken();
         $presented = $bearer === null ? null : PersonalAccessToken::findToken($bearer);
         if ($previousUser->id !== $user->id || ! $previousCredential instanceof PersonalAccessToken
@@ -374,7 +374,6 @@ final readonly class CredentialMembershipService
             ->tap(static function ($event) use ($membership): void {
                 /** @var Activity $event */
                 $event->tenant_id = $membership->tenant_id;
-                $event->suppressRequestOrganizationalUnitCapture();
             })->log('Membership switched');
         if ($event === null) {
             throw new LogicException('Membership switch audit could not be persisted.');

@@ -7,8 +7,6 @@
  */
 
 use App\Models\Employee;
-use App\Models\Establishment;
-use App\Models\LegalEntity;
 use App\Models\Tenant;
 use App\Models\TenantKey;
 use App\Models\User;
@@ -16,7 +14,6 @@ use Illuminate\Foundation\Testing\RefreshDatabaseState;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\ParallelTesting;
-use Spatie\Permission\PermissionRegistrar;
 
 uses()->group('serial');
 
@@ -56,8 +53,8 @@ function refreshEmployeeNumberConcurrencyDatabase(): void
 {
     ensureParallelWorkerDatabase();
 
-    Artisan::call('migrate:fresh', ['--force' => true]);
-    app(PermissionRegistrar::class)->forgetCachedPermissions();
+    expect(Artisan::call('migrate:fresh', ['--force' => true]))->toBe(0);
+    Tests\Support\GlobalIdentityTestFixture::prepare();
 }
 
 function assertChildProcessSucceeded(int $childPid): void
@@ -72,8 +69,6 @@ function assertChildProcessSucceeded(int $childPid): void
  * @property Tenant $tenant
  * @property User $user
  * @property string $token
- * @property LegalEntity $legalEntity
- * @property Establishment $establishment
  */
 beforeEach(function (): void {
     refreshEmployeeNumberConcurrencyDatabase();
@@ -84,26 +79,13 @@ beforeEach(function (): void {
 
     $this->tenant = Tenant::factory()->create();
 
-    $registrar = app(PermissionRegistrar::class);
-    $registrar->setPermissionsTeamId($this->tenant->id);
-
-    Artisan::call('db:seed', ['--class' => 'RolesAndPermissionsSeeder']);
-
     $this->user = User::factory()->create();
-    givePermissionWithTenant($this->user, $this->tenant->id, 'employee.write');
-    givePermissionWithTenant($this->user, $this->tenant->id, 'employees.read_salary');
-    $this->token = $this->user->createToken('test-device')->plainTextToken;
-
-    $this->legalEntity = LegalEntity::factory()->forTenant($this->tenant->id)->create();
-    $this->establishment = Establishment::factory()->create([
-        'tenant_id' => $this->tenant->id,
-        'legal_entity_id' => $this->legalEntity->id,
-    ]);
+    createTenantTestMembership($this->tenant, $this->user, ['employees.create']);
+    $this->token = issueTenantTestToken($this->user);
 
 });
 
 afterEach(function (): void {
-    app(PermissionRegistrar::class)->setPermissionsTeamId(null);
     refreshEmployeeNumberConcurrencyDatabase();
     RefreshDatabaseState::$migrated = false;
     cleanupTestKekFile();
@@ -143,18 +125,13 @@ test('concurrent employee creation requests produce distinct employee numbers', 
 
                 DB::purge();
                 DB::reconnect();
-                app(PermissionRegistrar::class)->forgetCachedPermissions();
 
                 while (trim((string) file_get_contents($startSignalPath)) !== 'go') {
                     usleep(100_000);
                 }
 
                 $response = $this->withToken($this->token)
-                    ->postJson('/v1/employees', employeeCreationPayload(
-                        $this->legalEntity->id,
-                        $this->establishment->id,
-                        $index,
-                    ));
+                    ->postJson('/v1/employees', employeeCreationPayload($index));
 
                 file_put_contents($resultPath, json_encode([
                     'status' => $response->getStatusCode(),
@@ -207,24 +184,16 @@ test('concurrent employee creation requests produce distinct employee numbers', 
 /**
  * @return array<string, int|string|float>
  */
-function employeeCreationPayload(string $legalEntityId, string $establishmentId, int $index): array
+function employeeCreationPayload(int $index): array
 {
     return [
         'first_name' => "Concurrent-{$index}",
         'last_name' => 'Employee',
         'email' => "concurrent-{$index}@secpal.dev",
         'date_of_birth' => '1990-01-01',
-        'position' => 'Security Guard',
         'status' => Employee::STATUS_PRE_CONTRACT,
-        'contract_type' => 'full_time',
-        'contract_start_date' => now()->toDateString(),
-        'weekly_hours' => 40,
-        'hourly_rate' => 15.00,
-        'legal_entity_id' => $legalEntityId,
-        'establishment_id' => $establishmentId,
         'sachkunde_type' => 'none',
         'work_permit_type' => 'none',
         'criminal_record_status' => 'valid',
-        'management_level' => 0,
     ];
 }

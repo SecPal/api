@@ -38,12 +38,12 @@ final readonly class TenantMembershipService
     ) {}
 
     /** A null Employee explicitly removes the live link. */
-    public function link(int $tenantId, string $userId, ?string $employeeId): TenantMembership
+    public function link(int $tenantId, string $userId, ?string $employeeId, bool $verified = false): TenantMembership
     {
         $userId = $this->accountId($userId);
         $employeeId = $employeeId === null ? null : strtolower($employeeId);
 
-        return $this->forAccount($userId, function () use ($tenantId, $userId, $employeeId): TenantMembership {
+        return $this->forAccount($userId, function () use ($tenantId, $userId, $employeeId, $verified): TenantMembership {
             $existing = $this->memberships->find($tenantId, $userId);
             $employees = array_unique(array_filter([$existing?->employee_id, $employeeId], static fn (?string $id): bool => $id !== null));
             sort($employees, SORT_STRING);
@@ -55,7 +55,7 @@ final readonly class TenantMembershipService
                 $this->reconcilePriorBasis($existing);
             }
 
-            $membership = $this->memberships->setEmployee($tenantId, $userId, $existing, $employeeId);
+            $membership = $this->memberships->setEmployee($tenantId, $userId, $existing, $employeeId, $verified);
 
             $at = now()->toImmutable();
 
@@ -112,6 +112,19 @@ final readonly class TenantMembershipService
 
             return $reconciled;
         });
+    }
+
+    /** Check current or future basis under the caller's existing account fence. */
+    public function hasBasis(TenantMembership $membership): bool
+    {
+        $at = now()->toImmutable();
+        foreach ($this->intervals($membership, $at) as ['from' => $from, 'until' => $until]) {
+            if ($until === null || ($until > $at && $until > $from)) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /**
@@ -254,8 +267,9 @@ final readonly class TenantMembershipService
 
         $userId = $membership->user_id;
         foreach ($this->memberships->forUser($userId) as $other) {
-            if ($other->id !== $membership->id
-                && $this->evaluate($other, $at, checkStillDue: false)->state !== TenantMembershipState::Ended) {
+            $other = $other->id === $membership->id ? $membership : $this->evaluate($other, $at, checkStillDue: false);
+            if ($other->state !== TenantMembershipState::Ended || ($other->employee_id !== null
+                && $this->employment->hasUnconfirmedExpiry($other->tenant_id, $other->employee_id, $at))) {
                 return $membership;
             }
         }

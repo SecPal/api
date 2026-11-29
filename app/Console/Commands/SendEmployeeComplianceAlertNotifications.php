@@ -7,8 +7,10 @@ declare(strict_types=1);
 
 namespace App\Console\Commands;
 
+use App\Enums\TenantMembershipState;
 use App\Mail\EmployeeComplianceAlertMail;
 use App\Models\Employee;
+use App\Models\Employment\EmploymentPeriod;
 use App\Services\EmployeeComplianceService;
 use Carbon\Carbon;
 use Illuminate\Console\Command;
@@ -57,10 +59,14 @@ class SendEmployeeComplianceAlertNotifications extends Command
             'expired' => 0,
         ];
 
-        Employee::where('status', Employee::STATUS_ACTIVE)
-            ->whereNotNull('user_id')
+        $currentEmployment = EmploymentPeriod::query()
+            ->whereColumn('employment_periods.tenant_id', 'employees.tenant_id')
+            ->whereColumn('employment_periods.employee_id', 'employees.id')
+            ->whereRaw('effective_range @> ?::timestamptz', [now()->format('Y-m-d H:i:s.uP')]);
+
+        Employee::query()->whereExists($currentEmployment)
+            ->whereHas('tenantMembership', static fn ($query) => $query->where('state', TenantMembershipState::Active))
             ->whereNotNull('email_enc')
-            ->with('user')
             ->chunkById(100, function ($employees) use ($complianceService, $isDryRun, &$notifications, &$errors, &$severityCounts): void {
                 foreach ($employees as $employee) {
                     $documents = $this->notificationDocuments($complianceService, $employee);

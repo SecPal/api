@@ -34,7 +34,7 @@ test('employee document can be created with factory', function () {
 
     expect($document->id)->not->toBeNull()
         ->and($document->employee_id)->toBe($employee->id)
-        ->and($document->document_type)->not->toBeNull();
+        ->and($document->evidence_class)->not->toBeNull();
 });
 
 test('employee document has employee relationship', function () {

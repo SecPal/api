@@ -5,14 +5,14 @@
 
 use App\Jobs\BuildMerkleTreeBatch;
 use Illuminate\Console\Scheduling\Schedule;
-use Illuminate\Foundation\Testing\DatabaseTruncation;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Queue;
 use Illuminate\Support\Str;
 use Symfony\Component\Process\Process;
+use Tests\Support\RebuildsTestDatabase;
 
-uses(DatabaseTruncation::class)->group('serial');
+uses(RebuildsTestDatabase::class)->group('serial');
 
 test('database queue dispatch becomes visible only after commit and disappears on rollback', function (): void {
     config([
@@ -92,7 +92,7 @@ test('scheduled tasks declare deliberate singleton overlap and safe parallel sem
 
     $singleton = $events->get('ots-health-monitor');
     $overlapProtected = $events->get('activity-retention');
-    $safeParallel = $events->get('role-expiration');
+    $safeParallel = $events->get('tenant-membership-reconciliation');
 
     expect($singleton)->not->toBeNull()
         ->and($singleton->onOneServer)->toBeTrue()

@@ -7,17 +7,15 @@
  */
 
 use App\Models\Customer;
-use App\Models\CustomerEstablishment;
-use App\Models\Establishment;
-use App\Models\OrganizationalUnit;
-use App\Models\Site;
-use App\Models\SiteAssignment;
+use App\Models\Organization\CustomerEstablishment;
+use App\Models\Organization\Establishment;
+use App\Models\Organization\Site;
 use App\Models\Tenant;
 use App\Models\TenantKey;
 use App\Models\User;
+use App\Services\Access\AccessScope;
+use App\Services\EstablishmentService;
 use Illuminate\Foundation\Testing\RefreshDatabase;
-use Illuminate\Support\Facades\Artisan;
-use Spatie\Permission\PermissionRegistrar;
 
 uses(RefreshDatabase::class);
 
@@ -25,7 +23,6 @@ uses(RefreshDatabase::class);
  * @property Tenant $tenant
  * @property User $user
  * @property string $token
- * @property OrganizationalUnit $orgUnit
  * @property Customer $customer
  * @property Establishment $establishment
  */
@@ -36,42 +33,24 @@ beforeEach(function (): void {
 
     $this->tenant = Tenant::factory()->create();
 
-    // Set tenant context for permission system
-    $registrar = app(PermissionRegistrar::class);
-    $registrar->setPermissionsTeamId($this->tenant->id);
-
-    // Run seeder to ensure predefined roles exist
-    Artisan::call('db:seed', ['--class' => 'RolesAndPermissionsSeeder']);
-
-    $this->user = User::factory()->create([
-        'tenant_id' => $this->tenant->id,
-    ]);
-    $this->token = $this->user->createToken('test-device')->plainTextToken;
-
-    // Create organizational unit for site assignments
-    $this->orgUnit = OrganizationalUnit::factory()->create([
-        'tenant_id' => $this->tenant->id,
-    ]);
+    $this->user = User::factory()->create();
+    $this->membership = createTenantTestMembership($this->tenant, $this->user, ['qualification.read']);
+    $this->token = issueTenantTestToken($this->user);
 
     // Create customer for site assignments
     $this->customer = Customer::factory()->create([
         'tenant_id' => $this->tenant->id,
     ]);
-    $this->establishment = Establishment::factory()->create([
-        'tenant_id' => $this->tenant->id,
-        'legal_entity_id' => $this->customer->legal_entity_id,
-    ]);
+    $this->establishment = createTestEstablishment($this->tenant);
     CustomerEstablishment::factory()->create([
         'tenant_id' => $this->tenant->id,
-        'legal_entity_id' => $this->customer->legal_entity_id,
+
         'customer_id' => $this->customer->id,
         'establishment_id' => $this->establishment->id,
     ]);
 });
 
 afterEach(function (): void {
-    // Reset tenant context
-    app(PermissionRegistrar::class)->setPermissionsTeamId(null);
     cleanupTestKekFile();
     TenantKey::setKekPath(null);
 });
@@ -95,12 +74,12 @@ describe('GET /v1/sites', function () {
     });
 
     test('returns paginated sites with valid permission', function (): void {
-        givePermissionWithTenant($this->user, $this->tenant->id, 'sites.read');
+        grantTenantTestPermission($this->membership, 'sites.read');
 
         Site::factory()->count(3)->create([
             'tenant_id' => $this->tenant->id,
             'customer_id' => $this->customer->id,
-            'legal_entity_id' => $this->customer->legal_entity_id,
+
             'establishment_id' => $this->establishment->id,
         ]);
 
@@ -119,7 +98,6 @@ describe('GET /v1/sites', function () {
                         'is_active',
                         'is_expired',
                         'customer_id',
-                        'legal_entity_id',
                         'establishment_id',
                     ],
                 ],
@@ -128,37 +106,13 @@ describe('GET /v1/sites', function () {
             ]);
     });
 
-    test('returns preserved assignment history with null nested users in site resources', function (): void {
-        givePermissionWithTenant($this->user, $this->tenant->id, 'sites.read');
-
-        $site = Site::factory()->create([
-            'tenant_id' => $this->tenant->id,
-            'customer_id' => $this->customer->id,
-            'legal_entity_id' => $this->customer->legal_entity_id,
-            'establishment_id' => $this->establishment->id,
-        ]);
-
-        SiteAssignment::factory()->create([
-            'tenant_id' => $this->tenant->id,
-            'site_id' => $site->id,
-            'user_id' => null,
-            'role' => 'Former Site Manager',
-        ]);
-
-        $response = $this->withToken($this->token)->getJson('/v1/sites');
-
-        $response->assertOk()
-            ->assertJsonPath('data.0.id', $site->id)
-            ->assertJsonPath('data.0.assignments.0.user', null);
-    });
-
     test('filters sites by is_active status', function (): void {
-        givePermissionWithTenant($this->user, $this->tenant->id, 'sites.read');
+        grantTenantTestPermission($this->membership, 'sites.read');
 
         Site::factory()->create([
             'tenant_id' => $this->tenant->id,
             'customer_id' => $this->customer->id,
-            'legal_entity_id' => $this->customer->legal_entity_id,
+
             'establishment_id' => $this->establishment->id,
             'is_active' => true,
         ]);
@@ -166,7 +120,7 @@ describe('GET /v1/sites', function () {
         Site::factory()->create([
             'tenant_id' => $this->tenant->id,
             'customer_id' => $this->customer->id,
-            'legal_entity_id' => $this->customer->legal_entity_id,
+
             'establishment_id' => $this->establishment->id,
             'is_active' => false,
         ]);
@@ -180,12 +134,12 @@ describe('GET /v1/sites', function () {
     });
 
     test('filters sites by type', function (): void {
-        givePermissionWithTenant($this->user, $this->tenant->id, 'sites.read');
+        grantTenantTestPermission($this->membership, 'sites.read');
 
         Site::factory()->create([
             'tenant_id' => $this->tenant->id,
             'customer_id' => $this->customer->id,
-            'legal_entity_id' => $this->customer->legal_entity_id,
+
             'establishment_id' => $this->establishment->id,
             'type' => 'permanent',
         ]);
@@ -193,7 +147,7 @@ describe('GET /v1/sites', function () {
         Site::factory()->create([
             'tenant_id' => $this->tenant->id,
             'customer_id' => $this->customer->id,
-            'legal_entity_id' => $this->customer->legal_entity_id,
+
             'establishment_id' => $this->establishment->id,
             'type' => 'temporary',
         ]);
@@ -207,7 +161,7 @@ describe('GET /v1/sites', function () {
     });
 
     test('filters sites by customer_id', function (): void {
-        givePermissionWithTenant($this->user, $this->tenant->id, 'sites.read');
+        grantTenantTestPermission($this->membership, 'sites.read');
 
         $customer2 = Customer::factory()->create([
             'tenant_id' => $this->tenant->id,
@@ -216,14 +170,14 @@ describe('GET /v1/sites', function () {
         Site::factory()->create([
             'tenant_id' => $this->tenant->id,
             'customer_id' => $this->customer->id,
-            'legal_entity_id' => $this->customer->legal_entity_id,
+
             'establishment_id' => $this->establishment->id,
         ]);
 
         Site::factory()->create([
             'tenant_id' => $this->tenant->id,
             'customer_id' => $customer2->id,
-            'legal_entity_id' => $this->customer->legal_entity_id,
+
             'establishment_id' => $this->establishment->id,
         ]);
 
@@ -236,7 +190,7 @@ describe('GET /v1/sites', function () {
     });
 
     test('returns 422 for invalid customer_id filter format', function (): void {
-        givePermissionWithTenant($this->user, $this->tenant->id, 'sites.read');
+        grantTenantTestPermission($this->membership, 'sites.read');
 
         $response = $this->withToken($this->token)
             ->getJson('/v1/sites?customer_id=1');
@@ -246,7 +200,7 @@ describe('GET /v1/sites', function () {
     });
 
     test('returns empty list for foreign-tenant customer_id filter', function (): void {
-        givePermissionWithTenant($this->user, $this->tenant->id, 'sites.read');
+        grantTenantTestPermission($this->membership, 'sites.read');
 
         $otherTenant = Tenant::factory()->create();
         $foreignCustomer = Customer::factory()->create([
@@ -262,24 +216,21 @@ describe('GET /v1/sites', function () {
     });
 
     test('filters sites by establishment_id', function (): void {
-        givePermissionWithTenant($this->user, $this->tenant->id, 'sites.read');
+        grantTenantTestPermission($this->membership, 'sites.read');
 
-        $establishment2 = Establishment::factory()->create([
-            'tenant_id' => $this->tenant->id,
-            'legal_entity_id' => $this->customer->legal_entity_id,
-        ]);
+        $establishment2 = createTestEstablishment($this->tenant);
 
         Site::factory()->create([
             'tenant_id' => $this->tenant->id,
             'customer_id' => $this->customer->id,
-            'legal_entity_id' => $this->customer->legal_entity_id,
+
             'establishment_id' => $this->establishment->id,
         ]);
 
         Site::factory()->create([
             'tenant_id' => $this->tenant->id,
             'customer_id' => $this->customer->id,
-            'legal_entity_id' => $this->customer->legal_entity_id,
+
             'establishment_id' => $establishment2->id,
         ]);
 
@@ -292,7 +243,7 @@ describe('GET /v1/sites', function () {
     });
 
     test('returns 422 for invalid establishment_id filter format', function (): void {
-        givePermissionWithTenant($this->user, $this->tenant->id, 'sites.read');
+        grantTenantTestPermission($this->membership, 'sites.read');
 
         $response = $this->withToken($this->token)
             ->getJson('/v1/sites?establishment_id=1');
@@ -302,12 +253,10 @@ describe('GET /v1/sites', function () {
     });
 
     test('returns empty list for foreign-tenant establishment_id filter', function (): void {
-        givePermissionWithTenant($this->user, $this->tenant->id, 'sites.read');
+        grantTenantTestPermission($this->membership, 'sites.read');
 
         $otherTenant = Tenant::factory()->create();
-        $foreignEstablishment = Establishment::factory()->create([
-            'tenant_id' => $otherTenant->id,
-        ]);
+        $foreignEstablishment = createTestEstablishment($otherTenant);
 
         $response = $this->withToken($this->token)
             ->getJson("/v1/sites?establishment_id={$foreignEstablishment->id}");
@@ -318,12 +267,12 @@ describe('GET /v1/sites', function () {
     });
 
     test('searches sites by name', function (): void {
-        givePermissionWithTenant($this->user, $this->tenant->id, 'sites.read');
+        grantTenantTestPermission($this->membership, 'sites.read');
 
         Site::factory()->create([
             'tenant_id' => $this->tenant->id,
             'customer_id' => $this->customer->id,
-            'legal_entity_id' => $this->customer->legal_entity_id,
+
             'establishment_id' => $this->establishment->id,
             'name' => 'Airport Terminal 1',
         ]);
@@ -331,7 +280,7 @@ describe('GET /v1/sites', function () {
         Site::factory()->create([
             'tenant_id' => $this->tenant->id,
             'customer_id' => $this->customer->id,
-            'legal_entity_id' => $this->customer->legal_entity_id,
+
             'establishment_id' => $this->establishment->id,
             'name' => 'Shopping Mall',
         ]);
@@ -345,19 +294,19 @@ describe('GET /v1/sites', function () {
     });
 
     test('searches sites by site_number', function (): void {
-        givePermissionWithTenant($this->user, $this->tenant->id, 'sites.read');
+        grantTenantTestPermission($this->membership, 'sites.read');
 
         $site1 = Site::factory()->create([
             'tenant_id' => $this->tenant->id,
             'customer_id' => $this->customer->id,
-            'legal_entity_id' => $this->customer->legal_entity_id,
+
             'establishment_id' => $this->establishment->id,
         ]);
 
         Site::factory()->create([
             'tenant_id' => $this->tenant->id,
             'customer_id' => $this->customer->id,
-            'legal_entity_id' => $this->customer->legal_entity_id,
+
             'establishment_id' => $this->establishment->id,
         ]);
 
@@ -370,12 +319,12 @@ describe('GET /v1/sites', function () {
     });
 
     test('treats wildcard-only site search input as a literal string', function (): void {
-        givePermissionWithTenant($this->user, $this->tenant->id, 'sites.read');
+        grantTenantTestPermission($this->membership, 'sites.read');
 
         Site::factory()->create([
             'tenant_id' => $this->tenant->id,
             'customer_id' => $this->customer->id,
-            'legal_entity_id' => $this->customer->legal_entity_id,
+
             'establishment_id' => $this->establishment->id,
         ]);
 
@@ -386,31 +335,22 @@ describe('GET /v1/sites', function () {
         expect($response->json('data'))->toHaveCount(0);
     });
 
-    test('user without permission only sees assigned sites', function (): void {
-        // User without sites.read permission
+    test('site-scoped read grants expose only their target', function (): void {
         $site1 = Site::factory()->create([
             'tenant_id' => $this->tenant->id,
             'customer_id' => $this->customer->id,
-            'legal_entity_id' => $this->customer->legal_entity_id,
+
             'establishment_id' => $this->establishment->id,
         ]);
 
         $site2 = Site::factory()->create([
             'tenant_id' => $this->tenant->id,
             'customer_id' => $this->customer->id,
-            'legal_entity_id' => $this->customer->legal_entity_id,
+
             'establishment_id' => $this->establishment->id,
         ]);
 
-        // Assign user to site1
-        SiteAssignment::factory()->create([
-            'tenant_id' => $this->tenant->id,
-            'site_id' => $site1->id,
-            'user_id' => $this->user->id,
-            'role' => 'Site Manager',
-            'valid_from' => now()->subDays(10),
-            'valid_until' => null,
-        ]);
+        grantTenantTestPermission($this->membership, 'sites.read', AccessScope::site($site1->id));
 
         $response = $this->withToken($this->token)->getJson('/v1/sites');
 
@@ -418,61 +358,20 @@ describe('GET /v1/sites', function () {
         expect($response->json('data'))->toHaveCount(1);
         expect($response->json('data')[0]['id'])->toBe($site1->id);
 
-        $this->customer->delete();
+        $site1->delete();
 
-        $this->withToken($this->token)
-            ->getJson('/v1/sites')
-            ->assertOk()
-            ->assertJsonMissing(['id' => $site1->id]);
-        $this->withToken($this->token)
-            ->getJson("/v1/sites/{$site1->id}")
-            ->assertForbidden();
+        $this->withToken($this->token)->getJson('/v1/sites')->assertUnauthorized();
+        Auth::forgetGuards();
+        $this->withToken(issueTenantTestToken($this->user))->getJson("/v1/sites/{$site1->id}")->assertForbidden();
     });
 
-    test('customer assignments expose sites only while the customer domain is current', function (string $deletedDomain): void {
-        $site = Site::factory()->create([
-            'tenant_id' => $this->tenant->id,
-            'customer_id' => $this->customer->id,
-            'legal_entity_id' => $this->customer->legal_entity_id,
-            'establishment_id' => $this->establishment->id,
-        ]);
-
-        App\Models\CustomerAssignment::factory()->create([
-            'tenant_id' => $this->tenant->id,
-            'customer_id' => $this->customer->id,
-            'user_id' => $this->user->id,
-            'role' => 'Key Account',
-            'valid_from' => now()->subDays(10),
-            'valid_until' => null,
-        ]);
-
-        $response = $this->withToken($this->token)->getJson('/v1/sites');
-
-        $response->assertOk();
-        expect($response->json('data'))->toHaveCount(1);
-        expect($response->json('data')[0]['id'])->toBe($site->id);
-
-        match ($deletedDomain) {
-            'customer' => $this->customer->delete(),
-            'legal entity' => $this->customer->legalEntity()->delete(),
-        };
-
-        $this->withToken($this->token)
-            ->getJson('/v1/sites')
-            ->assertOk()
-            ->assertJsonMissing(['id' => $site->id]);
-        $this->withToken($this->token)
-            ->getJson("/v1/sites/{$site->id}")
-            ->assertForbidden();
-    })->with(['customer', 'legal entity']);
-
     test('supports pagination with custom per_page', function (): void {
-        givePermissionWithTenant($this->user, $this->tenant->id, 'sites.read');
+        grantTenantTestPermission($this->membership, 'sites.read');
 
         Site::factory()->count(20)->create([
             'tenant_id' => $this->tenant->id,
             'customer_id' => $this->customer->id,
-            'legal_entity_id' => $this->customer->legal_entity_id,
+
             'establishment_id' => $this->establishment->id,
         ]);
 
@@ -491,7 +390,7 @@ describe('POST /v1/sites', function () {
         $response = $this->postJson('/v1/sites', [
             'name' => 'New Site',
             'customer_id' => $this->customer->id,
-            'legal_entity_id' => $this->customer->legal_entity_id,
+
             'establishment_id' => $this->establishment->id,
             'type' => 'permanent',
             'address' => [
@@ -510,7 +409,7 @@ describe('POST /v1/sites', function () {
         $response = $this->withToken($this->token)->postJson('/v1/sites', [
             'name' => 'New Site',
             'customer_id' => $this->customer->id,
-            'legal_entity_id' => $this->customer->legal_entity_id,
+
             'establishment_id' => $this->establishment->id,
             'type' => 'permanent',
             'address' => [
@@ -526,7 +425,7 @@ describe('POST /v1/sites', function () {
     });
 
     test('returns 422 when required fields are missing', function (): void {
-        givePermissionWithTenant($this->user, $this->tenant->id, 'sites.create');
+        grantTenantTestPermission($this->membership, 'sites.create');
 
         $response = $this->withToken($this->token)
             ->postJson('/v1/sites', []);
@@ -535,7 +434,6 @@ describe('POST /v1/sites', function () {
             ->assertJsonValidationErrors([
                 'name',
                 'customer_id',
-                'legal_entity_id',
                 'establishment_id',
                 'type',
                 'address',
@@ -543,12 +441,12 @@ describe('POST /v1/sites', function () {
     });
 
     test('rejects inactive or deleted site domain assignments', function (): void {
-        givePermissionWithTenant($this->user, $this->tenant->id, 'sites.create');
+        grantTenantTestPermission($this->membership, 'sites.create');
 
         $payload = [
             'name' => 'Invalid Domain Site',
             'customer_id' => $this->customer->id,
-            'legal_entity_id' => $this->customer->legal_entity_id,
+
             'establishment_id' => $this->establishment->id,
             'type' => 'permanent',
             'address' => [
@@ -560,42 +458,28 @@ describe('POST /v1/sites', function () {
             ],
         ];
 
-        $this->establishment->update(['is_active' => false]);
-        $this->withToken($this->token)->postJson('/v1/sites', $payload)
-            ->assertUnprocessable()
-            ->assertJsonValidationErrors(['establishment_id']);
-
-        $this->establishment->update(['is_active' => true]);
         $this->customer->update(['is_active' => false]);
         $this->withToken($this->token)->postJson('/v1/sites', $payload)
-            ->assertUnprocessable()
-            ->assertJsonValidationErrors(['establishment_id']);
+            ->assertUnprocessable()->assertJsonValidationErrors(['establishment_id']);
 
         $this->customer->update(['is_active' => true]);
-        $this->customer->legalEntity()->update(['is_active' => false]);
-        $this->withToken($this->token)->postJson('/v1/sites', $payload)
-            ->assertUnprocessable()
-            ->assertJsonValidationErrors(['establishment_id']);
-
-        $this->customer->legalEntity()->update(['is_active' => true]);
-        $this->establishment->delete();
-        $this->withToken($this->token)->postJson('/v1/sites', $payload)
-            ->assertUnprocessable()
-            ->assertJsonValidationErrors(['establishment_id']);
+        app(EstablishmentService::class)->close($this->tenant->id, $this->establishment->id);
+        $this->postJson('/v1/sites', $payload)
+            ->assertUnprocessable()->assertJsonValidationErrors(['establishment_id']);
 
         expect(Site::query()->where('name', 'Invalid Domain Site')->exists())->toBeFalse();
     });
 
     test('rejects the legacy organizational unit field on site writes', function (): void {
-        givePermissionWithTenant($this->user, $this->tenant->id, 'sites.create');
-        givePermissionWithTenant($this->user, $this->tenant->id, 'sites.update');
+        grantTenantTestPermission($this->membership, 'sites.create');
+        grantTenantTestPermission($this->membership, 'sites.update');
 
         $this->withToken($this->token)->postJson('/v1/sites', [
             'name' => 'Legacy Domain Site',
             'customer_id' => $this->customer->id,
-            'legal_entity_id' => $this->customer->legal_entity_id,
+
             'establishment_id' => $this->establishment->id,
-            'organizational_unit_id' => $this->orgUnit->id,
+            'organizational_unit_id' => (string) Illuminate\Support\Str::uuid7(),
             'type' => 'permanent',
             'address' => [
                 'street' => 'Main St',
@@ -609,24 +493,24 @@ describe('POST /v1/sites', function () {
         $site = Site::factory()->create([
             'tenant_id' => $this->tenant->id,
             'customer_id' => $this->customer->id,
-            'legal_entity_id' => $this->customer->legal_entity_id,
+
             'establishment_id' => $this->establishment->id,
         ]);
 
         $this->withToken($this->token)
-            ->patchJson("/v1/sites/{$site->id}", ['organizational_unit_id' => $this->orgUnit->id])
+            ->patchJson("/v1/sites/{$site->id}", ['organizational_unit_id' => (string) Illuminate\Support\Str::uuid7()])
             ->assertUnprocessable()
             ->assertJsonValidationErrors(['organizational_unit_id']);
     });
 
     test('returns 422 when address is incomplete', function (): void {
-        givePermissionWithTenant($this->user, $this->tenant->id, 'sites.create');
+        grantTenantTestPermission($this->membership, 'sites.create');
 
         $response = $this->withToken($this->token)
             ->postJson('/v1/sites', [
                 'name' => 'New Site',
                 'customer_id' => $this->customer->id,
-                'legal_entity_id' => $this->customer->legal_entity_id,
+
                 'establishment_id' => $this->establishment->id,
                 'type' => 'permanent',
                 'address' => [
@@ -645,13 +529,13 @@ describe('POST /v1/sites', function () {
     });
 
     test('creates site with auto-generated site_number', function (): void {
-        givePermissionWithTenant($this->user, $this->tenant->id, 'sites.create');
+        grantTenantTestPermission($this->membership, 'sites.create');
 
         $response = $this->withToken($this->token)
             ->postJson('/v1/sites', [
                 'name' => 'Airport Terminal 1',
                 'customer_id' => $this->customer->id,
-                'legal_entity_id' => $this->customer->legal_entity_id,
+
                 'establishment_id' => $this->establishment->id,
                 'type' => 'permanent',
                 'address' => [
@@ -684,7 +568,6 @@ describe('POST /v1/sites', function () {
                     'is_active',
                     'is_expired',
                     'customer_id',
-                    'legal_entity_id',
                     'establishment_id',
                     'created_at',
                 ],
@@ -701,14 +584,14 @@ describe('POST /v1/sites', function () {
     });
 
     test('creates site with custom site_number', function (): void {
-        givePermissionWithTenant($this->user, $this->tenant->id, 'sites.create');
+        grantTenantTestPermission($this->membership, 'sites.create');
 
         $response = $this->withToken($this->token)
             ->postJson('/v1/sites', [
                 'name' => 'Custom Site',
                 'site_number' => 'CUSTOM-SITE-001',
                 'customer_id' => $this->customer->id,
-                'legal_entity_id' => $this->customer->legal_entity_id,
+
                 'establishment_id' => $this->establishment->id,
                 'type' => 'temporary',
                 'address' => [
@@ -725,13 +608,13 @@ describe('POST /v1/sites', function () {
     });
 
     test('generates unique site_number per tenant', function (): void {
-        givePermissionWithTenant($this->user, $this->tenant->id, 'sites.create');
+        grantTenantTestPermission($this->membership, 'sites.create');
 
         $response1 = $this->withToken($this->token)
             ->postJson('/v1/sites', [
                 'name' => 'First Site',
                 'customer_id' => $this->customer->id,
-                'legal_entity_id' => $this->customer->legal_entity_id,
+
                 'establishment_id' => $this->establishment->id,
                 'type' => 'permanent',
                 'address' => [
@@ -747,7 +630,7 @@ describe('POST /v1/sites', function () {
             ->postJson('/v1/sites', [
                 'name' => 'Second Site',
                 'customer_id' => $this->customer->id,
-                'legal_entity_id' => $this->customer->legal_entity_id,
+
                 'establishment_id' => $this->establishment->id,
                 'type' => 'permanent',
                 'address' => [
@@ -771,13 +654,13 @@ describe('POST /v1/sites', function () {
     });
 
     test('validates type must be permanent or temporary', function (): void {
-        givePermissionWithTenant($this->user, $this->tenant->id, 'sites.create');
+        grantTenantTestPermission($this->membership, 'sites.create');
 
         $response = $this->withToken($this->token)
             ->postJson('/v1/sites', [
                 'name' => 'Invalid Site',
                 'customer_id' => $this->customer->id,
-                'legal_entity_id' => $this->customer->legal_entity_id,
+
                 'establishment_id' => $this->establishment->id,
                 'type' => 'invalid-type',
                 'address' => [
@@ -794,13 +677,13 @@ describe('POST /v1/sites', function () {
     });
 
     test('validates valid_until must be after valid_from', function (): void {
-        givePermissionWithTenant($this->user, $this->tenant->id, 'sites.create');
+        grantTenantTestPermission($this->membership, 'sites.create');
 
         $response = $this->withToken($this->token)
             ->postJson('/v1/sites', [
                 'name' => 'Temporary Site',
                 'customer_id' => $this->customer->id,
-                'legal_entity_id' => $this->customer->legal_entity_id,
+
                 'establishment_id' => $this->establishment->id,
                 'type' => 'temporary',
                 'valid_from' => '2025-06-01',
@@ -819,13 +702,13 @@ describe('POST /v1/sites', function () {
     });
 
     test('validates customer_id must exist in tenant', function (): void {
-        givePermissionWithTenant($this->user, $this->tenant->id, 'sites.create');
+        grantTenantTestPermission($this->membership, 'sites.create');
 
         $response = $this->withToken($this->token)
             ->postJson('/v1/sites', [
                 'name' => 'Invalid Site',
                 'customer_id' => '550e8400-e29b-41d4-a716-446655440000', // Non-existent UUID
-                'legal_entity_id' => $this->customer->legal_entity_id,
+
                 'establishment_id' => $this->establishment->id,
                 'type' => 'permanent',
                 'address' => [
@@ -838,17 +721,17 @@ describe('POST /v1/sites', function () {
             ]);
 
         $response->assertStatus(422)
-            ->assertJsonValidationErrors(['customer_id']);
+            ->assertJsonValidationErrors(['establishment_id']);
     });
 
     test('validates establishment_id must exist in tenant', function (): void {
-        givePermissionWithTenant($this->user, $this->tenant->id, 'sites.create');
+        grantTenantTestPermission($this->membership, 'sites.create');
 
         $response = $this->withToken($this->token)
             ->postJson('/v1/sites', [
                 'name' => 'Invalid Site',
                 'customer_id' => $this->customer->id,
-                'legal_entity_id' => $this->customer->legal_entity_id,
+
                 'establishment_id' => '550e8400-e29b-41d4-a716-446655440000', // Non-existent UUID
                 'type' => 'permanent',
                 'address' => [
@@ -865,13 +748,13 @@ describe('POST /v1/sites', function () {
     });
 
     test('validates latitude range', function (): void {
-        givePermissionWithTenant($this->user, $this->tenant->id, 'sites.create');
+        grantTenantTestPermission($this->membership, 'sites.create');
 
         $response = $this->withToken($this->token)
             ->postJson('/v1/sites', [
                 'name' => 'Invalid GPS Site',
                 'customer_id' => $this->customer->id,
-                'legal_entity_id' => $this->customer->legal_entity_id,
+
                 'establishment_id' => $this->establishment->id,
                 'type' => 'permanent',
                 'address' => [
@@ -889,13 +772,13 @@ describe('POST /v1/sites', function () {
     });
 
     test('validates longitude range', function (): void {
-        givePermissionWithTenant($this->user, $this->tenant->id, 'sites.create');
+        grantTenantTestPermission($this->membership, 'sites.create');
 
         $response = $this->withToken($this->token)
             ->postJson('/v1/sites', [
                 'name' => 'Invalid GPS Site',
                 'customer_id' => $this->customer->id,
-                'legal_entity_id' => $this->customer->legal_entity_id,
+
                 'establishment_id' => $this->establishment->id,
                 'type' => 'permanent',
                 'address' => [
@@ -918,7 +801,7 @@ describe('GET /v1/sites/{site}', function () {
         $site = Site::factory()->create([
             'tenant_id' => $this->tenant->id,
             'customer_id' => $this->customer->id,
-            'legal_entity_id' => $this->customer->legal_entity_id,
+
             'establishment_id' => $this->establishment->id,
         ]);
 
@@ -930,7 +813,7 @@ describe('GET /v1/sites/{site}', function () {
         $site = Site::factory()->create([
             'tenant_id' => $this->tenant->id,
             'customer_id' => $this->customer->id,
-            'legal_entity_id' => $this->customer->legal_entity_id,
+
             'establishment_id' => $this->establishment->id,
         ]);
 
@@ -942,17 +825,11 @@ describe('GET /v1/sites/{site}', function () {
         $site = Site::factory()->create([
             'tenant_id' => $this->tenant->id,
             'customer_id' => $this->customer->id,
-            'legal_entity_id' => $this->customer->legal_entity_id,
+
             'establishment_id' => $this->establishment->id,
         ]);
 
-        // Assign user to site
-        SiteAssignment::factory()->create([
-            'tenant_id' => $this->tenant->id,
-            'site_id' => $site->id,
-            'user_id' => $this->user->id,
-            'role' => 'Site Manager',
-        ]);
+        grantTenantTestPermission($this->membership, 'sites.read', AccessScope::site($site->id));
 
         $response = $this->withToken($this->token)->getJson("/v1/sites/{$site->id}");
 
@@ -965,14 +842,10 @@ describe('GET /v1/sites/{site}', function () {
                     'type',
                     'address',
                     'full_address',
-                    'access_instructions',
-                    'notes',
                     'is_active',
                     'is_expired',
                     'customer',
-                    'legal_entity_id',
                     'establishment_id',
-                    'assignments',
                     'created_at',
                     'updated_at',
                 ],
@@ -982,16 +855,16 @@ describe('GET /v1/sites/{site}', function () {
     });
 
     test('includes access_instructions and notes when user can update site', function (): void {
-        givePermissionWithTenant($this->user, $this->tenant->id, 'sites.read');
-        givePermissionWithTenant($this->user, $this->tenant->id, 'sites.update');
+        grantTenantTestPermission($this->membership, 'sites.read');
+        grantTenantTestPermission($this->membership, 'sites.update');
 
         $site = Site::factory()->create([
             'tenant_id' => $this->tenant->id,
             'customer_id' => $this->customer->id,
-            'legal_entity_id' => $this->customer->legal_entity_id,
+
             'establishment_id' => $this->establishment->id,
-            'access_instructions' => 'Secret gate code: 1234',
-            'notes' => 'Confidential notes',
+            'access_instructions_plain' => 'Secret gate code: 1234',
+            'notes_plain' => 'Confidential notes',
         ]);
 
         $response = $this->withToken($this->token)->getJson("/v1/sites/{$site->id}");
@@ -1002,15 +875,15 @@ describe('GET /v1/sites/{site}', function () {
     });
 
     test('hides access_instructions and notes when user cannot update site', function (): void {
-        givePermissionWithTenant($this->user, $this->tenant->id, 'sites.read');
+        grantTenantTestPermission($this->membership, 'sites.read');
 
         $site = Site::factory()->create([
             'tenant_id' => $this->tenant->id,
             'customer_id' => $this->customer->id,
-            'legal_entity_id' => $this->customer->legal_entity_id,
+
             'establishment_id' => $this->establishment->id,
-            'access_instructions' => 'Secret gate code: 1234',
-            'notes' => 'Confidential notes',
+            'access_instructions_plain' => 'Secret gate code: 1234',
+            'notes_plain' => 'Confidential notes',
         ]);
 
         $response = $this->withToken($this->token)->getJson("/v1/sites/{$site->id}");
@@ -1021,7 +894,7 @@ describe('GET /v1/sites/{site}', function () {
     });
 
     test('returns 404 when user tries to access site from different tenant', function (): void {
-        givePermissionWithTenant($this->user, $this->tenant->id, 'sites.read');
+        grantTenantTestPermission($this->membership, 'sites.read');
 
         $otherTenant = Tenant::factory()->create();
         $otherTenantCustomer = Customer::factory()->create([
@@ -1038,7 +911,7 @@ describe('GET /v1/sites/{site}', function () {
     });
 
     test('returns 404 for non-existent site', function (): void {
-        givePermissionWithTenant($this->user, $this->tenant->id, 'sites.read');
+        grantTenantTestPermission($this->membership, 'sites.read');
 
         $fakeId = '00000000-0000-0000-0000-000000000000';
         $response = $this->withToken($this->token)->getJson("/v1/sites/{$fakeId}");
@@ -1047,7 +920,7 @@ describe('GET /v1/sites/{site}', function () {
     });
 
     test('returns 404 for invalid site id format', function (): void {
-        givePermissionWithTenant($this->user, $this->tenant->id, 'sites.read');
+        grantTenantTestPermission($this->membership, 'sites.read');
 
         $response = $this->withToken($this->token)->getJson('/v1/sites/1');
 
@@ -1060,12 +933,11 @@ describe('GET /v1/sites/{site}', function () {
 
 describe('PATCH /v1/sites/{site}', function () {
     test('rejects coverage expansions in inactive domains without resubmitting domain identifiers', function (string $inactiveDomain, string $expansion): void {
-        givePermissionWithTenant($this->user, $this->tenant->id, 'sites.update');
+        grantTenantTestPermission($this->membership, 'sites.update');
 
         match ($inactiveDomain) {
             'customer' => $this->customer->update(['is_active' => false]),
-            'legal entity' => $this->customer->legalEntity()->update(['is_active' => false]),
-            'establishment' => $this->establishment->update(['is_active' => false]),
+            'establishment' => app(EstablishmentService::class)->close($this->tenant->id, $this->establishment->id),
         };
         [$initialValues, $updatedValues] = match ($expansion) {
             'reactivation' => [
@@ -1084,7 +956,7 @@ describe('PATCH /v1/sites/{site}', function () {
         $site = Site::factory()->create([
             'tenant_id' => $this->tenant->id,
             'customer_id' => $this->customer->id,
-            'legal_entity_id' => $this->customer->legal_entity_id,
+
             'establishment_id' => $this->establishment->id,
             ...$initialValues,
         ]);
@@ -1098,16 +970,16 @@ describe('PATCH /v1/sites/{site}', function () {
         expect($site->is_active)->toBe($initialValues['is_active'] ?? true)
             ->and($site->valid_until?->toDateString())
             ->toBe(($initialValues['valid_until'] ?? null)?->toDateString());
-    })->with(['customer', 'legal entity', 'establishment'])
+    })->with(['customer', 'establishment'])
         ->with(['reactivation', 'expired extension', 'active extension']);
 
     test('allows correcting past-only site coverage in an inactive establishment', function (): void {
-        givePermissionWithTenant($this->user, $this->tenant->id, 'sites.update');
-        $this->establishment->update(['is_active' => false]);
+        grantTenantTestPermission($this->membership, 'sites.update');
+        app(EstablishmentService::class)->close($this->tenant->id, $this->establishment->id);
         $site = Site::factory()->create([
             'tenant_id' => $this->tenant->id,
             'customer_id' => $this->customer->id,
-            'legal_entity_id' => $this->customer->legal_entity_id,
+
             'establishment_id' => $this->establishment->id,
             'valid_from' => now()->subWeeks(3),
             'valid_until' => now()->subWeeks(2),
@@ -1122,12 +994,12 @@ describe('PATCH /v1/sites/{site}', function () {
     });
 
     test('allows activating an expired site in an inactive establishment without future coverage', function (): void {
-        givePermissionWithTenant($this->user, $this->tenant->id, 'sites.update');
-        $this->establishment->update(['is_active' => false]);
+        grantTenantTestPermission($this->membership, 'sites.update');
+        app(EstablishmentService::class)->close($this->tenant->id, $this->establishment->id);
         $site = Site::factory()->create([
             'tenant_id' => $this->tenant->id,
             'customer_id' => $this->customer->id,
-            'legal_entity_id' => $this->customer->legal_entity_id,
+
             'establishment_id' => $this->establishment->id,
             'is_active' => false,
             'valid_until' => now()->subDay(),
@@ -1142,27 +1014,24 @@ describe('PATCH /v1/sites/{site}', function () {
     });
 
     test('allows reactivating a site while moving it to another establishment', function (): void {
-        givePermissionWithTenant($this->user, $this->tenant->id, 'sites.update');
-        $this->establishment->update(['is_active' => false]);
-        $targetEstablishment = Establishment::factory()->create([
-            'tenant_id' => $this->tenant->id,
-            'legal_entity_id' => $this->customer->legal_entity_id,
-        ]);
+        grantTenantTestPermission($this->membership, 'sites.update');
+        app(EstablishmentService::class)->close($this->tenant->id, $this->establishment->id);
+        $targetEstablishment = createTestEstablishment($this->tenant);
         CustomerEstablishment::factory()->create([
             'tenant_id' => $this->tenant->id,
-            'legal_entity_id' => $this->customer->legal_entity_id,
+
             'customer_id' => $this->customer->id,
             'establishment_id' => $targetEstablishment->id,
         ]);
         $site = Site::factory()->create([
             'tenant_id' => $this->tenant->id,
             'customer_id' => $this->customer->id,
-            'legal_entity_id' => $this->customer->legal_entity_id,
+
             'establishment_id' => $this->establishment->id,
             'is_active' => false,
         ]);
         $response = $this->withToken($this->token)->patchJson("/v1/sites/{$site->id}", [
-            'legal_entity_id' => $this->customer->legal_entity_id,
+
             'establishment_id' => $targetEstablishment->id,
             'is_active' => true,
         ]);
@@ -1176,17 +1045,17 @@ describe('PATCH /v1/sites/{site}', function () {
     });
 
     test('allows resubmitting an unchanged active domain during a non-lifecycle update', function (): void {
-        givePermissionWithTenant($this->user, $this->tenant->id, 'sites.update');
+        grantTenantTestPermission($this->membership, 'sites.update');
         $site = Site::factory()->create([
             'tenant_id' => $this->tenant->id,
             'customer_id' => $this->customer->id,
-            'legal_entity_id' => $this->customer->legal_entity_id,
+
             'establishment_id' => $this->establishment->id,
         ]);
 
         $response = $this->withToken($this->token)
             ->patchJson("/v1/sites/{$site->id}", [
-                'legal_entity_id' => $this->customer->legal_entity_id,
+
                 'establishment_id' => $this->establishment->id,
                 'name' => 'Updated Terminal',
             ]);
@@ -1199,7 +1068,7 @@ describe('PATCH /v1/sites/{site}', function () {
         $site = Site::factory()->create([
             'tenant_id' => $this->tenant->id,
             'customer_id' => $this->customer->id,
-            'legal_entity_id' => $this->customer->legal_entity_id,
+
             'establishment_id' => $this->establishment->id,
         ]);
 
@@ -1214,7 +1083,7 @@ describe('PATCH /v1/sites/{site}', function () {
         $site = Site::factory()->create([
             'tenant_id' => $this->tenant->id,
             'customer_id' => $this->customer->id,
-            'legal_entity_id' => $this->customer->legal_entity_id,
+
             'establishment_id' => $this->establishment->id,
         ]);
 
@@ -1226,12 +1095,12 @@ describe('PATCH /v1/sites/{site}', function () {
     });
 
     test('updates site when user has permission', function (): void {
-        givePermissionWithTenant($this->user, $this->tenant->id, 'sites.update');
+        grantTenantTestPermission($this->membership, 'sites.update');
 
         $site = Site::factory()->create([
             'tenant_id' => $this->tenant->id,
             'customer_id' => $this->customer->id,
-            'legal_entity_id' => $this->customer->legal_entity_id,
+
             'establishment_id' => $this->establishment->id,
         ]);
 
@@ -1253,20 +1122,15 @@ describe('PATCH /v1/sites/{site}', function () {
         expect($site->name)->toBe('Updated Terminal');
     });
 
-    test('updates site when user is assigned', function (): void {
+    test('updates site with an explicit Site write grant', function (): void {
         $site = Site::factory()->create([
             'tenant_id' => $this->tenant->id,
             'customer_id' => $this->customer->id,
-            'legal_entity_id' => $this->customer->legal_entity_id,
+
             'establishment_id' => $this->establishment->id,
         ]);
 
-        SiteAssignment::factory()->create([
-            'tenant_id' => $this->tenant->id,
-            'site_id' => $site->id,
-            'user_id' => $this->user->id,
-            'role' => 'Site Manager',
-        ]);
+        grantTenantTestPermission($this->membership, 'sites.update', AccessScope::site($site->id));
 
         $response = $this->withToken($this->token)->patchJson("/v1/sites/{$site->id}", [
             'name' => 'Updated via Assignment',
@@ -1276,56 +1140,43 @@ describe('PATCH /v1/sites/{site}', function () {
         expect($response->json('data.name'))->toBe('Updated via Assignment');
     });
 
-    test('assigned users need sites.update when a domain relationship field is supplied', function (string $field): void {
+    test('Site readers need sites.update when a domain relationship field is supplied', function (string $field): void {
         $site = Site::factory()->create([
             'tenant_id' => $this->tenant->id,
             'customer_id' => $this->customer->id,
-            'legal_entity_id' => $this->customer->legal_entity_id,
+
             'establishment_id' => $this->establishment->id,
         ]);
-        SiteAssignment::factory()->create([
-            'tenant_id' => $this->tenant->id,
-            'site_id' => $site->id,
-            'user_id' => $this->user->id,
-        ]);
-        $originalDomain = $site->only(['customer_id', 'legal_entity_id', 'establishment_id']);
+        grantTenantTestPermission($this->membership, 'sites.read', AccessScope::site($site->id));
+        $originalDomain = $site->only(['customer_id', 'establishment_id']);
 
         $this->withToken($this->token)
             ->patchJson("/v1/sites/{$site->id}", [$field => $site->getAttribute($field)])
             ->assertForbidden();
 
         expect($site->refresh()->only(array_keys($originalDomain)))->toBe($originalDomain);
-    })->with(['customer_id', 'legal_entity_id', 'establishment_id']);
+    })->with(['customer_id', 'establishment_id']);
 
-    test('sites.update does not override the organizational scope restriction for domain fields', function (): void {
-        givePermissionWithTenant($this->user, $this->tenant->id, 'sites.update');
-        $this->user->organizationalScopes()->create([
-            'organizational_unit_id' => $this->orgUnit->id,
-            'include_descendants' => false,
-            'access_level' => 'write',
-        ]);
+    test('a Site write grant cannot move the Site to another Establishment', function (): void {
         $site = Site::factory()->create([
-            'tenant_id' => $this->tenant->id,
-            'customer_id' => $this->customer->id,
-            'legal_entity_id' => $this->customer->legal_entity_id,
-            'establishment_id' => $this->establishment->id,
+            'tenant_id' => $this->tenant->id, 'customer_id' => $this->customer->id, 'establishment_id' => $this->establishment->id,
         ]);
-        $originalDomain = $site->only(['customer_id', 'legal_entity_id', 'establishment_id']);
-
-        $this->withToken($this->token)
-            ->patchJson("/v1/sites/{$site->id}", ['customer_id' => $site->customer_id])
-            ->assertForbidden();
-
-        expect($site->refresh()->only(array_keys($originalDomain)))->toBe($originalDomain);
+        $other = createTestEstablishment($this->tenant, 'Other Establishment');
+        CustomerEstablishment::factory()->create([
+            'tenant_id' => $this->tenant->id, 'customer_id' => $site->customer_id, 'establishment_id' => $other->id,
+        ]);
+        grantTenantTestPermission($this->membership, 'sites.update', AccessScope::site($site->id));
+        $this->withToken($this->token)->patchJson("/v1/sites/{$site->id}", ['establishment_id' => $other->id])->assertForbidden();
+        expect($site->refresh()->establishment_id)->toBe($this->establishment->id);
     });
 
     test('allows partial updates', function (): void {
-        givePermissionWithTenant($this->user, $this->tenant->id, 'sites.update');
+        grantTenantTestPermission($this->membership, 'sites.update');
 
         $site = Site::factory()->create([
             'tenant_id' => $this->tenant->id,
             'customer_id' => $this->customer->id,
-            'legal_entity_id' => $this->customer->legal_entity_id,
+
             'establishment_id' => $this->establishment->id,
             'name' => 'Original Name',
             'is_active' => true,
@@ -1341,11 +1192,11 @@ describe('PATCH /v1/sites/{site}', function () {
     });
 
     test('rejects a partial customer reassignment when the resulting domain tuple is invalid', function (): void {
-        givePermissionWithTenant($this->user, $this->tenant->id, 'sites.update');
+        grantTenantTestPermission($this->membership, 'sites.update');
         $site = Site::factory()->create([
             'tenant_id' => $this->tenant->id,
             'customer_id' => $this->customer->id,
-            'legal_entity_id' => $this->customer->legal_entity_id,
+
             'establishment_id' => $this->establishment->id,
         ]);
         $otherCustomer = Customer::factory()->create(['tenant_id' => $this->tenant->id]);
@@ -1359,12 +1210,12 @@ describe('PATCH /v1/sites/{site}', function () {
     });
 
     test('validates address when provided', function (): void {
-        givePermissionWithTenant($this->user, $this->tenant->id, 'sites.update');
+        grantTenantTestPermission($this->membership, 'sites.update');
 
         $site = Site::factory()->create([
             'tenant_id' => $this->tenant->id,
             'customer_id' => $this->customer->id,
-            'legal_entity_id' => $this->customer->legal_entity_id,
+
             'establishment_id' => $this->establishment->id,
         ]);
 
@@ -1384,12 +1235,12 @@ describe('PATCH /v1/sites/{site}', function () {
     });
 
     test('validates valid_until against existing valid_from in partial updates', function (): void {
-        givePermissionWithTenant($this->user, $this->tenant->id, 'sites.update');
+        grantTenantTestPermission($this->membership, 'sites.update');
 
         $site = Site::factory()->create([
             'tenant_id' => $this->tenant->id,
             'customer_id' => $this->customer->id,
-            'legal_entity_id' => $this->customer->legal_entity_id,
+
             'establishment_id' => $this->establishment->id,
             'valid_from' => '2025-01-01',
             'valid_until' => null,
@@ -1410,7 +1261,7 @@ describe('DELETE /v1/sites/{site}', function () {
         $site = Site::factory()->create([
             'tenant_id' => $this->tenant->id,
             'customer_id' => $this->customer->id,
-            'legal_entity_id' => $this->customer->legal_entity_id,
+
             'establishment_id' => $this->establishment->id,
         ]);
 
@@ -1422,7 +1273,7 @@ describe('DELETE /v1/sites/{site}', function () {
         $site = Site::factory()->create([
             'tenant_id' => $this->tenant->id,
             'customer_id' => $this->customer->id,
-            'legal_entity_id' => $this->customer->legal_entity_id,
+
             'establishment_id' => $this->establishment->id,
         ]);
 
@@ -1431,12 +1282,12 @@ describe('DELETE /v1/sites/{site}', function () {
     });
 
     test('soft deletes site when authorized', function (): void {
-        givePermissionWithTenant($this->user, $this->tenant->id, 'sites.delete');
+        grantTenantTestPermission($this->membership, 'sites.delete');
 
         $site = Site::factory()->create([
             'tenant_id' => $this->tenant->id,
             'customer_id' => $this->customer->id,
-            'legal_entity_id' => $this->customer->legal_entity_id,
+
             'establishment_id' => $this->establishment->id,
         ]);
 
@@ -1451,7 +1302,7 @@ describe('DELETE /v1/sites/{site}', function () {
     // Note: Active cost centers blocking tests will be added when CostCenter CRUD endpoints are implemented
 
     test('returns 404 for non-existent site', function (): void {
-        givePermissionWithTenant($this->user, $this->tenant->id, 'sites.delete');
+        grantTenantTestPermission($this->membership, 'sites.delete');
 
         $fakeId = '00000000-0000-0000-0000-000000000000';
         $response = $this->withToken($this->token)->deleteJson("/v1/sites/{$fakeId}");

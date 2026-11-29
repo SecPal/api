@@ -15,7 +15,6 @@ use Illuminate\Foundation\Testing\TestCase as BaseTestCase;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Http;
 use Laravel\Sanctum\Sanctum;
-use Spatie\Permission\PermissionRegistrar;
 
 abstract class TestCase extends BaseTestCase
 {
@@ -108,8 +107,6 @@ abstract class TestCase extends BaseTestCase
         Http::fake(['api.pwnedpasswords.com/*' => Http::response('', 200)]);
 
         Cache::flush();
-        app(PermissionRegistrar::class)->setPermissionsTeamId(null);
-        app(PermissionRegistrar::class)->forgetCachedPermissions();
 
         // Laravel's database traits switch to the worker database during parent::setUp().
         // Tests without those traits are normalized above so every parallel test uses

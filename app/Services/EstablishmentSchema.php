@@ -52,7 +52,7 @@ final class EstablishmentSchema
                 SQL);
 
             DB::unprepared(<<<'SQL'
-                CREATE FUNCTION enforce_establishment_history() RETURNS trigger
+                CREATE OR REPLACE FUNCTION enforce_establishment_history() RETURNS trigger
                 LANGUAGE plpgsql
                 SET search_path TO pg_catalog, pg_temp AS $$
                 DECLARE

@@ -5,33 +5,14 @@
 
 namespace App\Models\Concerns;
 
-use App\Models\Tenant;
-use App\Models\User;
+use App\Http\Middleware\BindActiveMembership;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Concerns\HasUuids;
 use Illuminate\Database\Eloquent\ModelNotFoundException;
 use Illuminate\Database\Eloquent\Relations\Relation;
-use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Str;
 
-/**
- * Fail closed on route-bound tenant-owned models.
- *
- * When an authenticated user is present, bindings are constrained to that
- * user's tenant. As a fallback for tenant-prefixed routes, the explicit
- * {tenant} route parameter is used. Models that intentionally expose global
- * records must opt in explicitly via routeBindingAllowsGlobalRecords(); in the
- * current API surface this is limited to system qualifications and onboarding
- * form templates.
- *
- * This concern is the architectural guarantee for single-record route-bound
- * controller actions: once a model uses this trait, controllers can treat the
- * bound instance as tenant-isolated (current tenant or an explicitly allowed
- * global record) and should not duplicate that same tenant-ownership check.
- * Models that opt in to global records via routeBindingAllowsGlobalRecords()
- * may resolve a record with a null tenant column; controllers should be aware
- * of that exception but still need not repeat the isolation check themselves.
- */
+/** Limit route-bound resources to the credential's active Tenant membership. */
 trait EnforcesTenantRouteBinding
 {
     /**
@@ -44,7 +25,6 @@ trait EnforcesTenantRouteBinding
      */
     public function resolveRouteBindingQuery($query, $value, $field = null): Builder
     {
-        /** @var Builder<static> $baseQuery */
         $baseQuery = $query instanceof Relation ? $query->getQuery() : $query;
 
         $resolvedQuery = $this->resolveBaseRouteBindingQuery($baseQuery, $value, $field);
@@ -52,7 +32,7 @@ trait EnforcesTenantRouteBinding
         $tenantId = $this->resolveCurrentRouteTenantId();
 
         if ($tenantId === null) {
-            return $resolvedQuery;
+            throw (new ModelNotFoundException)->setModel(static::class);
         }
 
         return $this->applyTenantRouteBindingConstraint($resolvedQuery, $tenantId);
@@ -133,24 +113,6 @@ trait EnforcesTenantRouteBinding
      */
     protected function resolveCurrentRouteTenantId(): ?int
     {
-        /** @var User|null $authUser */
-        $authUser = Auth::user();
-
-        if ($authUser instanceof User && $authUser->tenant_id !== null) {
-            return $authUser->tenant_id;
-        }
-
-        $routeTenant = request()->route('tenant');
-
-        if ($routeTenant === null) {
-            return null;
-        }
-
-        if ($routeTenant instanceof Tenant) {
-            return $routeTenant->id;
-        }
-
-        return Tenant::parseId($routeTenant)
-            ?? throw (new ModelNotFoundException)->setModel(Tenant::class);
+        return BindActiveMembership::optional(request())?->tenant_id;
     }
 }

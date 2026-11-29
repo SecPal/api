@@ -20,7 +20,6 @@ use Illuminate\Foundation\Testing\RefreshDatabaseState;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\ParallelTesting;
-use Spatie\Permission\PermissionRegistrar;
 
 uses()->group('serial');
 
@@ -44,8 +43,8 @@ function refreshCostCenterConcurrencyDatabase(): void
 
     DB::purge();
     DB::reconnect();
-    Artisan::call('migrate:fresh', ['--force' => true]);
-    app(PermissionRegistrar::class)->forgetCachedPermissions();
+    expect(Artisan::call('migrate:fresh', ['--force' => true]))->toBe(0);
+    Tests\Support\GlobalIdentityTestFixture::prepare();
 }
 
 beforeEach(function (): void {
@@ -53,11 +52,9 @@ beforeEach(function (): void {
     incrementTestKekCounter();
     TenantKey::setKekPath(getTestKekPath());
     TenantKey::generateKek();
-    Artisan::call('db:seed', ['--class' => 'RolesAndPermissionsSeeder']);
 });
 
 afterEach(function (): void {
-    app(PermissionRegistrar::class)->setPermissionsTeamId(null);
     refreshCostCenterConcurrencyDatabase();
     RefreshDatabaseState::$migrated = false;
     cleanupTestKekFile();
@@ -66,11 +63,8 @@ afterEach(function (): void {
 
 function costCenterConcurrencyActor(Tenant $tenant): User
 {
-    $actor = User::factory()->create(['tenant_id' => $tenant->id]);
-    foreach (['internal_cost_centers.deactivate', 'cost_center_allocations.update'] as $permission) {
-        givePermissionWithTenant($actor, $tenant->id, $permission);
-    }
-    app(PermissionRegistrar::class)->setPermissionsTeamId($tenant->id);
+    $actor = User::factory()->create();
+    bindTenantTestMembership(createTenantTestMembership($tenant, $actor, ['internal_cost_centers.deactivate', 'cost_center_allocations.update']));
 
     return $actor;
 }
@@ -103,18 +97,18 @@ function runConcurrentCostCenterOperations(User $actor, array $operations): Illu
             if ($pid === 0) {
                 DB::purge();
                 DB::reconnect();
-                app(PermissionRegistrar::class)->forgetCachedPermissions();
-                app(PermissionRegistrar::class)->setPermissionsTeamId($actor->tenant_id);
                 while (trim((string) file_get_contents($signal)) !== 'go') {
                     usleep(10_000);
                 }
 
                 try {
-                    $operation(
-                        User::query()->findOrFail($actor->id),
-                        app(InternalCostCenterService::class),
-                        app(CostCenterAllocationService::class),
-                    );
+                    app(App\Services\TenantMembershipService::class)->forAccount($actor->id, static function () use ($operation, $actor): void {
+                        $operation(
+                            User::query()->findOrFail($actor->id),
+                            app(InternalCostCenterService::class),
+                            app(CostCenterAllocationService::class),
+                        );
+                    });
                     $result = ['operation' => $name, 'status' => 'success', 'exception' => null];
                 } catch (Throwable $exception) {
                     $result = ['operation' => $name, 'status' => 'failure', 'exception' => $exception::class];

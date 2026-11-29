@@ -7,7 +7,6 @@ declare(strict_types=1);
 
 namespace App\Http\Requests\Api\V1;
 
-use App\Http\Middleware\InjectTenantId;
 use App\Models\InternalCostCenter;
 use Illuminate\Foundation\Http\FormRequest;
 use Illuminate\Validation\Validator;
@@ -45,13 +44,7 @@ abstract class InternalCostCenterRequest extends FormRequest
      */
     protected function closedBodyRules(array $rules, array $allowedBodyKeys): array
     {
-        $originalBodyKeys = $this->attributes->get(InjectTenantId::ORIGINAL_BODY_KEYS_ATTRIBUTE, []);
-
-        if (! is_array($originalBodyKeys)) {
-            return $rules;
-        }
-
-        foreach ($originalBodyKeys as $key) {
+        foreach ($this->getInputSource()->keys() as $key) {
             if (is_string($key) && ! in_array($key, $allowedBodyKeys, true)) {
                 $rules[$key] = ['filled', 'prohibited'];
             }
@@ -67,16 +60,7 @@ abstract class InternalCostCenterRequest extends FormRequest
      */
     protected function closedQueryRules(array $rules, array $allowedQueryKeys): array
     {
-        $originalQueryKeys = $this->attributes->get(
-            InjectTenantId::ORIGINAL_QUERY_KEYS_ATTRIBUTE,
-            array_keys($this->query->all()),
-        );
-
-        if (! is_array($originalQueryKeys)) {
-            return $rules;
-        }
-
-        foreach ($originalQueryKeys as $key) {
+        foreach ($this->query->keys() as $key) {
             if (is_string($key) && ! in_array($key, $allowedQueryKeys, true)) {
                 $rules[$key] = ['prohibited'];
             }
@@ -109,31 +93,14 @@ abstract class InternalCostCenterRequest extends FormRequest
 
     protected function rejectMutationQueryParameters(Validator $validator): void
     {
-        $originalQueryKeys = $this->attributes->get(
-            InjectTenantId::ORIGINAL_QUERY_KEYS_ATTRIBUTE,
-            array_keys($this->query->all()),
-        );
-
-        if (! is_array($originalQueryKeys)) {
-            return;
-        }
-
-        foreach ($originalQueryKeys as $key) {
-            if (is_int($key) || is_string($key)) {
-                $validator->errors()->add((string) $key, 'Query parameters are not accepted for Internal Cost Center mutations.');
-            }
+        foreach ($this->query->keys() as $key) {
+            $validator->errors()->add((string) $key, 'Query parameters are not accepted for Internal Cost Center mutations.');
         }
     }
 
     protected function rejectIntegerNormalizedBodyKeys(Validator $validator): void
     {
-        $originalBodyKeys = $this->attributes->get(InjectTenantId::ORIGINAL_BODY_KEYS_ATTRIBUTE, []);
-
-        if (! is_array($originalBodyKeys)) {
-            return;
-        }
-
-        foreach ($originalBodyKeys as $key) {
+        foreach ($this->getInputSource()->keys() as $key) {
             if (is_int($key)) {
                 $validator->errors()->add((string) $key, 'Numeric JSON property names are not accepted.');
             }

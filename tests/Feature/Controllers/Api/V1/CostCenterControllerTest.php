@@ -8,15 +8,11 @@
 
 use App\Models\CostCenter;
 use App\Models\Customer;
-use App\Models\OrganizationalUnit;
-use App\Models\Site;
-use App\Models\SiteAssignment;
+use App\Models\Organization\Site;
 use App\Models\Tenant;
 use App\Models\TenantKey;
 use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
-use Illuminate\Support\Facades\Artisan;
-use Spatie\Permission\PermissionRegistrar;
 
 uses(RefreshDatabase::class);
 
@@ -25,7 +21,6 @@ uses(RefreshDatabase::class);
  * @property User $user
  * @property string $token
  * @property Customer $customer
- * @property OrganizationalUnit $organizationalUnit
  * @property Site $site
  */
 beforeEach(function (): void {
@@ -35,21 +30,12 @@ beforeEach(function (): void {
 
     $this->tenant = Tenant::factory()->create();
 
-    // Set tenant context for permission system
-    $registrar = app(PermissionRegistrar::class);
-    $registrar->setPermissionsTeamId($this->tenant->id);
-
-    // Run seeder to ensure predefined roles exist
-    Artisan::call('db:seed', ['--class' => 'RolesAndPermissionsSeeder']);
-
-    $this->user = User::factory()->create([
-        'tenant_id' => $this->tenant->id,
-    ]);
-    $this->token = $this->user->createToken('test-device')->plainTextToken;
+    $this->user = User::factory()->create();
+    $this->membership = createTenantTestMembership($this->tenant, $this->user, ['qualification.read']);
+    $this->token = issueTenantTestToken($this->user);
 
     // Create test data structure
     $this->customer = Customer::factory()->create(['tenant_id' => $this->tenant->id]);
-    $this->organizationalUnit = OrganizationalUnit::factory()->create(['tenant_id' => $this->tenant->id]);
     $this->site = Site::factory()->create([
         'tenant_id' => $this->tenant->id,
         'customer_id' => $this->customer->id,
@@ -57,8 +43,6 @@ beforeEach(function (): void {
 });
 
 afterEach(function (): void {
-    // Reset tenant context
-    app(PermissionRegistrar::class)->setPermissionsTeamId(null);
     cleanupTestKekFile();
     TenantKey::setKekPath(null);
 });
@@ -70,7 +54,7 @@ describe('GET /v1/sites/{site}/cost-centers', function () {
     });
 
     test('returns 403 when user lacks cost-centers.read permission', function (): void {
-        $this->user->givePermissionTo('sites.read');
+        grantTenantTestPermission($this->membership, 'sites.read');
 
         $response = $this->withHeaders([
             'Authorization' => "Bearer {$this->token}",
@@ -81,7 +65,7 @@ describe('GET /v1/sites/{site}/cost-centers', function () {
     });
 
     test('returns 403 when user can read cost centers but cannot view parent site', function (): void {
-        $this->user->givePermissionTo('cost-centers.read');
+        grantTenantTestPermission($this->membership, 'cost-centers.read');
 
         $response = $this->withHeaders([
             'Authorization' => "Bearer {$this->token}",
@@ -92,7 +76,8 @@ describe('GET /v1/sites/{site}/cost-centers', function () {
     });
 
     test('returns empty list when site has no cost centers', function (): void {
-        $this->user->givePermissionTo(['cost-centers.read', 'sites.read']);
+        grantTenantTestPermission($this->membership, 'cost-centers.read');
+        grantTenantTestPermission($this->membership, 'sites.read');
 
         $response = $this->withHeaders([
             'Authorization' => "Bearer {$this->token}",
@@ -104,13 +89,9 @@ describe('GET /v1/sites/{site}/cost-centers', function () {
     });
 
     test('returns empty list when user has scoped access to the parent site', function (): void {
-        $this->user->givePermissionTo('cost-centers.read');
+        grantTenantTestPermission($this->membership, 'cost-centers.read');
 
-        SiteAssignment::factory()->indefinite()->create([
-            'tenant_id' => $this->tenant->id,
-            'site_id' => $this->site->id,
-            'user_id' => $this->user->id,
-        ]);
+        grantTenantTestPermission($this->membership, 'sites.read', App\Services\Access\AccessScope::site($this->site->id));
 
         $response = $this->withHeaders([
             'Authorization' => "Bearer {$this->token}",
@@ -122,7 +103,8 @@ describe('GET /v1/sites/{site}/cost-centers', function () {
     });
 
     test('lists cost centers for a site', function (): void {
-        $this->user->givePermissionTo(['cost-centers.read', 'sites.read']);
+        grantTenantTestPermission($this->membership, 'cost-centers.read');
+        grantTenantTestPermission($this->membership, 'sites.read');
 
         CostCenter::factory(3)->create([
             'tenant_id' => $this->tenant->id,
@@ -153,7 +135,8 @@ describe('GET /v1/sites/{site}/cost-centers', function () {
     });
 
     test('filters cost centers by active status', function (): void {
-        $this->user->givePermissionTo(['cost-centers.read', 'sites.read']);
+        grantTenantTestPermission($this->membership, 'cost-centers.read');
+        grantTenantTestPermission($this->membership, 'sites.read');
 
         CostCenter::factory()->create([
             'tenant_id' => $this->tenant->id,
@@ -200,7 +183,8 @@ describe('POST /v1/sites/{site}/cost-centers', function () {
     });
 
     test('validates required fields', function (): void {
-        $this->user->givePermissionTo(['cost-centers.create', 'sites.update']);
+        grantTenantTestPermission($this->membership, 'cost-centers.create');
+        grantTenantTestPermission($this->membership, 'sites.update');
 
         $response = $this->withHeaders([
             'Authorization' => "Bearer {$this->token}",
@@ -212,7 +196,8 @@ describe('POST /v1/sites/{site}/cost-centers', function () {
     });
 
     test('validates code format and length', function (): void {
-        $this->user->givePermissionTo(['cost-centers.create', 'sites.update']);
+        grantTenantTestPermission($this->membership, 'cost-centers.create');
+        grantTenantTestPermission($this->membership, 'sites.update');
 
         $response = $this->withHeaders([
             'Authorization' => "Bearer {$this->token}",
@@ -227,7 +212,8 @@ describe('POST /v1/sites/{site}/cost-centers', function () {
     });
 
     test('validates name max length', function (): void {
-        $this->user->givePermissionTo(['cost-centers.create', 'sites.update']);
+        grantTenantTestPermission($this->membership, 'cost-centers.create');
+        grantTenantTestPermission($this->membership, 'sites.update');
 
         $response = $this->withHeaders([
             'Authorization' => "Bearer {$this->token}",
@@ -242,7 +228,8 @@ describe('POST /v1/sites/{site}/cost-centers', function () {
     });
 
     test('validates code uniqueness per site', function (): void {
-        $this->user->givePermissionTo(['cost-centers.create', 'sites.update']);
+        grantTenantTestPermission($this->membership, 'cost-centers.create');
+        grantTenantTestPermission($this->membership, 'sites.update');
 
         CostCenter::factory()->create([
             'tenant_id' => $this->tenant->id,
@@ -263,7 +250,8 @@ describe('POST /v1/sites/{site}/cost-centers', function () {
     });
 
     test('allows same code on different sites', function (): void {
-        $this->user->givePermissionTo(['cost-centers.create', 'sites.update']);
+        grantTenantTestPermission($this->membership, 'cost-centers.create');
+        grantTenantTestPermission($this->membership, 'sites.update');
 
         $otherSite = Site::factory()->create([
             'tenant_id' => $this->tenant->id,
@@ -288,7 +276,8 @@ describe('POST /v1/sites/{site}/cost-centers', function () {
     });
 
     test('creates cost center with required fields', function (): void {
-        $this->user->givePermissionTo(['cost-centers.create', 'sites.update']);
+        grantTenantTestPermission($this->membership, 'cost-centers.create');
+        grantTenantTestPermission($this->membership, 'sites.update');
 
         $response = $this->withHeaders([
             'Authorization' => "Bearer {$this->token}",
@@ -322,7 +311,8 @@ describe('POST /v1/sites/{site}/cost-centers', function () {
     });
 
     test('creates cost center with all optional fields', function (): void {
-        $this->user->givePermissionTo(['cost-centers.create', 'sites.update']);
+        grantTenantTestPermission($this->membership, 'cost-centers.create');
+        grantTenantTestPermission($this->membership, 'sites.update');
 
         $response = $this->withHeaders([
             'Authorization' => "Bearer {$this->token}",
@@ -371,7 +361,8 @@ describe('GET /v1/sites/{site}/cost-centers/{costCenter}', function () {
     });
 
     test('shows cost center details', function (): void {
-        $this->user->givePermissionTo(['cost-centers.read', 'sites.read']);
+        grantTenantTestPermission($this->membership, 'cost-centers.read');
+        grantTenantTestPermission($this->membership, 'sites.read');
 
         $costCenter = CostCenter::factory()->create([
             'tenant_id' => $this->tenant->id,
@@ -396,7 +387,8 @@ describe('GET /v1/sites/{site}/cost-centers/{costCenter}', function () {
     });
 
     test('returns 404 when cost center belongs to a different site route', function (): void {
-        $this->user->givePermissionTo(['cost-centers.read', 'sites.read']);
+        grantTenantTestPermission($this->membership, 'cost-centers.read');
+        grantTenantTestPermission($this->membership, 'sites.read');
 
         $otherSite = Site::factory()->create([
             'tenant_id' => $this->tenant->id,
@@ -417,7 +409,8 @@ describe('GET /v1/sites/{site}/cost-centers/{costCenter}', function () {
     });
 
     test('returns 404 for invalid cost center id format', function (): void {
-        $this->user->givePermissionTo(['cost-centers.read', 'sites.read']);
+        grantTenantTestPermission($this->membership, 'cost-centers.read');
+        grantTenantTestPermission($this->membership, 'sites.read');
 
         $response = $this->withHeaders([
             'Authorization' => "Bearer {$this->token}",
@@ -460,7 +453,8 @@ describe('PUT /v1/sites/{site}/cost-centers/{costCenter}', function () {
     });
 
     test('updates cost center name', function (): void {
-        $this->user->givePermissionTo(['cost-centers.update', 'sites.update']);
+        grantTenantTestPermission($this->membership, 'cost-centers.update');
+        grantTenantTestPermission($this->membership, 'sites.update');
 
         $costCenter = CostCenter::factory()->create([
             'tenant_id' => $this->tenant->id,
@@ -489,7 +483,8 @@ describe('PUT /v1/sites/{site}/cost-centers/{costCenter}', function () {
     });
 
     test('returns 404 when updating cost center through a different site route', function (): void {
-        $this->user->givePermissionTo(['cost-centers.update', 'sites.update']);
+        grantTenantTestPermission($this->membership, 'cost-centers.update');
+        grantTenantTestPermission($this->membership, 'sites.update');
 
         $otherSite = Site::factory()->create([
             'tenant_id' => $this->tenant->id,
@@ -518,7 +513,8 @@ describe('PUT /v1/sites/{site}/cost-centers/{costCenter}', function () {
     });
 
     test('validates code uniqueness on update', function (): void {
-        $this->user->givePermissionTo(['cost-centers.update', 'sites.update']);
+        grantTenantTestPermission($this->membership, 'cost-centers.update');
+        grantTenantTestPermission($this->membership, 'sites.update');
 
         CostCenter::factory()->create([
             'tenant_id' => $this->tenant->id,
@@ -571,7 +567,8 @@ describe('DELETE /v1/sites/{site}/cost-centers/{costCenter}', function () {
     });
 
     test('soft deletes cost center', function (): void {
-        $this->user->givePermissionTo(['cost-centers.delete', 'sites.update']);
+        grantTenantTestPermission($this->membership, 'cost-centers.delete');
+        grantTenantTestPermission($this->membership, 'sites.update');
 
         $costCenter = CostCenter::factory()->create([
             'tenant_id' => $this->tenant->id,

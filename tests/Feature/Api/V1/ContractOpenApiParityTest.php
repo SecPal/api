@@ -11,6 +11,7 @@ use App\Enums\ContractType;
 use App\Http\Controllers\Api\V1\ContractController;
 use App\Http\Requests\Api\V1\ContractRequest;
 use App\Http\Resources\Api\V1\ContractResource;
+use App\Models\Contract;
 use Illuminate\Support\Facades\Route;
 
 /**
@@ -41,31 +42,36 @@ test('Contract HTTP implementation matches the accepted Contracts surface', func
         ->mapWithKeys(fn ($route): array => [
             collect($route->methods())->first(fn (string $method): bool => $method !== 'HEAD').' '.$route->uri() => [
                 'action' => $route->getActionName(),
-                'permission' => collect($route->gatherMiddleware())
-                    ->first(fn (string $middleware): bool => str_starts_with($middleware, 'permission:contracts.')),
+                'active_membership' => in_array('membership.active:fenced', $route->gatherMiddleware(), true),
+                'policy' => collect($route->gatherMiddleware())->first(fn (string $middleware): bool => str_starts_with($middleware, 'can:')),
             ],
         ]);
 
     expect($routes->sortKeys()->all())->toBe([
         'GET v1/contracts' => [
             'action' => ContractController::class.'@index',
-            'permission' => 'permission:contracts.read',
+            'active_membership' => true,
+            'policy' => 'can:viewAny,'.Contract::class,
         ],
         'GET v1/contracts/{contract}' => [
             'action' => ContractController::class.'@show',
-            'permission' => 'permission:contracts.read',
+            'active_membership' => true,
+            'policy' => 'can:viewAny,'.Contract::class,
         ],
         'PATCH v1/contracts/{contract}' => [
             'action' => ContractController::class.'@update',
-            'permission' => 'permission:contracts.update',
+            'active_membership' => true,
+            'policy' => 'can:update,'.Contract::class,
         ],
         'POST v1/contracts' => [
             'action' => ContractController::class.'@store',
-            'permission' => 'permission:contracts.create',
+            'active_membership' => true,
+            'policy' => 'can:create,'.Contract::class,
         ],
         'POST v1/contracts/{contract}/retire' => [
             'action' => ContractController::class.'@retire',
-            'permission' => 'permission:contracts.retire',
+            'active_membership' => true,
+            'policy' => 'can:retire,'.Contract::class,
         ],
     ])->and($routes->keys()->contains(fn (string $route): bool => str_contains($route, 'DELETE')))->toBeFalse()
         ->and($routes->keys()->contains(fn (string $route): bool => str_contains($route, 'reopen')))->toBeFalse();

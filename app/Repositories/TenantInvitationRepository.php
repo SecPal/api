@@ -83,7 +83,7 @@ final class TenantInvitationRepository
         ])->saveOrFail();
     }
 
-    /** @param non-empty-list<InvitationGrant> $grants */
+    /** @param list<InvitationGrant> $grants */
     public function insert(
         string $id,
         int $tenantId,
@@ -92,6 +92,7 @@ final class TenantInvitationRepository
         ?string $intendedUser,
         array $grants,
         CarbonImmutable $expires,
+        ?string $employeeId = null,
     ): TenantInvitation {
         $invitation = new TenantInvitation;
         $invitation->forceFill([
@@ -101,6 +102,7 @@ final class TenantInvitationRepository
             'bootstrap_approval_id' => $approval,
             'bound_to_user' => $intendedUser !== null,
             'intended_user_id' => $intendedUser,
+            'intended_employee_id' => $employeeId,
             'grants' => array_map(static fn (InvitationGrant $grant): array => $grant->toStorage(), $grants),
             'created_at' => now(),
             'expires_at' => $expires,

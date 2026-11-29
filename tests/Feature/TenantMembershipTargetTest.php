@@ -17,6 +17,7 @@ use App\Services\EmploymentSchema;
 use App\Services\EmploymentService;
 use App\Services\GlobalIdentity\AccountLifecycleFence;
 use App\Services\GlobalIdentity\GlobalIdentityOperationService;
+use App\Services\PersonnelEvidence\PersonnelEvidenceSchema;
 use App\Services\TenantMembershipSchema;
 use App\Services\TenantMembershipService;
 use Carbon\CarbonImmutable;
@@ -24,7 +25,6 @@ use Illuminate\Database\Connection;
 use Illuminate\Database\DeadlockException;
 use Illuminate\Database\Events\QueryExecuted;
 use Illuminate\Database\QueryException;
-use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Str;
@@ -37,11 +37,12 @@ beforeEach(function (): void {
     DB::statement('CREATE SCHEMA '.$this->schema);
     config(['database.connections.pgsql.search_path' => $this->schema]);
     DB::purge();
-    expect(Artisan::call('migrate', ['--force' => true]))->toBe(0)
+    expect(migrateBeforeTenantActivation())->toBe(0)
         ->and(DB::scalar('SELECT current_schema()'))->toBe($this->schema)
         ->and(Schema::hasTable('tenant_memberships'))->toBeFalse();
     app(EmploymentSchema::class)->apply();
     app(TenantMembershipSchema::class)->apply();
+    app(PersonnelEvidenceSchema::class)->apply();
 
     $this->kekPath = storage_path(TEST_KEK_BASE_PATH.'/'.$this->schema.'.key');
     TenantKey::setKekPath($this->kekPath);
@@ -217,21 +218,21 @@ it('serializes linked employment and grant work behind the existing account-wide
     $memberships->link($otherTenant, $user, null);
     $period = $employment->start($tenant, $this->employee->id, $at->subDay(), null, $this->evidence->id,
         ['contract_type' => 'full_time']);
-    $end = fn () => $employment->end($tenant, $period->id, $at, $this->evidence->id);
+    $changeTerms = fn () => $employment->recordTerms($tenant, $period->id, $at, $this->evidence->id, ['contract_type' => 'part_time']);
     $observer = DB::build([...config('database.connections.pgsql'), 'name' => 'membership-account-fence-test']);
     $observer->statement("SET lock_timeout TO '200ms'");
 
     try {
-        app(GlobalIdentityOperationService::class)->forAccount(strtoupper($user), function () use ($observer, $end, $memberships, $otherTenant, $user): void {
-            membershipOtherSession($observer, function () use ($end, $memberships, $otherTenant, $user): void {
-                expect(fn () => $end())->toThrow(QueryException::class, '55P03');
+        app(GlobalIdentityOperationService::class)->forAccount(strtoupper($user), function () use ($observer, $changeTerms, $memberships, $otherTenant, $user): void {
+            membershipOtherSession($observer, function () use ($changeTerms, $memberships, $otherTenant, $user): void {
+                expect($changeTerms)->toThrow(EmploymentTermsWriteException::class, '55P03');
                 expect(fn () => $memberships->change($otherTenant, $user, fn () => throw new LogicException('Reached competing mutation')))
                     ->toThrow(QueryException::class, '55P03');
             });
         });
         expect($period->fresh()->valid_until)->toBeNull()->and($link->fresh()->state->value)->toBe('active');
-        $end();
-        expect($link->fresh()->state->value)->toBe('ended');
+        expect($changeTerms()->conditions()['contract_type'])->toBe('part_time')
+            ->and($link->fresh()->state->value)->toBe('active');
     } finally {
         $observer->disconnect();
     }

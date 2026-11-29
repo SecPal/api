@@ -169,6 +169,24 @@ final readonly class PersonnelEvidenceService
         });
     }
 
+    /** @return list<array{id: string}> */
+    public function purposeReferences(TenantMembership $actor, int $tenantId, string $employeeId, string $documentId): array
+    {
+        return $this->access->within($actor, $tenantId, $employeeId, function () use ($actor, $employeeId, $documentId): array {
+            $document = $this->authorizedDocument($actor, $employeeId, $documentId, EvidenceAction::Retention);
+
+            $references = [];
+            foreach ($this->purposes($document)->orderBy('id')->pluck('id') as $id) {
+                if (! is_string($id)) {
+                    throw new \LogicException('An evidence purpose requires a stored reference.');
+                }
+                $references[] = ['id' => $id];
+            }
+
+            return $references;
+        });
+    }
+
     public function read(TenantMembership $actor, int $tenantId, string $employeeId, string $documentId): string
     {
         return $this->content($actor, $tenantId, $employeeId, $documentId, EvidenceAction::Read);

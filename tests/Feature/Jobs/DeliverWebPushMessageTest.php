@@ -27,8 +27,8 @@ beforeEach(function (): void {
 
     $this->tenant = Tenant::factory()->create();
     $this->otherTenant = Tenant::factory()->create();
-    $this->user = User::factory()->create(['tenant_id' => $this->tenant->id]);
-    $this->otherUser = User::factory()->create(['tenant_id' => $this->otherTenant->id]);
+    $this->user = User::factory()->create();
+    $this->otherUser = User::factory()->create();
 
     config([
         'services.web_push.public_key' => 'BE9tfo-aCxwtPk9QYXKDlAUGBwgJCgsMDQ4PEBESExQVobLD1OX2BxgpMEFSY3SFlgcYKTBLXG1-j5ABAgMEBQY',

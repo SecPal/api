@@ -67,18 +67,38 @@ final class EmploymentRepository
         return EmploymentPeriod::query()->where('tenant_id', $tenantId)->whereKey($periodId)->lockForUpdate()->firstOrFail();
     }
 
+    /** @param list<string>|null $establishments
+     * @return EloquentBuilder<EmploymentPeriod>
+     */
+    public function forEmployee(int $tenantId, string $employeeId, ?array $establishments): EloquentBuilder
+    {
+        $periods = EmploymentPeriod::query()->where('tenant_id', $tenantId)->where('employee_id', $employeeId);
+        if ($establishments !== null) {
+            $periods->whereExists(static function (Builder $assignments) use ($establishments): void {
+                $assignments->from('employee_establishment_assignments')
+                    ->whereColumn('tenant_id', 'employment_periods.tenant_id')
+                    ->whereColumn('employment_period_id', 'employment_periods.id')
+                    ->whereNull('cancelled_at')
+                    ->whereIn('establishment_id', $establishments);
+            });
+        }
+
+        return $periods->orderBy('valid_from');
+    }
+
     /** @param array<string, mixed> $attributes */
     public function createPeriod(array $attributes): EmploymentPeriod
     {
         return EmploymentPeriod::query()->create($attributes)->refresh();
     }
 
-    public function end(EmploymentPeriod $period, DateTimeInterface $until, string $evidenceId, ?string $verificationId = null): EmploymentPeriod
+    public function end(EmploymentPeriod $period, DateTimeInterface $until, string $evidenceId, string $verificationId): EmploymentPeriod
     {
-        if ($verificationId !== null) {
-            $period->forceFill(['end_verification' => $verificationId]);
-        }
-        $period->update(['valid_until' => $until, 'end_evidence_id' => $evidenceId]);
+        $period->forceFill([
+            'confirmed_end_at' => $until,
+            'end_evidence_id' => $evidenceId,
+            'end_verification' => $verificationId,
+        ])->saveOrFail();
 
         return $period->refresh();
     }
@@ -175,6 +195,13 @@ final class EmploymentRepository
         if (Str::isUuid($employeeId)) {
             yield from $this->basisQuery($tenantId, $employeeId, $at)->cursor();
         }
+    }
+
+    public function hasUnconfirmedExpiry(int $tenantId, string $employeeId, DateTimeInterface $at): bool
+    {
+        return EmploymentPeriod::query()->where('tenant_id', $tenantId)->where('employee_id', $employeeId)
+            ->whereNull('end_verification')->where('contractual_valid_until', '<=', $at->format('Y-m-d H:i:s.uP'))
+            ->exists();
     }
 
     /** @return EloquentBuilder<EmploymentPeriod> */

@@ -15,7 +15,7 @@ use App\Http\Requests\Api\V1\StoreCostCenterRequest;
 use App\Http\Requests\Api\V1\UpdateCostCenterRequest;
 use App\Http\Resources\CostCenterResource;
 use App\Models\CostCenter;
-use App\Models\Site;
+use App\Models\Organization\Site;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Resources\Json\AnonymousResourceCollection;
 use Symfony\Component\HttpFoundation\Response;
@@ -38,8 +38,7 @@ class CostCenterController extends Controller
      */
     public function index(Site $site): AnonymousResourceCollection
     {
-        $this->authorize('view', $site);
-        $this->authorize('viewAny', CostCenter::class);
+        $this->authorize('viewAny', [CostCenter::class, $site]);
 
         $query = $site->costCenters();
 
@@ -83,7 +82,7 @@ class CostCenterController extends Controller
      */
     public function show(Site $site, CostCenter $costCenter): JsonResponse
     {
-        $this->authorize('view', $costCenter);
+        $this->authorize('view', [$costCenter, $site]);
 
         return response()->json([
             'data' => new CostCenterResource($costCenter),
@@ -109,7 +108,7 @@ class CostCenterController extends Controller
      */
     public function destroy(Site $site, CostCenter $costCenter): Response
     {
-        $this->authorize('delete', $costCenter);
+        $this->authorize('delete', [$costCenter, $site]);
 
         $costCenter->delete();
 

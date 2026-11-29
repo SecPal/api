@@ -6,7 +6,6 @@
 namespace Database\Factories;
 
 use App\Models\Customer;
-use App\Models\LegalEntity;
 use App\Models\Tenant;
 use Illuminate\Database\Eloquent\Factories\Factory;
 
@@ -59,18 +58,6 @@ class CustomerFactory extends Factory
 
         return [
             'tenant_id' => $tenant->id,
-            'legal_entity_id' => function (array $attributes) use ($tenant): string {
-                $tenantId = $attributes['tenant_id'] ?? $tenant->id;
-
-                if (! is_int($tenantId) && ! is_string($tenantId)) {
-                    throw new \InvalidArgumentException('CustomerFactory tenant_id must be an integer or string.');
-                }
-
-                return LegalEntity::factory()
-                    ->forTenant((string) $tenantId)
-                    ->create()
-                    ->id;
-            },
             'customer_number' => $customerNumber,
             'name' => fake()->company().' '.$companyType,
             'vat_id' => null,

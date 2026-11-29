@@ -54,7 +54,6 @@ class CostCenterAllocationAuditRecorder
             ->tap(function ($activity) use ($serviceBooking): void {
                 /** @var Activity $activity */
                 $activity->tenant_id = $serviceBooking->tenant_id;
-                $activity->suppressRequestOrganizationalUnitCapture();
             })
             ->log('Service Booking cost center allocation replacement');
 

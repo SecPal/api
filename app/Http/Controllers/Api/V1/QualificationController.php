@@ -6,6 +6,7 @@
 namespace App\Http\Controllers\Api\V1;
 
 use App\Http\Controllers\Controller;
+use App\Http\Middleware\BindActiveMembership;
 use App\Http\Requests\IndexQualificationRequest;
 use App\Http\Requests\StoreQualificationRequest;
 use App\Http\Requests\UpdateQualificationRequest;
@@ -40,13 +41,12 @@ class QualificationController extends Controller
         /** @var array{category?: string, is_mandatory?: mixed, is_system_qualification?: mixed} $validated */
         $validated = $request->validated();
 
-        /** @var int $tenantId */
-        $tenantId = $request->input('tenant_id');
+        $tenantId = BindActiveMembership::get($request)->tenant_id;
 
         // Fetch system qualifications (tenant_id = null) + tenant-specific qualifications
         $query = Qualification::where(function ($q) use ($tenantId) {
-            $q->whereNull('tenant_id')
-                ->orWhere('tenant_id', $tenantId);
+            $q->where('tenant_id', $tenantId)
+                ->orWhere(fn ($global) => $global->whereNull('tenant_id')->where('is_system_qualification', true));
         });
 
         // Filter by is_system_qualification
@@ -88,8 +88,7 @@ class QualificationController extends Controller
     {
         $this->authorize('create', Qualification::class);
 
-        /** @var int $tenantId */
-        $tenantId = $request->input('tenant_id');
+        $tenantId = BindActiveMembership::get($request)->tenant_id;
 
         /** @var array<string, mixed> $validated */
         $validated = $request->validated();

@@ -6,7 +6,6 @@
 use App\Console\Commands\ImportAddressDataCommand;
 use App\Console\Commands\RebuildIndexCommand;
 use App\Console\Commands\RotateDekCommand;
-use App\Console\Commands\UpdateEmployeeStatus;
 use App\Console\Commands\UpdateQualificationStatus;
 use Database\Seeders\AddressDataSeeder;
 use Illuminate\Console\Command;
@@ -39,7 +38,7 @@ it('rejects malformed dry-run flags before lifecycle work', function (string $cl
     $command->shouldReceive('error')->once()->with('The --dry-run option must be a boolean flag.');
 
     expect($command->handle())->toBe(Command::FAILURE);
-})->with([[UpdateEmployeeStatus::class], [UpdateQualificationStatus::class]])->with([
+})->with([[UpdateQualificationStatus::class]])->with([
     'empty array' => [[]],
     'nonempty array' => [['unexpected']],
     'missing value' => [null],

@@ -6,7 +6,6 @@
 declare(strict_types=1);
 
 use App\Contracts\PersonnelPrivacyJournal;
-use App\Contracts\TenantMembershipGrantBasis;
 use App\Enums\TenantMembershipState;
 use App\Models\Employee;
 use App\Models\EmployeeDocument;
@@ -16,16 +15,10 @@ use App\Models\TenantMembership;
 use App\Models\User;
 use App\Repositories\AccessAssignmentRepository;
 use App\Services\Access\AccessAssignmentInput;
-use App\Services\Access\AccessAssignmentSchema;
-use App\Services\Access\AccessGrantBasis;
 use App\Services\Access\AccessScope;
-use App\Services\CustomerSiteSchema;
 use App\Services\EmployeeDocumentStorageService;
-use App\Services\EmployeeEstablishmentAssignmentSchema;
 use App\Services\EmployeeEstablishmentAssignmentService;
-use App\Services\EmploymentSchema;
 use App\Services\EmploymentService;
-use App\Services\EstablishmentSchema;
 use App\Services\EstablishmentService;
 use App\Services\PersonnelEvidence\BwrEvidence;
 use App\Services\PersonnelEvidence\BwrEvidenceKind;
@@ -37,7 +30,6 @@ use App\Services\PersonnelEvidence\EvidenceHoldAuthority;
 use App\Services\PersonnelEvidence\EvidenceObservation;
 use App\Services\PersonnelEvidence\EvidenceSignature;
 use App\Services\PersonnelEvidence\PersonnelEmploymentEnd;
-use App\Services\PersonnelEvidence\PersonnelEvidenceSchema;
 use App\Services\PersonnelEvidence\PersonnelEvidenceService;
 use App\Services\PersonnelEvidence\PrivacyAction;
 use App\Services\PersonnelEvidence\PrivacyDecision;
@@ -45,7 +37,6 @@ use App\Services\PersonnelEvidence\PrivacyInterval;
 use App\Services\PersonnelEvidence\PrivacyRecovery;
 use App\Services\PersonnelEvidence\RetentionApproval;
 use App\Services\PersonnelEvidence\RetentionRule;
-use App\Services\TenantMembershipSchema;
 use App\Services\TenantMembershipService;
 use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Database\DeadlockException;
@@ -67,15 +58,13 @@ beforeEach(function (): void {
     DB::purge();
 
     expect(Artisan::call('migrate', ['--force' => true]))->toBe(0)
-        ->and(Schema::hasTable('personnel_evidence_purposes'))->toBeFalse();
-    app(EmploymentSchema::class)->apply();
-    app(PersonnelEvidenceSchema::class)->apply();
+        ->and(Schema::hasTable('personnel_evidence_purposes'))->toBeTrue();
 
     incrementTestKekCounter();
     TenantKey::setKekPath(getTestKekPath());
     TenantKey::generateKek();
     $this->tenant = Tenant::factory()->create();
-    $this->employee = Employee::factory()->create(['tenant_id' => $this->tenant->id, 'user_id' => null]);
+    $this->employee = Employee::factory()->create(['tenant_id' => $this->tenant->id]);
 });
 
 afterEach(function (): void {
@@ -106,9 +95,8 @@ it('protects document references and encrypted content against a bypass of the e
 
 it('keeps metadata, encrypted content and own release behind separate effective grants', function (): void {
     Storage::fake('local');
-    personnelTestInstallAccess();
-    $staff = User::factory()->create(['tenant_id' => $this->tenant->id]);
-    $linked = User::factory()->create(['tenant_id' => $this->tenant->id]);
+    $staff = User::factory()->create();
+    $linked = User::factory()->create();
     $memberships = app(TenantMembershipService::class);
     $staffMembership = $memberships->link($this->tenant->id, $staff->id, null);
     $ownMembership = $memberships->link($this->tenant->id, $linked->id, $this->employee->id);
@@ -168,8 +156,7 @@ it('keeps metadata, encrypted content and own release behind separate effective 
 
 it('blocks unsupported collection and records a reviewed purpose before publishing encrypted bytes', function (): void {
     Storage::fake('local');
-    personnelTestInstallAccess();
-    $user = User::factory()->create(['tenant_id' => $this->tenant->id]);
+    $user = User::factory()->create();
     $member = app(TenantMembershipService::class)->link($this->tenant->id, $user->id, null);
     $class = EvidenceClassification::Agreement;
     $service = app(PersonnelEvidenceService::class);
@@ -197,8 +184,7 @@ it('blocks unsupported collection and records a reviewed purpose before publishi
 
 it('restricts all ordinary disclosure under a reviewed hold and rechecks access after its release', function (): void {
     Storage::fake('local');
-    personnelTestInstallAccess();
-    $user = User::factory()->create(['tenant_id' => $this->tenant->id]);
+    $user = User::factory()->create();
     $staff = app(TenantMembershipService::class)->link($this->tenant->id, $user->id, null);
     $class = EvidenceClassification::Agreement;
     foreach ([EvidenceAction::Create, EvidenceAction::Retention, EvidenceAction::Metadata, EvidenceAction::Read, EvidenceAction::Hold] as $action) {
@@ -275,8 +261,7 @@ it('restricts all ordinary disclosure under a reviewed hold and rechecks access 
 
 it('records the evidence chronology without ending employment by approval, signature or receipt', function (): void {
     Storage::fake('local');
-    personnelTestInstallAccess();
-    $user = User::factory()->create(['tenant_id' => $this->tenant->id]);
+    $user = User::factory()->create();
     $member = app(TenantMembershipService::class)->link($this->tenant->id, $user->id, null);
     $agreement = EmployeeDocument::factory()->contract()->create([
         'employee_id' => $this->employee->id,
@@ -322,7 +307,9 @@ it('records the evidence chronology without ending employment by approval, signa
     $end = app(PersonnelEmploymentEnd::class);
     $observations = DB::table('personnel_evidence_observations')->where('document_id', $id)->pluck('id')->all();
     $initialEnd = now()->toImmutable()->addDays(2);
-    expect(fn () => $employment->end($this->tenant->id, $period->id, $initialEnd, $id))
+    expect(fn () => DB::table('employment_periods')->where('id', $period->id)->update([
+        'confirmed_end_at' => $initialEnd->toIso8601String(), 'end_evidence_id' => $id,
+    ]))
         ->toThrow(QueryException::class, 'The employment end requires an authorized evidence decision');
     $electronicOnly = new EmploymentEndDecision(EmploymentEndBasis::OrdinaryTermination, $id, (string) Str::uuid7(),
         'Reviewed synthetic end', $initialEnd, $observations);
@@ -418,7 +405,7 @@ it('records the evidence chronology without ending employment by approval, signa
         ->and(fn () => $service->closePurpose($member, $this->tenant->id, $this->employee->id, $permit, $purpose, (string) Str::uuid7()))
         ->toThrow(DomainException::class);
 
-    $worker = User::factory()->create(['tenant_id' => $this->tenant->id]);
+    $worker = User::factory()->create();
     $memberships = app(TenantMembershipService::class);
     $workerMembership = $memberships->link($this->tenant->id, $worker->id, $this->employee->id);
     personnelTestGrant($workerMembership, 'employees.read', AccessScope::tenant());
@@ -455,8 +442,7 @@ it('records the evidence chronology without ending employment by approval, signa
 
 it('does not collect BWR copies without a supported immediate destruction boundary', function (): void {
     Storage::fake('local');
-    personnelTestInstallAccess();
-    $user = User::factory()->create(['tenant_id' => $this->tenant->id]);
+    $user = User::factory()->create();
     $member = app(TenantMembershipService::class)->link($this->tenant->id, $user->id, null);
     $class = EvidenceClassification::BwrUpload;
     foreach ([EvidenceAction::Create, EvidenceAction::Retention] as $action) {
@@ -476,8 +462,7 @@ it('does not collect BWR copies without a supported immediate destruction bounda
 
 it('requires the governing terms at review and again at an authorized fixed-term expiry', function (): void {
     Storage::fake('local');
-    personnelTestInstallAccess();
-    $user = User::factory()->create(['tenant_id' => $this->tenant->id]);
+    $user = User::factory()->create();
     $member = app(TenantMembershipService::class)->link($this->tenant->id, $user->id, null);
     $class = EvidenceClassification::Agreement;
     foreach ([EvidenceAction::Create, EvidenceAction::Retention, EvidenceAction::Observe, EvidenceAction::Approve] as $action) {
@@ -494,21 +479,33 @@ it('requires the governing terms at review and again at an authorized fixed-term
     $agreement = $service->create($member, $this->tenant->id, $this->employee->id, $class, $file, 'Initial agreement', [$purpose]);
     $amendment = $service->create($member, $this->tenant->id, $this->employee->id, $class, $file, 'Amendment', [$purpose]);
     $employment = app(EmploymentService::class);
-    $period = DB::transaction(function () use ($employment, $site, $agreement) {
-        $period = $employment->start($this->tenant->id, $this->employee->id, $site->effective_at, null, $agreement, [
+    $worker = User::factory()->create();
+    $memberships = app(TenantMembershipService::class);
+    $linked = $memberships->link($this->tenant->id, $worker->id, $this->employee->id);
+    $expiry = $site->effective_at->addHour();
+    $period = DB::transaction(function () use ($employment, $site, $agreement, $expiry) {
+        $period = $employment->start($this->tenant->id, $this->employee->id, $site->effective_at, $expiry, $agreement, [
             'contract_type' => 'full_time',
         ]);
         app(EmployeeEstablishmentAssignmentService::class)->schedule(
-            $this->tenant->id, $this->employee->id, $site->establishment_id, $site->effective_at, null,
+            $this->tenant->id, $this->employee->id, $site->establishment_id, $site->effective_at, $expiry,
         );
 
         return $period;
     });
-    $expiry = $site->effective_at->addHour();
+    expect($period->valid_until)->toEqual($expiry)
+        ->and($period->end_verification)->toBeNull()
+        ->and($employment->endHistory($this->tenant->id, $period->id))->toBeEmpty()
+        ->and($linked->fresh()->state)->toBe(TenantMembershipState::Active);
     $this->travelTo($expiry->addDay());
     try {
         $end = app(PersonnelEmploymentEnd::class);
         $basis = EmploymentEndBasis::FixedTermExpiry;
+        $memberships->reconcileDue();
+        expect($linked->fresh()->state)->toBe(TenantMembershipState::Ended)
+            ->and($linked->fresh()->user_id)->toBe($worker->id)
+            ->and(User::query()->whereKey($worker->id)->exists())->toBeTrue()
+            ->and($employment->endHistory($this->tenant->id, $period->id))->toBeEmpty();
         $original = $end->reviewBoundary($member, $this->tenant->id, $period->id, $agreement, $basis, $expiry, (string) Str::uuid7());
         $employment->recordTerms($this->tenant->id, $period->id, $site->effective_at->addMinutes(20), $amendment, [
             'contract_type' => 'part_time',
@@ -519,16 +516,82 @@ it('requires the governing terms at review and again at an authorized fixed-term
             ->toThrow(DomainException::class);
         $reviewed = $end->reviewBoundary($member, $this->tenant->id, $period->id, $amendment, $basis, $expiry, (string) Str::uuid7());
         $current = new EmploymentEndDecision($basis, $amendment, (string) Str::uuid7(), 'Confirmed expiry', $expiry, boundaryId: $reviewed);
-        expect($end->apply($member, $this->tenant->id, $period->id, $current)->valid_until)->toEqual($expiry);
+        $confirmed = $end->apply($member, $this->tenant->id, $period->id, $current);
+        expect($confirmed->valid_until)->toEqual($expiry)
+            ->and($confirmed->end_verification)->not->toBeNull()
+            ->and($employment->endHistory($this->tenant->id, $period->id)->sole()->verification_id)->toBe($confirmed->end_verification)
+            ->and($linked->fresh()->user_id)->toBeNull()
+            ->and(User::query()->whereKey($worker->id)->exists())->toBeFalse();
     } finally {
         $this->travelBack();
     }
 });
 
+it('publishes the bounded employment period and its scoped assignment through HTTP', function (): void {
+    Storage::fake('local');
+    $user = User::factory()->create();
+    $member = app(TenantMembershipService::class)->link($this->tenant->id, $user->id, null);
+    $class = EvidenceClassification::Agreement;
+    foreach ([EvidenceAction::Create, EvidenceAction::Retention] as $action) {
+        personnelTestGrant($member, $class->permission($action), AccessScope::tenant());
+    }
+    foreach (['employees.read', 'employees.update', 'establishments.read'] as $permission) {
+        personnelTestGrant($member, $permission, AccessScope::tenant());
+    }
+    $site = app(EstablishmentService::class)->create($this->tenant->id, 'Training', 'TR', [
+        'street' => 'Hafenstraße', 'house_number' => '12', 'city' => 'Bremen', 'postal_code' => '28217', 'country' => 'DE',
+    ]);
+    $at = $site->effective_at->addDay()->startOfSecond();
+    $expiry = $at->addDays(30);
+    $purpose = new RetentionApproval(RetentionRule::RedundantMaterial, RetentionRule::VERSION, 'GDPR Art. 6(1)(b)',
+        (string) Str::uuid7(), now()->toImmutable(), $expiry->addMonth());
+    $evidence = app(PersonnelEvidenceService::class)->create(
+        $member, $this->tenant->id, $this->employee->id, $class,
+        UploadedFile::fake()->createWithContent('agreement.pdf', "%PDF-1.4\n% Synthetic terms"),
+        'Employment agreement', [$purpose],
+    );
+    $token = $this->postJson('/v1/auth/token', ['email' => $user->emailForDisplay(), 'password' => 'password'])
+        ->assertCreated()->json('token');
+    $this->withToken($token);
+    $employee = '/v1/employees/'.$this->employee->id;
+    $uri = $employee.'/employment-periods';
+    $payload = [
+        'valid_from' => $at->toIso8601String(), 'valid_until' => $expiry->toIso8601String(),
+        'establishment_id' => $site->establishment_id,
+        'initial_terms' => ['contract_type' => 'part_time', 'weekly_hours' => 32, 'evidence_id' => $evidence],
+    ];
+    $this->postJson($uri, $payload)->assertNotFound();
+    personnelTestGrant($member, $class->permission(EvidenceAction::Metadata), AccessScope::tenant());
+    $this->postJson($uri, [...$payload, 'valid_until' => $payload['valid_from']])->assertUnprocessable();
+    $id = $this->postJson($uri, $payload)->assertCreated()->assertJsonPath('valid_until', $expiry->toIso8601ZuluString())->json('id');
+    $this->postJson($uri, $payload)->assertConflict()->assertJsonPath('code', 'TEMPORAL_CONFLICT');
+    $this->getJson($uri)->assertOk()->assertJsonCount(1)->assertJsonPath('0.id', $id);
+    $this->getJson($uri.'/'.$id.'/applicable-terms?effective_at='.urlencode($at->toIso8601String()))->assertOk()
+        ->assertJsonPath('evidence_id', $evidence)->assertJsonPath('weekly_hours', 32);
+    $assignments = $employee.'/establishment-assignments';
+    $initial = $this->getJson($assignments.'?effective_at='.urlencode($at->toIso8601String()))->assertOk()
+        ->assertJsonPath('establishment.id', $site->establishment_id)->json('id');
+    $target = app(EstablishmentService::class)->create($this->tenant->id, 'Warehouse', 'WH', $site->address);
+    $transfer = $at->addDays(2);
+    $reassignment = [
+        'establishment_id' => $target->establishment_id,
+        'valid_from' => $transfer->toIso8601String(),
+        'valid_until' => $expiry->toIso8601String(),
+    ];
+    $this->postJson($assignments, [...$reassignment, 'replaces_assignment_id' => (string) Str::uuid7()])->assertNotFound();
+    $this->postJson($assignments, [...$reassignment, 'replaces_assignment_id' => $initial])->assertCreated()
+        ->assertJsonPath('establishment.id', $target->establishment_id);
+    $this->getJson($assignments.'?effective_at='.urlencode($transfer->subSecond()->toIso8601String()))->assertOk()
+        ->assertJsonPath('establishment.id', $site->establishment_id);
+    $this->getJson($assignments.'?effective_at='.urlencode($transfer->toIso8601String()))->assertOk()
+        ->assertJsonPath('establishment.id', $target->establishment_id);
+    $this->getJson($uri.'/'.$id.'/applicable-terms?effective_at='.urlencode($expiry->toIso8601String()))->assertConflict();
+    $this->assertDatabaseCount('employment_period_ends', 0);
+});
+
 it('records manual BWR upload and declared destruction without granting registration approval', function (): void {
     Storage::fake('local');
-    personnelTestInstallAccess();
-    $user = User::factory()->create(['tenant_id' => $this->tenant->id]);
+    $user = User::factory()->create();
     $member = app(TenantMembershipService::class)->link($this->tenant->id, $user->id, null);
     $class = EvidenceClassification::BwrUpload;
     personnelTestGrant($member, $class->permission(EvidenceAction::Observe), AccessScope::tenant());
@@ -560,8 +623,7 @@ it('records manual BWR upload and declared destruction without granting registra
 
 it('quarantines earlier PostgreSQL and ciphertext until an exact authenticated privacy interval is applied', function (): void {
     Storage::fake('local');
-    personnelTestInstallAccess();
-    $user = User::factory()->create(['tenant_id' => $this->tenant->id]);
+    $user = User::factory()->create();
     $member = app(TenantMembershipService::class)->link($this->tenant->id, $user->id, null);
     $class = EvidenceClassification::Agreement;
     foreach ([EvidenceAction::Create, EvidenceAction::Retention, EvidenceAction::Metadata, EvidenceAction::Download] as $action) {
@@ -628,8 +690,7 @@ it('quarantines earlier PostgreSQL and ciphertext until an exact authenticated p
 
 it('requires evaluated purpose closure before business erasure and leaves physical custody untouched', function (bool $databaseCopy): void {
     Storage::fake('local');
-    personnelTestInstallAccess();
-    $user = User::factory()->create(['tenant_id' => $this->tenant->id]);
+    $user = User::factory()->create();
     $member = app(TenantMembershipService::class)->link($this->tenant->id, $user->id, null);
     $class = EvidenceClassification::Onboarding;
     foreach ([EvidenceAction::Create, EvidenceAction::Retention, EvidenceAction::Metadata, EvidenceAction::Destroy, EvidenceAction::Correct] as $action) {
@@ -822,17 +883,6 @@ function personnelTestReleaseSnapshot(array $snapshot): void
     } else {
         DB::statement('DROP SCHEMA '.personnelTestPgIdentifier($snapshot['copy_schema']).' CASCADE');
     }
-}
-
-function personnelTestInstallAccess(): void
-{
-    DB::statement('DROP TABLE sites, customer_establishments, customers, establishments CASCADE');
-    app(EstablishmentSchema::class)->apply();
-    app(CustomerSiteSchema::class)->apply();
-    app(EmployeeEstablishmentAssignmentSchema::class)->apply();
-    app(TenantMembershipSchema::class)->apply();
-    app(AccessAssignmentSchema::class)->apply();
-    app()->bind(TenantMembershipGrantBasis::class, AccessGrantBasis::class);
 }
 
 function personnelTestGrant(TenantMembership $member, string $permission, AccessScope $scope): void

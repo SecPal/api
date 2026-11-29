@@ -70,6 +70,21 @@ final readonly class GlobalEmailRepository
         });
     }
 
+    /** Check the complete address namespace under the same locks as creation. */
+    public function assertRegistrationAvailable(#[SensitiveParameter] string $email, GlobalEmailLookupVersions $versions): void
+    {
+        if (DB::transactionLevel() === 0) {
+            throw new \LogicException('Address availability requires a registration transaction.');
+        }
+        $address = $this->address($email, 'create');
+        $this->checked('create', fn () => $this->write($address, $versions,
+            function (array $indexes, array $reservations, int $reservationVersion): void {
+                $this->requireAvailable($indexes, $reservations, $reservationVersion, null);
+            },
+            null,
+        ));
+    }
+
     public function findUserId(#[SensitiveParameter] string $email, GlobalEmailLookupVersions $versions): ?string
     {
         $address = $this->address($email, 'lookup');

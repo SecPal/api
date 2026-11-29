@@ -37,7 +37,7 @@ uses(RefreshDatabase::class);
 beforeEach(function () {
     Queue::fake([App\Jobs\SubmitMerkleRootToOpenTimestamp::class]);
     $this->tenant = Tenant::factory()->create();
-    $this->user = User::factory()->create(['tenant_id' => $this->tenant->id]);
+    $this->user = User::factory()->create();
 });
 
 // ============================================================================

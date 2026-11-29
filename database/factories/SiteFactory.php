@@ -6,11 +6,11 @@
 namespace Database\Factories;
 
 use App\Models\Customer;
-use App\Models\CustomerEstablishment;
-use App\Models\Establishment;
-use App\Models\LegalEntity;
-use App\Models\Site;
+use App\Models\Organization\CustomerEstablishment;
+use App\Models\Organization\Establishment;
+use App\Models\Organization\Site;
 use App\Models\Tenant;
+use App\Services\EstablishmentService;
 use Illuminate\Database\Eloquent\Factories\Factory;
 
 /**
@@ -29,31 +29,14 @@ class SiteFactory extends Factory
 
     public function configure(): static
     {
-        return $this->afterMaking(function (Site $site): void {
-            $customer = Customer::query()->findOrFail($site->customer_id);
-            $site->tenant_id = $customer->tenant_id;
-            $site->legal_entity_id = $customer->legal_entity_id;
-
-            $establishment = Establishment::query()->find($site->establishment_id);
-            if (! $establishment
-                || $establishment->tenant_id !== $customer->tenant_id
-                || $establishment->legal_entity_id !== $customer->legal_entity_id) {
-                $establishment = Establishment::factory()->create([
-                    'tenant_id' => $customer->tenant_id,
-                    'legal_entity_id' => $customer->legal_entity_id,
-                ]);
-                $site->establishment_id = $establishment->id;
-            }
-
-            $customerEstablishment = CustomerEstablishment::withTrashed()->firstOrCreate([
+        return $this->afterMaking(static function (Site $site): void {
+            $link = CustomerEstablishment::withTrashed()->firstOrCreate([
                 'tenant_id' => $site->tenant_id,
-                'legal_entity_id' => $site->legal_entity_id,
                 'customer_id' => $site->customer_id,
                 'establishment_id' => $site->establishment_id,
             ]);
-
-            if ($customerEstablishment->trashed()) {
-                $customerEstablishment->restore();
+            if ($link->trashed()) {
+                $link->restore();
             }
         });
     }
@@ -116,21 +99,10 @@ class SiteFactory extends Factory
         /** @var string $siteType */
         $siteType = fake()->randomElement($siteTypes);
 
-        $legalEntity = LegalEntity::factory()->forTenant($tenant->id)->create();
-        $customer = Customer::factory()->create([
-            'tenant_id' => $tenant->id,
-            'legal_entity_id' => $legalEntity->id,
-        ]);
-        $establishment = Establishment::factory()->create([
-            'tenant_id' => $tenant->id,
-            'legal_entity_id' => $legalEntity->id,
-        ]);
-
         return [
             'tenant_id' => $tenant->id,
-            'customer_id' => $customer->id,
-            'legal_entity_id' => $legalEntity->id,
-            'establishment_id' => $establishment->id,
+            'customer_id' => self::createCustomer(...),
+            'establishment_id' => self::createEstablishment(...),
             'site_number' => $siteNumber,
             'name' => $siteType.' '.fake()->numberBetween(1, 5),
             'type' => 'permanent',
@@ -140,10 +112,10 @@ class SiteFactory extends Factory
                 'city' => $city['name'],
                 'postal_code' => (string) fake()->postcode(),
                 'country' => 'DE',
-                'lat' => $city['lat'] + fake()->randomFloat(4, -0.1, 0.1),
-                'lng' => $city['lng'] + fake()->randomFloat(4, -0.1, 0.1),
+                'latitude' => $city['lat'] + fake()->randomFloat(4, -0.1, 0.1),
+                'longitude' => $city['lng'] + fake()->randomFloat(4, -0.1, 0.1),
             ],
-            'contact' => [
+            'contact_plain' => [
                 'name' => fake()->name(),
                 'email' => fake()->safeEmail(),
                 'phone' => fake()->phoneNumber(),
@@ -155,13 +127,28 @@ class SiteFactory extends Factory
                     'Sicherheitsbeauftragter',
                 ]),
             ],
-            'access_instructions' => fake()->optional(0.5)->paragraph(),
-            'notes' => fake()->optional(0.3)->paragraph(),
-            'metadata' => null,
+            'access_instructions_plain' => fake()->optional(0.5)->paragraph(),
+            'notes_plain' => fake()->optional(0.3)->paragraph(),
+            'metadata_plain' => null,
             'is_active' => true,
             'valid_from' => null,
             'valid_until' => null,
         ];
+    }
+
+    /** @param array<string, mixed> $attributes */
+    private static function createCustomer(array $attributes): string
+    {
+        return Customer::factory()->forTenant(self::tenantId($attributes))->create()->id;
+    }
+
+    /** @param array<string, mixed> $attributes */
+    private static function createEstablishment(array $attributes): string
+    {
+        return app(EstablishmentService::class)->create(
+            self::tenantId($attributes), 'Synthetic Establishment', null,
+            ['street' => 'Hafenstraße', 'city' => 'Bremen', 'postal_code' => '28217', 'country' => 'DE'],
+        )->establishment_id;
     }
 
     /**
@@ -215,39 +202,18 @@ class SiteFactory extends Factory
      */
     public function forCustomer(Customer $customer): static
     {
-        return $this->state(function () use ($customer): array {
-            $establishment = Establishment::factory()->create([
-                'tenant_id' => $customer->tenant_id,
-                'legal_entity_id' => $customer->legal_entity_id,
-            ]);
-
-            return [
-                'customer_id' => $customer->id,
-                'tenant_id' => $customer->tenant_id,
-                'legal_entity_id' => $customer->legal_entity_id,
-                'establishment_id' => $establishment->id,
-            ];
-        });
+        return $this->state(fn (): array => [
+            'customer_id' => $customer->id,
+            'tenant_id' => $customer->tenant_id,
+        ]);
     }
 
-    /**
-     * Configure the factory with a specific establishment.
-     */
     public function forEstablishment(Establishment $establishment): static
     {
-        return $this->state(function () use ($establishment): array {
-            $customer = Customer::factory()->create([
-                'tenant_id' => $establishment->tenant_id,
-                'legal_entity_id' => $establishment->legal_entity_id,
-            ]);
-
-            return [
-                'customer_id' => $customer->id,
-                'tenant_id' => $establishment->tenant_id,
-                'legal_entity_id' => $establishment->legal_entity_id,
-                'establishment_id' => $establishment->id,
-            ];
-        });
+        return $this->state(fn (): array => [
+            'tenant_id' => $establishment->tenant_id,
+            'establishment_id' => $establishment->id,
+        ]);
     }
 
     /**
@@ -266,7 +232,7 @@ class SiteFactory extends Factory
     public function withoutContact(): static
     {
         return $this->state(fn (array $attributes) => [
-            'contact' => null,
+            'contact_plain' => null,
         ]);
     }
 
@@ -276,7 +242,7 @@ class SiteFactory extends Factory
     public function withoutAccessInstructions(): static
     {
         return $this->state(fn (array $attributes) => [
-            'access_instructions' => null,
+            'access_instructions_plain' => null,
         ]);
     }
 
@@ -288,7 +254,7 @@ class SiteFactory extends Factory
     public function withMetadata(array $metadata): static
     {
         return $this->state(fn (array $attributes) => [
-            'metadata' => $metadata,
+            'metadata_plain' => $metadata,
         ]);
     }
 
@@ -301,5 +267,12 @@ class SiteFactory extends Factory
             'valid_from' => $from,
             'valid_until' => $until,
         ]);
+    }
+
+    /** @param array<string, mixed> $attributes */
+    private static function tenantId(array $attributes): int
+    {
+        return Tenant::parseId($attributes['tenant_id'] ?? null)
+            ?? throw new \LogicException('A Site fixture requires a Tenant.');
     }
 }

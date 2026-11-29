@@ -7,8 +7,6 @@ namespace Database\Factories;
 
 use App\Models\Employee;
 use App\Models\EmployeeAddress;
-use App\Models\Establishment;
-use App\Models\LegalEntity;
 use App\Models\Tenant;
 use Illuminate\Database\Eloquent\Factories\Factory;
 
@@ -19,22 +17,7 @@ class EmployeeFactory extends Factory
 {
     public function configure(): static
     {
-        return $this->afterMaking(function (Employee $employee): void {
-            $establishment = Establishment::query()->find($employee->establishment_id);
-            if ($establishment && $establishment->tenant_id === $employee->tenant_id) {
-                $employee->legal_entity_id = $establishment->legal_entity_id;
-
-                return;
-            }
-
-            $legalEntity = LegalEntity::factory()->forTenant($employee->tenant_id)->create();
-            $establishment = Establishment::factory()->create([
-                'tenant_id' => $employee->tenant_id,
-                'legal_entity_id' => $legalEntity->id,
-            ]);
-            $employee->legal_entity_id = $legalEntity->id;
-            $employee->establishment_id = $establishment->id;
-        })->afterCreating(function (Employee $employee): void {
+        return $this->afterCreating(function (Employee $employee): void {
             if ($employee->addresses()->exists()) {
                 return;
             }
@@ -74,16 +57,8 @@ class EmployeeFactory extends Factory
             fake()->unique()->numberBetween(1, 9999)
         );
 
-        $legalEntity = LegalEntity::factory()->forTenant($tenant->id)->create();
-        $establishment = Establishment::factory()->create([
-            'tenant_id' => $tenant->id,
-            'legal_entity_id' => $legalEntity->id,
-        ]);
-
         return [
             'tenant_id' => $tenant->id,
-            'legal_entity_id' => $legalEntity->id,
-            'establishment_id' => $establishment->id,
             'employee_number' => $employeeNumber,
             'first_name' => $firstName,
             'last_name' => $lastName,
@@ -107,16 +82,11 @@ class EmployeeFactory extends Factory
             'status' => Employee::STATUS_ACTIVE,
             'onboarding_completed_at' => fake()->dateTimeBetween('-6 months', 'now'),
             'onboarding_workflow_status' => Employee::WORKFLOW_STATUS_ACTIVE,
-            'management_level' => 0, // Default: non-management (0=Guards, 1-255=Management)
-            'user_account_active' => false, // Explicit default to prevent dirty flag on updates
-            // Don't set user_id by default - let tests control this
-            // or use withUser() state
         ];
     }
 
     /**
      * Indicate that the employee is in pre-contract status.
-     * Note: Observer will automatically create user account when saved.
      */
     public function preContract(): static
     {
@@ -125,8 +95,6 @@ class EmployeeFactory extends Factory
             'onboarding_completed_at' => null,
             'onboarding_workflow_status' => Employee::WORKFLOW_STATUS_INVITED,
             'hire_date' => null,
-            'user_id' => null, // Observer will create user
-            'user_account_active' => false,
         ]);
     }
 
@@ -419,16 +387,6 @@ class EmployeeFactory extends Factory
                     'issuer' => 'Customer Security',
                 ],
             ],
-        ]);
-    }
-
-    /**
-     * Indicate that the employee has a linked user account.
-     */
-    public function withUser(): static
-    {
-        return $this->state(fn (array $attributes) => [
-            'user_id' => \App\Models\User::factory(),
         ]);
     }
 }

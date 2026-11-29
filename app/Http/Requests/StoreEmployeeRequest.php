@@ -5,11 +5,11 @@
 
 namespace App\Http\Requests;
 
-use App\Http\Requests\Concerns\InteractsWithCertificationValidation;
 use App\Http\Requests\Concerns\InteractsWithEmployeeAddressValidation;
-use App\Http\Requests\Concerns\InteractsWithEmployeeDomainValidation;
 use App\Http\Requests\Concerns\InteractsWithWorkPermitValidation;
 use App\Models\Employee;
+use App\Services\Access\AccessScope;
+use App\Services\MembershipContext\MembershipRequestAuthorization;
 use Illuminate\Foundation\Http\FormRequest;
 use Illuminate\Validation\Rule;
 use Illuminate\Validation\Validator;
@@ -21,26 +21,31 @@ use Illuminate\Validation\Validator;
  */
 class StoreEmployeeRequest extends FormRequest
 {
-    use InteractsWithCertificationValidation;
     use InteractsWithEmployeeAddressValidation;
-    use InteractsWithEmployeeDomainValidation;
     use InteractsWithWorkPermitValidation;
 
     /**
      * Determine if the user is authorized to make this request.
      */
-    public function authorize(): bool
+    public function authorize(MembershipRequestAuthorization $authorization): bool
     {
-        return $this->user()?->can('create', Employee::class) ?? false;
+        return $authorization->runUser($this, 'employees.create', AccessScope::tenant(), static fn (): bool => true);
+    }
+
+    /** @return array<string, mixed> */
+    public function validationData(): array
+    {
+        return $this->json()->all();
     }
 
     public function withValidator(Validator $validator): void
     {
         $validator->after(function (Validator $validator): void {
-            $this->validateSalaryWriteAccess($validator);
-            $this->validateEmployeeDomainAssignment($validator);
             $this->validateEmployeeAddressesPayload($validator);
-            $this->validateEmployeeEmail($validator);
+            $fields = array_filter(array_keys($this->rules()), static fn (string $field): bool => ! str_contains($field, '.'));
+            if (! $this->isJson() || array_diff(array_keys($this->validationData()), $fields) !== []) {
+                $validator->errors()->add('payload', 'The personnel record contains unsupported fields.');
+            }
         });
     }
 
@@ -55,10 +60,9 @@ class StoreEmployeeRequest extends FormRequest
             // Personal Data (will be encrypted)
             'first_name' => ['required', 'string', 'max:255'],
             'last_name' => ['required', 'string', 'max:255'],
-            'date_of_birth' => ['required', 'date', 'before:today'],
+            'date_of_birth' => ['required', 'date_format:Y-m-d', 'before:today'],
             'email' => ['required', 'email', 'max:'.Employee::CONTACT_EMAIL_MAX_LENGTH],
             'phone' => ['nullable', 'string', 'max:255'],
-            'photo_path' => ['nullable', 'string', 'max:255'],
 
             // BewachV § 16 Abs. 2 Nr. 1: BWR Tracking
             'bwr_id' => [
@@ -66,12 +70,7 @@ class StoreEmployeeRequest extends FormRequest
                 'string',
                 'size:7',
                 'regex:/^[0-9]{7}$/',
-                'unique:employees,bwr_id',
             ],
-            'bwr_status' => ['missing'],
-            'bwr_registered_at' => ['missing'],
-            'bwr_submission_date' => ['missing'],
-            'bwr_notes' => ['missing'],
 
             // BewachV § 16 Abs. 2 Nr. 2: Identity Data
             'gender' => ['nullable', Rule::in(['male', 'female', 'diverse'])],
@@ -109,8 +108,6 @@ class StoreEmployeeRequest extends FormRequest
             // This field is set server-side during file upload via dedicated upload endpoint
 
             // Retention & Employment End (BewachV § 21)
-            'employment_end_date' => ['missing'],
-            'retention_period_end' => ['missing'],
 
             // Tax & Social Security (will be encrypted)
             'tax_id' => ['nullable', 'string', 'max:255'],
@@ -118,34 +115,8 @@ class StoreEmployeeRequest extends FormRequest
 
             // Employment Status
             'status' => ['required', Rule::in(Employee::VALID_STATUSES)],
-            'position' => ['required', 'string', 'max:255'],
-            'management_level' => ['sometimes', 'integer', 'min:0', 'max:255'],
-            'hire_date' => ['nullable', 'date'],
-            'contract_start_date' => ['required', 'date'],
-            'termination_date' => ['nullable', 'date', 'after_or_equal:contract_start_date'],
-            'last_working_day' => ['nullable', 'date'],
 
             // Contract Details
-            'contract_type' => ['required', Rule::in(['full_time', 'part_time', 'minijob', 'freelance'])],
-            'send_invitation' => [
-                'sometimes',
-                'boolean',
-                function (string $attribute, mixed $value, \Closure $fail): void {
-                    $statusInput = $this->input('status');
-                    $status = is_string($statusInput) ? $statusInput : '';
-
-                    if ((bool) $value && ! in_array($status, Employee::INVITABLE_STATUSES, true)) {
-                        $fail(sprintf(
-                            'Invitation sending is only available when employee status is %s. Received: %s.',
-                            implode(', ', Employee::INVITABLE_STATUSES),
-                            $status !== '' ? $status : 'none',
-                        ));
-                    }
-                },
-            ],
-            'weekly_hours' => ['nullable', 'numeric', 'min:0', 'max:60'],
-            'monthly_hours' => ['nullable', 'numeric', 'min:0', 'max:300'],
-            'hourly_rate' => ['nullable', 'numeric', 'min:0'],
 
             // Health Insurance
             'health_insurance_type' => ['nullable', Rule::in(['public', 'private', 'foreign'])],
@@ -178,12 +149,6 @@ class StoreEmployeeRequest extends FormRequest
                 'date',
                 'after:today',
             ],
-            'work_permit_issued_by' => [
-                Rule::requiredIf(fn (): bool => $this->requiresWorkPermitDetailsForCurrentPayload()),
-                'nullable',
-                'string',
-                'max:255',
-            ],
             'residence_permit_type' => ['nullable', Rule::in(['unlimited', 'limited', 'none'])],
             'residence_permit_number' => ['nullable', 'string', 'max:255'],
             'residence_permit_expiry' => ['nullable', 'date'],
@@ -192,27 +157,7 @@ class StoreEmployeeRequest extends FormRequest
             'criminal_record_status' => ['nullable', Rule::in(['valid', 'expired', 'pending'])],
             'criminal_record_check_date' => ['nullable', 'date'],
 
-            'legal_entity_id' => [
-                'required',
-                'uuid',
-                Rule::exists('legal_entities', 'id')->where(function (\Illuminate\Database\Query\Builder $query): void {
-                    /** @var string $tenantId */
-                    $tenantId = $this->input('tenant_id');
-                    $query->where('tenant_id', $tenantId);
-                })->whereNull('deleted_at'),
-            ],
-            'establishment_id' => [
-                'required',
-                'uuid',
-                Rule::exists('establishments', 'id')->where(function (\Illuminate\Database\Query\Builder $query): void {
-                    /** @var string $tenantId */
-                    $tenantId = $this->input('tenant_id');
-                    $query->where('tenant_id', $tenantId)
-                        ->where('legal_entity_id', $this->input('legal_entity_id'));
-                })->whereNull('deleted_at'),
-            ],
-            'organizational_unit_id' => ['prohibited'],
-        ], $this->employeeAddressItemRules(), $this->certificationValidationRules());
+        ], $this->employeeAddressItemRules());
     }
 
     /**
@@ -222,36 +167,21 @@ class StoreEmployeeRequest extends FormRequest
      */
     public function messages(): array
     {
-        return array_merge([
+        return [
             // Basic fields
             'first_name.required' => __('First name is required'),
             'last_name.required' => __('Last name is required'),
             'date_of_birth.required' => __('Date of birth is required'),
             'email.required' => __('Email address is required'),
             'email.email' => __('Email address must be valid'),
-            'email.unique' => __('Email address is already in use'),
-            'position.required' => __('Position is required'),
-            'contract_type.required' => __('Contract type is required'),
-            'contract_start_date.required' => __('Contract start date is required'),
             'status.required' => __('Employment status is required'),
             'status.in' => __('Valid employee statuses are: :statuses.', [
                 'statuses' => implode(', ', Employee::VALID_STATUSES),
             ]),
-            'legal_entity_id.required' => __('Legal entity is required'),
-            'establishment_id.required' => __('Establishment is required'),
-            'send_invitation.boolean' => __('Invitation sending must be true or false'),
-            'bwr_status.missing' => __('BWR fields must be changed via the dedicated BWR status endpoint.'),
-            'bwr_registered_at.missing' => __('BWR fields must be changed via the dedicated BWR status endpoint.'),
-            'bwr_submission_date.missing' => __('BWR submission date can only be set when updating an existing employee via PATCH.'),
-            'bwr_notes.missing' => __('BWR fields must be changed via the dedicated BWR status endpoint.'),
-            'employment_end_date.missing' => __('Retention fields are managed by the employee lifecycle and cannot be written directly.'),
-            'retention_period_end.missing' => __('Retention fields are managed by the employee lifecycle and cannot be written directly.'),
-            'termination_date.after_or_equal' => __('Termination date must be after or equal to contract start date'),
 
             // BWR-ID validation
             'bwr_id.size' => 'Die Bewacher-ID muss exakt 7 Ziffern haben.',
             'bwr_id.regex' => 'Die Bewacher-ID darf nur Ziffern enthalten (0000000-9999999).',
-            'bwr_id.unique' => 'Diese Bewacher-ID ist bereits vergeben.',
 
             // ISO country codes
             'birth_country.size' => 'Geburtsland muss ISO-Code mit 2 Buchstaben sein (z.B. DE, PL).',
@@ -270,22 +200,8 @@ class StoreEmployeeRequest extends FormRequest
             'work_permit_type.required' => 'Arbeitserlaubnis-Typ ist für nicht freizügigkeitsberechtigte Staatsangehörigkeiten verpflichtend.',
             'work_permit_type.in' => 'Arbeitserlaubnis-Typ ist ungültig.',
             'work_permit_number.required' => 'Nummer der Arbeitserlaubnis ist verpflichtend.',
-            'work_permit_issued_by.required' => 'Ausstellende Behörde der Arbeitserlaubnis ist verpflichtend.',
             'work_permit_expiry.required' => 'Ablaufdatum der Arbeitserlaubnis ist für befristete Arbeitserlaubnisse verpflichtend.',
             'work_permit_expiry.after' => 'Ablaufdatum der Arbeitserlaubnis muss in der Zukunft liegen.',
-        ], $this->certificationValidationMessages());
-    }
-
-    private function validateSalaryWriteAccess(Validator $validator): void
-    {
-        if (! $this->exists('hourly_rate')) {
-            return;
-        }
-
-        if ($this->user()?->can('employees.read_salary') ?? false) {
-            return;
-        }
-
-        $validator->errors()->add('hourly_rate', __('You are not authorized to manage salary data.'));
+        ];
     }
 }

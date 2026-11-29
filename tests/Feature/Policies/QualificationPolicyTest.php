@@ -9,12 +9,9 @@ use App\Models\TenantKey;
 use App\Models\User;
 use App\Policies\QualificationPolicy;
 use Illuminate\Foundation\Testing\RefreshDatabase;
-use Illuminate\Support\Facades\Artisan;
-use Spatie\Permission\PermissionRegistrar;
 
 /**
  * @property Tenant $tenant
- * @property PermissionRegistrar $registrar
  * @property QualificationPolicy $policy
  */
 uses(RefreshDatabase::class);
@@ -26,23 +23,17 @@ beforeEach(function (): void {
 
     $this->tenant = Tenant::factory()->create();
 
-    $this->registrar = app(PermissionRegistrar::class);
-    $this->registrar->setPermissionsTeamId($this->tenant->id);
-
-    Artisan::call('db:seed', ['--class' => 'RolesAndPermissionsSeeder']);
-
-    $this->policy = new QualificationPolicy;
+    $this->policy = app(QualificationPolicy::class);
 });
 
 afterEach(function (): void {
-    $this->registrar->setPermissionsTeamId(null);
     cleanupTestKekFile();
     TenantKey::setKekPath(null);
 });
 
 test('users with qualification.read can view any qualifications', function (): void {
     $userWithPermission = User::factory()->create();
-    givePermissionWithTenant($userWithPermission, $this->tenant->id, 'qualification.read');
+    bindTenantTestMembership(createTenantTestMembership($this->tenant, $userWithPermission, ['qualification.read']));
 
     expect($this->policy->viewAny($userWithPermission))->toBeTrue();
 });
@@ -55,22 +46,22 @@ test('users without qualification.read cannot view qualifications', function ():
 
 test('users with qualification.read can view individual qualifications', function (): void {
     $userWithPermission = User::factory()->create();
-    givePermissionWithTenant($userWithPermission, $this->tenant->id, 'qualification.read');
-    $qualification = Qualification::factory()->create(['is_system_qualification' => false]);
+    bindTenantTestMembership(createTenantTestMembership($this->tenant, $userWithPermission, ['qualification.read']));
+    $qualification = Qualification::factory()->create(['tenant_id' => $this->tenant->id, 'is_system_qualification' => false]);
 
     expect($this->policy->view($userWithPermission, $qualification))->toBeTrue();
 });
 
 test('users without qualification.read cannot view individual qualifications', function (): void {
     $userWithoutPermission = User::factory()->create();
-    $qualification = Qualification::factory()->create(['is_system_qualification' => false]);
+    $qualification = Qualification::factory()->create(['tenant_id' => $this->tenant->id, 'is_system_qualification' => false]);
 
     expect($this->policy->view($userWithoutPermission, $qualification))->toBeFalse();
 });
 
 test('users with qualification.write can create qualifications', function (): void {
     $userWithPermission = User::factory()->create();
-    givePermissionWithTenant($userWithPermission, $this->tenant->id, 'qualification.write');
+    bindTenantTestMembership(createTenantTestMembership($this->tenant, $userWithPermission, ['qualification.write']));
 
     expect($this->policy->create($userWithPermission))->toBeTrue();
 });
@@ -83,46 +74,46 @@ test('users without qualification.write cannot create qualifications', function 
 
 test('users with qualification.write can update custom qualifications', function (): void {
     $userWithPermission = User::factory()->create();
-    givePermissionWithTenant($userWithPermission, $this->tenant->id, 'qualification.write');
-    $qualification = Qualification::factory()->create(['is_system_qualification' => false]);
+    bindTenantTestMembership(createTenantTestMembership($this->tenant, $userWithPermission, ['qualification.write']));
+    $qualification = Qualification::factory()->create(['tenant_id' => $this->tenant->id, 'is_system_qualification' => false]);
 
     expect($this->policy->update($userWithPermission, $qualification))->toBeTrue();
 });
 
 test('users with qualification.write cannot update system qualifications', function (): void {
     $userWithPermission = User::factory()->create();
-    givePermissionWithTenant($userWithPermission, $this->tenant->id, 'qualification.write');
-    $qualification = Qualification::factory()->create(['is_system_qualification' => true]);
+    bindTenantTestMembership(createTenantTestMembership($this->tenant, $userWithPermission, ['qualification.write']));
+    $qualification = Qualification::factory()->create(['tenant_id' => null, 'is_system_qualification' => true]);
 
     expect($this->policy->update($userWithPermission, $qualification))->toBeFalse();
 });
 
 test('users without qualification.write cannot update any qualifications', function (): void {
     $userWithoutPermission = User::factory()->create();
-    $qualification = Qualification::factory()->create(['is_system_qualification' => false]);
+    $qualification = Qualification::factory()->create(['tenant_id' => $this->tenant->id, 'is_system_qualification' => false]);
 
     expect($this->policy->update($userWithoutPermission, $qualification))->toBeFalse();
 });
 
 test('users with qualification.write can delete custom qualifications', function (): void {
     $userWithPermission = User::factory()->create();
-    givePermissionWithTenant($userWithPermission, $this->tenant->id, 'qualification.write');
-    $qualification = Qualification::factory()->create(['is_system_qualification' => false]);
+    bindTenantTestMembership(createTenantTestMembership($this->tenant, $userWithPermission, ['qualification.write']));
+    $qualification = Qualification::factory()->create(['tenant_id' => $this->tenant->id, 'is_system_qualification' => false]);
 
     expect($this->policy->delete($userWithPermission, $qualification))->toBeTrue();
 });
 
 test('users with qualification.write cannot delete system qualifications', function (): void {
     $userWithPermission = User::factory()->create();
-    givePermissionWithTenant($userWithPermission, $this->tenant->id, 'qualification.write');
-    $qualification = Qualification::factory()->create(['is_system_qualification' => true]);
+    bindTenantTestMembership(createTenantTestMembership($this->tenant, $userWithPermission, ['qualification.write']));
+    $qualification = Qualification::factory()->create(['tenant_id' => null, 'is_system_qualification' => true]);
 
     expect($this->policy->delete($userWithPermission, $qualification))->toBeFalse();
 });
 
 test('users without qualification.write cannot delete any qualifications', function (): void {
     $userWithoutPermission = User::factory()->create();
-    $qualification = Qualification::factory()->create(['is_system_qualification' => false]);
+    $qualification = Qualification::factory()->create(['tenant_id' => $this->tenant->id, 'is_system_qualification' => false]);
 
     expect($this->policy->delete($userWithoutPermission, $qualification))->toBeFalse();
 });

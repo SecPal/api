@@ -16,7 +16,9 @@ return [
         ],
     ],
     'contract_ending_soon' => [
-        'subject' => 'Ihr Vertrag endet bald',
+        'subject' => 'Erinnerung zu Ihrem Arbeitsvertrag',
+        'message' => 'Wir erinnern Sie an das derzeit für Ihren Beschäftigungszeitraum erfasste Enddatum.',
+        'date' => 'Erfasstes Enddatum',
     ],
     'qualification_expiring' => [
         'qualification_fallback' => 'Qualifikation',

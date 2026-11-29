@@ -6,12 +6,13 @@
 use App\Models\Activity;
 use App\Models\User;
 use App\Services\LoginMfaChallengeService;
-use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Str;
 use Laragear\TwoFactor\Models\TwoFactorAuthentication;
+use Tests\Support\RebuildsTestDatabase;
 
-uses(RefreshDatabase::class);
+uses(RebuildsTestDatabase::class)->group('serial');
 
 afterEach(function () {
     TwoFactorAuthentication::generateRecoveryCodesUsing();
@@ -241,6 +242,7 @@ test('invalid recovery-code challenge attempts are rate limited with retry heade
 });
 
 test('authenticated user can start and confirm a TOTP enrollment', function () {
+    Log::spy();
     $user = User::factory()->create([
         'email' => 'mfa-enroll@secpal.dev',
     ]);
@@ -283,16 +285,16 @@ test('authenticated user can start and confirm a TOTP enrollment', function () {
             ->toMatch('/^[A-Z0-9]{8}$/')
     );
 
-    $enableAudit = Activity::query()
-        ->where('description', 'Enabled multi-factor authentication')
-        ->latest('id')
-        ->first();
-
-    expect($enableAudit)->not->toBeNull()
-        ->and($enableAudit?->properties['event'])->toBe('mfa_enabled');
+    Log::shouldHaveReceived('info')->with('Enabled multi-factor authentication', [
+        'event' => 'mfa_enabled', 'user_id' => $user->id,
+        'method' => 'totp',
+        'recovery_codes_remaining' => 10,
+    ])->once();
+    expect(Activity::query()->where('description', 'Enabled multi-factor authentication')->exists())->toBeFalse();
 });
 
 test('authenticated user can read MFA status, regenerate recovery codes, and disable MFA', function () {
+    Log::spy();
     $user = User::factory()->create([
         'email' => 'mfa-status@secpal.dev',
     ]);
@@ -322,14 +324,12 @@ test('authenticated user can read MFA status, regenerate recovery codes, and dis
     $regenerateResponse->assertOk();
     expect($regenerateResponse->json('data.recovery_codes.codes'))->toHaveCount(10);
 
-    $regenerateAudit = Activity::query()
-        ->where('description', 'Regenerated multi-factor recovery codes')
-        ->latest('id')
-        ->first();
-
-    expect($regenerateAudit)->not->toBeNull()
-        ->and($regenerateAudit?->properties['event'])->toBe('mfa_recovery_codes_regenerated')
-        ->and($regenerateAudit?->properties['verification_method'])->toBe('recovery_code');
+    Log::shouldHaveReceived('info')->with('Regenerated multi-factor recovery codes', [
+        'event' => 'mfa_recovery_codes_regenerated', 'user_id' => $user->id,
+        'verification_method' => 'recovery_code',
+        'recovery_codes_remaining' => 10,
+    ])->once();
+    expect(Activity::query()->where('description', 'Regenerated multi-factor recovery codes')->exists())->toBeFalse();
 
     $replacementRecoveryCode = $regenerateResponse->json('data.recovery_codes.codes.0');
 
@@ -347,14 +347,11 @@ test('authenticated user can read MFA status, regenerate recovery codes, and dis
             ],
         ]);
 
-    $disableAudit = Activity::query()
-        ->where('description', 'Disabled multi-factor authentication')
-        ->latest('id')
-        ->first();
-
-    expect($disableAudit)->not->toBeNull()
-        ->and($disableAudit?->properties['event'])->toBe('mfa_disabled')
-        ->and($disableAudit?->properties['verification_method'])->toBe('recovery_code');
+    Log::shouldHaveReceived('info')->with('Disabled multi-factor authentication', [
+        'event' => 'mfa_disabled', 'user_id' => $user->id,
+        'verification_method' => 'recovery_code',
+    ])->once();
+    expect(Activity::query()->where('description', 'Disabled multi-factor authentication')->exists())->toBeFalse();
 });
 
 test('login challenge verification accepts grouped lowercase recovery codes while keeping canonical payload codes ungrouped', function () {
@@ -450,6 +447,7 @@ test('recovery code regeneration accepts grouped lowercase recovery codes', func
 });
 
 test('consuming the final recovery code records an audit event when the backup set is depleted', function () {
+    Log::spy();
     $user = User::factory()->create([
         'email' => 'mfa-depletion@secpal.dev',
         'password' => bcrypt('password123'),
@@ -479,14 +477,11 @@ test('consuming the final recovery code records an audit event when the backup s
         'code' => $finalRecoveryCode,
     ])->assertOk();
 
-    $depletionAudit = Activity::query()
-        ->where('description', 'Multi-factor recovery codes depleted')
-        ->latest('id')
-        ->first();
-
-    expect($depletionAudit)->not->toBeNull()
-        ->and($depletionAudit?->properties['event'])->toBe('mfa_recovery_codes_depleted')
-        ->and($depletionAudit?->properties['recovery_codes_remaining'])->toBe(0);
+    Log::shouldHaveReceived('info')->with('Multi-factor recovery codes depleted', [
+        'event' => 'mfa_recovery_codes_depleted', 'user_id' => $user->id,
+        'recovery_codes_remaining' => 0,
+    ])->once();
+    expect(Activity::query()->where('description', 'Multi-factor recovery codes depleted')->exists())->toBeFalse();
 });
 
 test('confirming an expired pending enrollment returns conflict', function () {

@@ -13,23 +13,24 @@ use App\Exceptions\ServiceBookingConcurrentTransitionException;
 use App\Exceptions\ServiceBookingInvoicedException;
 use App\Exceptions\ServiceBookingRetiredException;
 use App\Exceptions\ServiceBookingTargetNotFoundException;
+use App\Http\Middleware\BindActiveMembership;
 use App\Models\Activity;
 use App\Models\ServiceBooking;
 use App\Models\User;
 use App\Repositories\ServiceBookingRepository;
+use App\Services\Access\CustomerScopeAccess;
 use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Database\Eloquent\ModelNotFoundException;
 use Illuminate\Database\QueryException;
 use Illuminate\Pagination\LengthAwarePaginator;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Gate;
-use Spatie\Permission\PermissionRegistrar;
 
 final readonly class ServiceBookingService
 {
     public function __construct(
         private ServiceBookingRepository $serviceBookings,
-        private PermissionRegistrar $permissions,
+        private CustomerScopeAccess $access,
         private ServiceBookingAuditRecorder $audits,
     ) {}
 
@@ -40,6 +41,7 @@ final readonly class ServiceBookingService
             $this->authorizeActor($actor, 'viewAny'),
             $page,
             $perPage,
+            $this->access->customerIds($actor, 'service_bookings.read'),
         );
     }
 
@@ -72,6 +74,9 @@ final readonly class ServiceBookingService
                     $tenantId,
                     $this->requiredString($attributes, 'contract_id'),
                 );
+                if (! $this->access->allows($actor, 'service_bookings.create', $tenantId, $contract->customer_id)) {
+                    throw new ServiceBookingTargetNotFoundException;
+                }
 
                 $serviceBooking = $this->serviceBookings->create(array_merge($attributes, [
                     'tenant_id' => $tenantId,
@@ -152,15 +157,8 @@ final readonly class ServiceBookingService
     private function authorizeActor(User $actor, string $ability): int
     {
         Gate::forUser($actor)->authorize($ability, ServiceBooking::class);
-        $tenantId = $this->permissions->getPermissionsTeamId();
 
-        if (! is_int($tenantId)
-            || $actor->tenant_id === null
-            || $actor->tenant_id !== $tenantId) {
-            throw new AuthorizationException;
-        }
-
-        return $tenantId;
+        return BindActiveMembership::get(request())->tenant_id;
     }
 
     private function requireMutable(ServiceBooking $serviceBooking): void

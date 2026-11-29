@@ -53,7 +53,6 @@ function createBwrReportingReadyEmployee(Tenant $tenant, array $overrides = []):
         'position' => 'Security Guard',
         'contract_type' => 'full_time',
         'contract_start_date' => now()->toDateString(),
-        'management_level' => 0,
         'work_permit_type' => 'none',
     ], $overrides));
 

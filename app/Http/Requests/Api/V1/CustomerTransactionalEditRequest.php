@@ -15,14 +15,13 @@ use stdClass;
 
 final class CustomerTransactionalEditRequest
 {
-    public const AUTHORITATIVE_CONTRACTS_SHA = 'c2386802511826a04bd9daa163f188b798adad80';
+    public const AUTHORITATIVE_CONTRACTS_SHA = '2d97351e12ab9130586cbbc091e3f80757a2630d';
 
     // Match the existing Nginx/PHP request envelope without capping membership.
     private const MAX_CONTENT_BYTES = 12 * 1024 * 1024;
 
     /** @var list<string> */
     public const CUSTOMER_FIELDS = [
-        'legal_entity_id',
         'vat_id',
         'name',
         'billing_address',
@@ -128,7 +127,6 @@ final class CustomerTransactionalEditRequest
         $requiredAddressMember = $billingAddressPresent ? 'required' : 'sometimes';
         $validator = Validator::make($payload, [
             'customer' => ['array'],
-            'customer.legal_entity_id' => ['sometimes', 'uuid'],
             'customer.vat_id' => ['sometimes', 'nullable', 'string', 'max:32'],
             'customer.name' => ['sometimes', 'string', 'max:255'],
             'customer.billing_address' => [
@@ -161,11 +159,6 @@ final class CustomerTransactionalEditRequest
             $this->fail($errors);
         }
 
-        if (isset($payload['customer']['legal_entity_id'])) {
-            $payload['customer']['legal_entity_id'] = $this->canonicalUuid(
-                $payload['customer']['legal_entity_id'],
-            );
-        }
         foreach ($payload['customer_establishments'] as &$assignment) {
             $assignment['customer_id'] = $this->canonicalUuid($assignment['customer_id']);
             $assignment['establishment_id'] = $this->canonicalUuid($assignment['establishment_id']);

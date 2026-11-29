@@ -3,128 +3,81 @@
 // SPDX-FileCopyrightText: 2025-2026 SecPal Contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
+declare(strict_types=1);
+
 namespace Database\Seeders;
 
-use App\Models\Permission;
 use App\Models\Tenant;
 use App\Models\User;
+use App\Repositories\AccessAssignmentRepository;
+use App\Repositories\TenantMembershipRepository;
+use App\Services\Access\AccessAssignmentInput;
+use App\Services\Access\AccessPermissionCatalog;
+use App\Services\Access\AccessScope;
+use App\Services\Access\AccessScopeType;
 use App\Services\GlobalIdentity\GlobalIdentityAccounts;
+use App\Services\TenantMembershipService;
+use App\Services\TenantProvisioner;
 use Illuminate\Database\Console\Seeds\WithoutModelEvents;
 use Illuminate\Database\Seeder;
-use Spatie\Permission\PermissionRegistrar;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
+use LogicException;
+use SensitiveParameter;
 
 class DatabaseSeeder extends Seeder
 {
     use WithoutModelEvents;
 
-    /**
-     * Seed the application's database.
-     */
     public function run(): void
     {
-        // Seed roles and permissions first
-        $this->call(RolesAndPermissionsSeeder::class);
+        if (app()->environment('local', 'testing', 'demo')) {
+            app(TenantProvisioner::class)->setup('SecPal development tenant');
+        }
 
-        // Seed organizational structure (creates tenant and key if needed)
-        $this->call(OrganizationalUnitSeeder::class);
-
-        // Seed standard onboarding form templates (system-wide)
         $this->call(OnboardingFormTemplatesSeeder::class);
-
-        // Seed address autocomplete data and demo content (non-production only)
         if (app()->environment('local', 'staging', 'testing', 'demo')) {
             $this->call(AddressDataSeeder::class);
-            $this->call(OnboardingDemoUserSeeder::class);
         }
     }
 
-    public function seedPreviewAccount(#[\SensitiveParameter] string $password): void
+    public function seedPreviewAccount(#[SensitiveParameter] string $password): void
     {
         if (! app()->environment('local', 'testing', 'demo')) {
-            throw new \LogicException('Synthetic accounts require a development environment.');
+            throw new LogicException('Synthetic accounts require a development environment.');
         }
 
-        // Get tenant ID from created tenant (OrganizationalUnitSeeder ensures it exists)
+        app(TenantProvisioner::class)->setup('SecPal development tenant');
         $tenant = Tenant::query()->oldest('id')->firstOrFail();
-        $tenantId = $tenant->id;
-
-        // Set the team/tenant context for role assignment
-        app()[PermissionRegistrar::class]->setPermissionsTeamId($tenantId);
-
-        // Create test user with direct permissions and full organizational scopes
         $accounts = app(GlobalIdentityAccounts::class);
-        $testUser = $accounts->find('test@example.com') ?? $accounts->create(
-            (new User)->forceFill([
-                'name' => 'Test User',
-                'password' => $password,
-                'tenant_id' => $tenantId,
-            ]),
-            'test@example.com',
-        );
-        if ($testUser->tenant_id !== $tenantId) {
-            throw new \LogicException('The synthetic address is already assigned to a different tenant.');
+        $records = app(TenantMembershipRepository::class);
+        $existing = $accounts->find('test@example.com');
+        if ($existing !== null) {
+            $links = $records->forUser($existing->id);
+            if ($links->count() !== 1 || $links->first()?->tenant_id !== $tenant->id) {
+                throw new LogicException('The synthetic identity is outside the development Tenant.');
+            }
+
+            return;
         }
 
-        if (! $testUser->hasVerifiedEmail()) {
-            $testUser->forceFill([
-                'email_verified_at' => now(),
-            ])->save();
-        }
-
-        /** @var list<string> $permissionNames */
-        $permissionNames = Permission::query()
-            ->where('guard_name', 'sanctum')
-            ->pluck('name')
-            ->all();
-
-        foreach ($permissionNames as $permissionName) {
-            if (! $testUser->hasDirectPermission($permissionName)) {
-                $testUser->givePermissionTo($permissionName);
+        $user = $accounts->create((new User)->forceFill([
+            'name' => 'Test User',
+            'password' => $password,
+            'email_verified_at' => now(),
+        ]), 'test@example.com');
+        $membership = app(TenantMembershipService::class)->link($tenant->id, $user->id, null);
+        $assignments = app(AccessAssignmentRepository::class);
+        $at = now()->toImmutable();
+        foreach (AccessPermissionCatalog::codes() as $permission) {
+            if (AccessPermissionCatalog::applies($permission, AccessScopeType::Tenant)) {
+                $assignments->issue($membership, null,
+                    AccessAssignmentInput::permission($permission, [AccessScope::tenant()], $at, null), []);
             }
         }
-
-        // The seeded test user gets TWO organizational scopes for full access:
-        // 1. Scope 0-0 for Guards (non-leadership employees, rank = NULL)
-        // 2. Scope 1-255 for all Leadership levels (FE1 to FE255)
-        $orgUnit = \App\Models\OrganizationalUnit::firstOrCreate(
-            ['name' => 'Headquarters', 'tenant_id' => $tenantId],
-            ['type' => 'holding']
-        );
-
-        // Scope for Guards (non-leadership)
-        \App\Models\UserInternalOrganizationalScope::updateOrCreate(
-            [
-                'user_id' => $testUser->id,
-                'organizational_unit_id' => $orgUnit->id,
-                'min_viewable_rank' => 0,
-                'max_viewable_rank' => 0,
-            ],
-            [
-                'access_level' => 'manage',
-                'include_descendants' => true,
-                'allow_self_access' => true,
-                'min_assignable_rank' => 0,
-                'max_assignable_rank' => 0,
-            ]
-        );
-
-        // Scope for all Leadership levels
-        \App\Models\UserInternalOrganizationalScope::updateOrCreate(
-            [
-                'user_id' => $testUser->id,
-                'organizational_unit_id' => $orgUnit->id,
-                'min_viewable_rank' => 1,
-                'max_viewable_rank' => 255,
-            ],
-            [
-                'access_level' => 'manage',
-                'include_descendants' => true,
-                'allow_self_access' => true,
-                'min_assignable_rank' => 1,
-                'max_assignable_rank' => 255,
-            ]
-        );
-
-        $this->command?->info('Test user created with direct permissions and organizational scopes (0-0 for Guards, 1-255 for Leadership).');
+        DB::afterCommit(static fn () => Log::info('Synthetic preview identity provisioned.', [
+            'tenant_id' => $membership->tenant_id,
+            'membership_id' => $membership->id,
+        ]));
     }
 }

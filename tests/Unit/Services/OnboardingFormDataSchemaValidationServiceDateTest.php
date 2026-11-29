@@ -51,7 +51,7 @@ function validPreviousAddress(string $residedFrom, string $residedUntil): array
 }
 
 beforeEach(function () {
-    $this->service = new OnboardingFormDataSchemaValidationService;
+    $this->service = app(OnboardingFormDataSchemaValidationService::class);
     $this->template = OnboardingFormTemplate::factory()->make([
         'tenant_id' => null,
         'template_key' => 'residential_address_history',

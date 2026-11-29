@@ -8,13 +8,18 @@ declare(strict_types=1);
 namespace App\Models\Organization;
 
 use App\Models\CustomerEstablishmentRecord;
+use Database\Factories\CustomerEstablishmentFactory;
+use Illuminate\Database\Eloquent\Attributes\UseFactory;
 use Illuminate\Database\Eloquent\Concerns\HasUuids;
+use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 
 /** @property-read Establishment $establishment */
+#[UseFactory(CustomerEstablishmentFactory::class)]
 final class CustomerEstablishment extends CustomerEstablishmentRecord
 {
-    use HasUuids;
+    /** @use HasFactory<CustomerEstablishmentFactory> */
+    use HasFactory, HasUuids;
 
     /** @return BelongsTo<Establishment, $this> */
     public function establishment(): BelongsTo

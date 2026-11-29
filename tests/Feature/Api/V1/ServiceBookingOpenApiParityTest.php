@@ -11,11 +11,11 @@ use App\Enums\ServiceBookingStatus;
 use App\Http\Controllers\Api\V1\ServiceBookingController;
 use App\Http\Requests\Api\V1\ServiceBookingRequest;
 use App\Http\Resources\Api\V1\ServiceBookingResource;
-use App\Models\Permission;
+use App\Models\ServiceBooking;
 use Illuminate\Foundation\Testing\RefreshDatabase;
-use Illuminate\Support\Facades\Artisan;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Route;
-use Spatie\Permission\Models\Role;
+use Illuminate\Support\Facades\Schema;
 
 uses(RefreshDatabase::class);
 
@@ -64,49 +64,53 @@ test('Service Booking implementation pins the accepted closed schemas and exact 
         ->mapWithKeys(fn ($route): array => [
             collect($route->methods())->first(fn (string $method): bool => $method !== 'HEAD').' '.$route->uri() => [
                 'action' => $route->getActionName(),
-                'permission' => collect($route->gatherMiddleware())
-                    ->first(fn (string $middleware): bool => str_starts_with($middleware, 'permission:service_bookings.')),
+                'membership' => in_array('membership.active:fenced', $route->gatherMiddleware(), true),
+                'policy' => collect($route->gatherMiddleware())
+                    ->first(fn (string $middleware): bool => str_starts_with($middleware, 'can:')),
             ],
         ]);
 
     expect($routes->sortKeys()->all())->toBe([
         'GET v1/service-bookings' => [
             'action' => ServiceBookingController::class.'@index',
-            'permission' => 'permission:service_bookings.read',
+            'membership' => true,
+            'policy' => 'can:viewAny,'.ServiceBooking::class,
         ],
         'GET v1/service-bookings/{serviceBooking}' => [
             'action' => ServiceBookingController::class.'@show',
-            'permission' => 'permission:service_bookings.read',
+            'membership' => true,
+            'policy' => 'can:viewAny,'.ServiceBooking::class,
         ],
         'PATCH v1/service-bookings/{serviceBooking}' => [
             'action' => ServiceBookingController::class.'@update',
-            'permission' => 'permission:service_bookings.update',
+            'membership' => true,
+            'policy' => 'can:update,'.ServiceBooking::class,
         ],
         'POST v1/service-bookings' => [
             'action' => ServiceBookingController::class.'@store',
-            'permission' => 'permission:service_bookings.create',
+            'membership' => true,
+            'policy' => 'can:create,'.ServiceBooking::class,
         ],
         'POST v1/service-bookings/{serviceBooking}/retire' => [
             'action' => ServiceBookingController::class.'@retire',
-            'permission' => 'permission:service_bookings.retire',
+            'membership' => true,
+            'policy' => 'can:retire,'.ServiceBooking::class,
         ],
     ]);
 });
 
 test('the permission catalog contains only the accepted Service Booking capabilities', function (): void {
-    Artisan::call('db:seed', ['--class' => 'RolesAndPermissionsSeeder']);
 
-    expect(Permission::query()->where('name', 'like', 'service_bookings.%')->orderBy('name')->pluck('name')->all())
+    expect(DB::table('access_permissions')->where('code', 'like', 'service_bookings.%')->orderBy('code')->pluck('code')->all())
         ->toBe([
             'service_bookings.create',
             'service_bookings.read',
             'service_bookings.retire',
             'service_bookings.update',
         ])
-        ->and(Permission::query()->whereIn('name', [
+        ->and(DB::table('access_permissions')->whereIn('code', [
             'service_bookings.delete', 'service_bookings.invoice',
         ])->exists())->toBeFalse()
-        ->and(Permission::query()->where('name', 'like', 'service_bookings:%')->exists())->toBeFalse()
-        ->and(Role::query()->whereHas('permissions', fn ($query) => $query->where('name', 'like', 'service_bookings.%'))->exists())
-        ->toBeFalse();
+        ->and(DB::table('access_permissions')->where('code', 'like', 'service_bookings:%')->exists())->toBeFalse()
+        ->and(Schema::hasTable('model_has_roles'))->toBeFalse();
 });

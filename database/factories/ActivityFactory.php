@@ -31,7 +31,6 @@ class ActivityFactory extends Factory
     {
         return [
             'tenant_id' => null, // Must be set explicitly in tests
-            'organizational_unit_id' => null,
             'log_name' => 'default',
             'description' => fake()->sentence(),
             'subject_type' => null,

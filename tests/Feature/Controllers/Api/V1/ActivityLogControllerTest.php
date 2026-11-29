@@ -10,43 +10,28 @@ use App\Http\Controllers\Api\V1\ActivityLogController;
 use App\Http\Requests\Api\V1\IndexActivityLogRequest;
 use App\Models\Activity;
 use App\Models\Customer;
-use App\Models\Employee;
-use App\Models\OrganizationalUnit;
-use App\Models\Site;
+use App\Models\Organization\Site;
 use App\Models\Tenant;
 use App\Models\TenantKey;
+use App\Models\TenantMembership;
 use App\Models\User;
-use App\Models\UserInternalOrganizationalScope;
-use App\Services\EmployeeLifecycleService;
+use App\Policies\ActivityPolicy;
+use App\Services\MembershipContext\CredentialMembershipService;
+use App\Services\TenantMembershipService;
 use App\Support\LikePattern;
 use Illuminate\Foundation\Testing\RefreshDatabase;
-use Illuminate\Support\Facades\Artisan;
-use Spatie\Permission\PermissionRegistrar;
 
-use function Pest\Laravel\actingAs;
 use function Pest\Laravel\getJson;
 
-/**
- * @return array{tenant: Tenant, registrar: PermissionRegistrar, user: User}
- */
+/** @return array{tenant: Tenant, membership: TenantMembership, user: User} */
 function createActivityLogContext(): array
 {
-
     $tenant = Tenant::factory()->create();
+    $user = User::factory()->create();
+    $membership = app(TenantMembershipService::class)->link($tenant->id, $user->id, null);
+    grantTenantTestPermission($membership, 'access_assignments.read');
 
-    /** @var PermissionRegistrar $registrar */
-    $registrar = app(PermissionRegistrar::class);
-    $registrar->setPermissionsTeamId($tenant->id);
-
-    Artisan::call('db:seed', ['--class' => 'RolesAndPermissionsSeeder']);
-
-    $user = User::factory()->create(['tenant_id' => $tenant->id]);
-
-    return [
-        'tenant' => $tenant,
-        'registrar' => $registrar,
-        'user' => $user,
-    ];
+    return ['tenant' => $tenant, 'membership' => $membership, 'user' => $user];
 }
 
 uses(RefreshDatabase::class);
@@ -58,7 +43,6 @@ beforeEach(function (): void {
 });
 
 afterEach(function (): void {
-    app(PermissionRegistrar::class)->setPermissionsTeamId(null);
     cleanupTestKekFile();
     TenantKey::setKekPath(null);
 });
@@ -74,17 +58,17 @@ describe('GET /v1/activity-logs', function () {
     test('returns 403 when user lacks activity_log.read permission', function (): void {
         ['user' => $user] = createActivityLogContext();
 
-        actingAs($user, 'sanctum');
+        $this->withToken(issueTenantTestToken($user));
 
         $response = getJson('/v1/activity-logs');
         $response->assertStatus(403);
     });
 
     test('returns empty list when user has permission but no accessible logs', function (): void {
-        ['tenant' => $tenant, 'user' => $user] = createActivityLogContext();
+        ['tenant' => $tenant, 'membership' => $membership, 'user' => $user] = createActivityLogContext();
 
-        givePermissionWithTenant($user, $tenant->id, 'activity_log.read');
-        actingAs($user, 'sanctum');
+        grantTenantTestPermission($membership, 'activity_log.read');
+        $this->withToken(issueTenantTestToken($user));
 
         $response = getJson('/v1/activity-logs');
 
@@ -93,15 +77,14 @@ describe('GET /v1/activity-logs', function () {
         expect($response->json('data'))->toHaveCount(0);
     });
 
-    test('returns global activities (no org unit) to any user with permission', function (): void {
-        ['tenant' => $tenant, 'user' => $user] = createActivityLogContext();
+    test('returns tenant activities to members with a Tenant-wide read grant', function (): void {
+        ['tenant' => $tenant, 'membership' => $membership, 'user' => $user] = createActivityLogContext();
 
-        givePermissionWithTenant($user, $tenant->id, 'activity_log.read');
-        actingAs($user, 'sanctum');
+        grantTenantTestPermission($membership, 'activity_log.read');
+        $this->withToken(issueTenantTestToken($user));
 
         Activity::factory()->create([
             'tenant_id' => $tenant->id,
-            'organizational_unit_id' => null,
             'log_name' => 'authentication',
             'description' => 'User logged in',
         ]);
@@ -114,16 +97,15 @@ describe('GET /v1/activity-logs', function () {
     });
 
     test('excludes global privileged-user activities without read_system permission', function (): void {
-        ['tenant' => $tenant, 'user' => $user] = createActivityLogContext();
+        ['tenant' => $tenant, 'membership' => $membership, 'user' => $user] = createActivityLogContext();
 
-        givePermissionWithTenant($user, $tenant->id, 'activity_log.read');
-        actingAs($user, 'sanctum');
+        grantTenantTestPermission($membership, 'activity_log.read');
+        $this->withToken(issueTenantTestToken($user));
 
-        $systemUser = User::factory()->create(['tenant_id' => $tenant->id]);
+        $systemUser = User::factory()->create();
 
         Activity::factory()->create([
             'tenant_id' => $tenant->id,
-            'organizational_unit_id' => null,
             'causer_type' => User::class,
             'causer_id' => $systemUser->id,
             'log_name' => 'authentication',
@@ -137,14 +119,13 @@ describe('GET /v1/activity-logs', function () {
     });
 
     test('keeps own global privileged-user activities visible without read_system permission', function (): void {
-        ['tenant' => $tenant, 'user' => $user] = createActivityLogContext();
+        ['tenant' => $tenant, 'membership' => $membership, 'user' => $user] = createActivityLogContext();
 
-        givePermissionWithTenant($user, $tenant->id, 'activity_log.read');
-        actingAs($user, 'sanctum');
+        grantTenantTestPermission($membership, 'activity_log.read');
+        $this->withToken(issueTenantTestToken($user));
 
         Activity::factory()->create([
             'tenant_id' => $tenant->id,
-            'organizational_unit_id' => null,
             'causer_type' => User::class,
             'causer_id' => $user->id,
             'log_name' => 'authentication',
@@ -158,379 +139,38 @@ describe('GET /v1/activity-logs', function () {
             ->and($response->json('data.0.description'))->toBe('Own privileged global activity');
     });
 
-    test('returns activities from accessible organizational units', function (): void {
-        ['tenant' => $tenant, 'user' => $user] = createActivityLogContext();
-
-        givePermissionWithTenant($user, $tenant->id, 'activity_log.read');
-        actingAs($user, 'sanctum');
-
-        $orgUnit = OrganizationalUnit::factory()->create([
+    test('requires the separate system-read grant for system activities', function (): void {
+        ['tenant' => $tenant, 'membership' => $membership, 'user' => $user] = createActivityLogContext();
+        grantTenantTestPermission($membership, 'activity_log.read');
+        $this->withToken(issueTenantTestToken($user));
+        $activity = Activity::factory()->create([
             'tenant_id' => $tenant->id,
-            'name' => 'Department A',
-        ]);
-
-        UserInternalOrganizationalScope::factory()->create([
-            'user_id' => $user->id,
-            'organizational_unit_id' => $orgUnit->id,
-            'access_level' => 'read',
-            'min_viewable_rank' => null,
-            'max_viewable_rank' => null,
-        ]);
-
-        Activity::factory()->create([
-            'tenant_id' => $tenant->id,
-            'organizational_unit_id' => $orgUnit->id,
-            'log_name' => 'employee_changes',
-            'description' => 'Employee updated',
-        ]);
-
-        $response = getJson('/v1/activity-logs');
-
-        $response->assertOk();
-        expect($response->json('data'))->toHaveCount(1);
-        expect($response->json('data')[0]['organizational_unit_id'])->toBe($orgUnit->id);
-    });
-
-    test('excludes all activities for users with deny-only organizational scopes', function (): void {
-        ['tenant' => $tenant, 'user' => $user] = createActivityLogContext();
-
-        givePermissionWithTenant($user, $tenant->id, 'activity_log.read');
-        actingAs($user, 'sanctum');
-
-        $orgUnit = OrganizationalUnit::factory()->create(['tenant_id' => $tenant->id]);
-        UserInternalOrganizationalScope::factory()->create([
-            'user_id' => $user->id,
-            'organizational_unit_id' => $orgUnit->id,
-            'access_level' => 'none',
-        ]);
-        Activity::factory()->create([
-            'tenant_id' => $tenant->id,
-            'organizational_unit_id' => $orgUnit->id,
-            'description' => 'Denied activity',
-        ]);
-
-        getJson('/v1/activity-logs')
-            ->assertOk()
-            ->assertJsonCount(0, 'data');
-    });
-
-    test('excludes activities from inaccessible organizational units', function (): void {
-        ['tenant' => $tenant, 'user' => $user] = createActivityLogContext();
-
-        givePermissionWithTenant($user, $tenant->id, 'activity_log.read');
-        actingAs($user, 'sanctum');
-
-        $accessibleUnit = OrganizationalUnit::factory()->create([
-            'tenant_id' => $tenant->id,
-        ]);
-
-        $inaccessibleUnit = OrganizationalUnit::factory()->create([
-            'tenant_id' => $tenant->id,
-        ]);
-
-        UserInternalOrganizationalScope::factory()->create([
-            'user_id' => $user->id,
-            'organizational_unit_id' => $accessibleUnit->id,
-            'access_level' => 'read',
-            'min_viewable_rank' => null,
-            'max_viewable_rank' => null,
-        ]);
-
-        Activity::factory()->create([
-            'tenant_id' => $tenant->id,
-            'organizational_unit_id' => $accessibleUnit->id,
-            'description' => 'Accessible activity',
-        ]);
-
-        Activity::factory()->create([
-            'tenant_id' => $tenant->id,
-            'organizational_unit_id' => $inaccessibleUnit->id,
-            'description' => 'Inaccessible activity',
-        ]);
-
-        $response = getJson('/v1/activity-logs');
-
-        $response->assertOk();
-        expect($response->json('data'))->toHaveCount(1);
-        expect($response->json('data')[0]['description'])->toBe('Accessible activity');
-    });
-
-    test('excludes global activities for users with organizational scopes', function (): void {
-        ['tenant' => $tenant, 'user' => $user] = createActivityLogContext();
-
-        givePermissionWithTenant($user, $tenant->id, 'activity_log.read');
-        actingAs($user, 'sanctum');
-
-        $orgUnit = OrganizationalUnit::factory()->create([
-            'tenant_id' => $tenant->id,
-        ]);
-
-        UserInternalOrganizationalScope::factory()->create([
-            'user_id' => $user->id,
-            'organizational_unit_id' => $orgUnit->id,
-            'access_level' => 'read',
-            'min_viewable_rank' => null,
-            'max_viewable_rank' => null,
-        ]);
-
-        Activity::factory()->create([
-            'tenant_id' => $tenant->id,
-            'organizational_unit_id' => null,
-            'description' => 'Global activity',
-        ]);
-
-        Activity::factory()->create([
-            'tenant_id' => $tenant->id,
-            'organizational_unit_id' => $orgUnit->id,
-            'description' => 'Scoped activity',
-        ]);
-
-        $response = getJson('/v1/activity-logs');
-
-        $response->assertOk();
-        expect($response->json('data'))->toHaveCount(1);
-        expect($response->json('data')[0]['description'])->toBe('Scoped activity');
-    });
-
-    test('filters by leadership level - only shows subordinates activities', function (): void {
-        ['tenant' => $tenant, 'user' => $user] = createActivityLogContext();
-
-        givePermissionWithTenant($user, $tenant->id, 'activity_log.read');
-        actingAs($user, 'sanctum');
-
-        $orgUnit = OrganizationalUnit::factory()->create([
-            'tenant_id' => $tenant->id,
-        ]);
-
-        UserInternalOrganizationalScope::factory()->create([
-            'user_id' => $user->id,
-            'organizational_unit_id' => $orgUnit->id,
-            'access_level' => 'read',
-            'min_viewable_rank' => 2,
-            'max_viewable_rank' => 5,
-        ]);
-
-        $seniorManager = User::factory()->create(['tenant_id' => $tenant->id]);
-        Employee::factory()->create([
-            'tenant_id' => $tenant->id,
-            'user_id' => $seniorManager->id,
-            'management_level' => 1,
-        ]);
-
-        $subordinate = User::factory()->create(['tenant_id' => $tenant->id]);
-        Employee::factory()->create([
-            'tenant_id' => $tenant->id,
-            'user_id' => $subordinate->id,
-            'management_level' => 3,
-        ]);
-
-        Activity::factory()->create([
-            'tenant_id' => $tenant->id,
-            'organizational_unit_id' => $orgUnit->id,
             'causer_type' => User::class,
-            'causer_id' => $seniorManager->id,
-            'description' => 'Senior manager activity',
+            'causer_id' => $user->id,
+            'log_name' => 'system',
         ]);
 
-        Activity::factory()->create([
-            'tenant_id' => $tenant->id,
-            'organizational_unit_id' => $orgUnit->id,
-            'causer_type' => User::class,
-            'causer_id' => $subordinate->id,
-            'description' => 'Subordinate activity',
-        ]);
-
-        $response = getJson('/v1/activity-logs');
-
-        $response->assertOk();
-        expect($response->json('data'))->toHaveCount(1);
-        expect($response->json('data')[0]['description'])->toBe('Subordinate activity');
-    });
-
-    test('shows system-generated activities regardless of leadership level', function (): void {
-        ['tenant' => $tenant, 'user' => $user] = createActivityLogContext();
-
-        givePermissionWithTenant($user, $tenant->id, 'activity_log.read');
-        actingAs($user, 'sanctum');
-
-        $orgUnit = OrganizationalUnit::factory()->create([
-            'tenant_id' => $tenant->id,
-        ]);
-
-        UserInternalOrganizationalScope::factory()->create([
-            'user_id' => $user->id,
-            'organizational_unit_id' => $orgUnit->id,
-            'access_level' => 'read',
-            'min_viewable_rank' => 2,
-            'max_viewable_rank' => 5,
-        ]);
-
-        Activity::factory()->create([
-            'tenant_id' => $tenant->id,
-            'organizational_unit_id' => $orgUnit->id,
-            'causer_type' => null,
-            'causer_id' => null,
-            'description' => 'System activity',
-        ]);
-
-        $response = getJson('/v1/activity-logs');
-
-        $response->assertOk();
-        expect($response->json('data'))->toHaveCount(1);
-        expect($response->json('data')[0]['description'])->toBe('System activity');
-    });
-
-    test('hides user-caused system activities without system activity permission', function (): void {
-        ['tenant' => $tenant, 'user' => $user] = createActivityLogContext();
-
-        givePermissionWithTenant($user, $tenant->id, 'activity_log.read');
-        actingAs($user, 'sanctum');
-
-        $orgUnit = OrganizationalUnit::factory()->create([
-            'tenant_id' => $tenant->id,
-        ]);
-
-        UserInternalOrganizationalScope::factory()->create([
-            'user_id' => $user->id,
-            'organizational_unit_id' => $orgUnit->id,
-            'access_level' => 'read',
-            'min_viewable_rank' => 2,
-            'max_viewable_rank' => 5,
-        ]);
-
-        $systemUser = User::factory()->create(['tenant_id' => $tenant->id]);
-
-        Activity::factory()->create([
-            'tenant_id' => $tenant->id,
-            'organizational_unit_id' => $orgUnit->id,
-            'causer_type' => User::class,
-            'causer_id' => $systemUser->id,
-            'description' => 'Privileged user activity',
-        ]);
-
-        $response = getJson('/v1/activity-logs');
-
-        $response->assertOk();
-        expect($response->json('data'))->toHaveCount(0);
-    });
-
-    test('excludes scoped activities when deprovisioning removed their OU employee context', function (): void {
-        ['tenant' => $tenant, 'user' => $user] = createActivityLogContext();
-
-        givePermissionWithTenant($user, $tenant->id, 'activity_log.read');
-        actingAs($user, 'sanctum');
-
-        $orgUnit = OrganizationalUnit::factory()->create([
-            'tenant_id' => $tenant->id,
-        ]);
-
-        UserInternalOrganizationalScope::factory()->create([
-            'user_id' => $user->id,
-            'organizational_unit_id' => $orgUnit->id,
-            'access_level' => 'read',
-            'min_viewable_rank' => 2,
-            'max_viewable_rank' => 5,
-        ]);
-
-        $seniorManager = User::factory()->create(['tenant_id' => $tenant->id]);
-        $seniorEmployee = Employee::factory()->create([
-            'tenant_id' => $tenant->id,
-            'user_id' => $seniorManager->id,
-            'management_level' => 1,
-        ]);
-
-        $subordinate = User::factory()->create(['tenant_id' => $tenant->id]);
-        $subordinateEmployee = Employee::factory()->create([
-            'tenant_id' => $tenant->id,
-            'user_id' => $subordinate->id,
-            'management_level' => 3,
-        ]);
-
-        Activity::factory()->create([
-            'tenant_id' => $tenant->id,
-            'organizational_unit_id' => $orgUnit->id,
-            'causer_type' => User::class,
-            'causer_id' => $seniorManager->id,
-            'description' => 'Deprovisioned senior activity',
-        ]);
-
-        Activity::factory()->create([
-            'tenant_id' => $tenant->id,
-            'organizational_unit_id' => $orgUnit->id,
-            'causer_type' => User::class,
-            'causer_id' => $subordinate->id,
-            'description' => 'Deprovisioned subordinate activity',
-        ]);
-
-        app(EmployeeLifecycleService::class)->delete($seniorEmployee);
-        app(EmployeeLifecycleService::class)->delete($subordinateEmployee);
-
-        $response = getJson('/v1/activity-logs');
-
-        $response->assertOk();
-        expect($response->json('data'))->toHaveCount(0);
-    });
-
-    test('ignores preserved rank context while a current employee causer still exists', function (): void {
-        ['tenant' => $tenant, 'user' => $user] = createActivityLogContext();
-
-        givePermissionWithTenant($user, $tenant->id, 'activity_log.read');
-        actingAs($user, 'sanctum');
-
-        $orgUnit = OrganizationalUnit::factory()->create([
-            'tenant_id' => $tenant->id,
-        ]);
-
-        UserInternalOrganizationalScope::factory()->create([
-            'user_id' => $user->id,
-            'organizational_unit_id' => $orgUnit->id,
-            'access_level' => 'read',
-            'min_viewable_rank' => 2,
-            'max_viewable_rank' => 5,
-        ]);
-
-        $seniorManager = User::factory()->create(['tenant_id' => $tenant->id]);
-        $seniorEmployee = Employee::factory()->create([
-            'tenant_id' => $tenant->id,
-            'user_id' => $seniorManager->id,
-            'management_level' => 1,
-        ]);
-
-        Activity::factory()->create([
-            'tenant_id' => $tenant->id,
-            'organizational_unit_id' => $orgUnit->id,
-            'causer_type' => User::class,
-            'causer_id' => $seniorManager->id,
-            'description' => 'Current senior activity with stale preserved context',
-            'properties' => [
-                'causer_employee_id' => $seniorEmployee->id,
-                'causer_employee_organizational_unit_id' => $orgUnit->id,
-                'causer_employee_management_level' => 3,
-            ],
-        ]);
-
-        $response = getJson('/v1/activity-logs');
-
-        $response->assertOk();
-        expect($response->json('data'))->toHaveCount(0);
+        $this->getJson('/v1/activity-logs')->assertOk()->assertJsonCount(0, 'data');
+        $this->getJson("/v1/activity-logs/{$activity->id}")->assertNotFound();
+        grantTenantTestPermission($membership, 'activity_log.read_system');
+        $this->getJson('/v1/activity-logs')->assertOk()->assertJsonPath('data.0.id', (string) $activity->id);
+        $this->getJson("/v1/activity-logs/{$activity->id}/verify")->assertOk();
     });
 
     test('filters by date range', function (): void {
-        ['tenant' => $tenant, 'user' => $user] = createActivityLogContext();
+        ['tenant' => $tenant, 'membership' => $membership, 'user' => $user] = createActivityLogContext();
 
-        givePermissionWithTenant($user, $tenant->id, 'activity_log.read');
-        actingAs($user, 'sanctum');
+        grantTenantTestPermission($membership, 'activity_log.read');
+        $this->withToken(issueTenantTestToken($user));
 
         Activity::factory()->create([
             'tenant_id' => $tenant->id,
-            'organizational_unit_id' => null,
             'description' => 'Old activity',
             'created_at' => now()->subDays(10),
         ]);
 
         Activity::factory()->create([
             'tenant_id' => $tenant->id,
-            'organizational_unit_id' => null,
             'description' => 'Recent activity',
             'created_at' => now()->subDays(2),
         ]);
@@ -543,21 +183,19 @@ describe('GET /v1/activity-logs', function () {
     });
 
     test('filters by log_name', function (): void {
-        ['tenant' => $tenant, 'user' => $user] = createActivityLogContext();
+        ['tenant' => $tenant, 'membership' => $membership, 'user' => $user] = createActivityLogContext();
 
-        givePermissionWithTenant($user, $tenant->id, 'activity_log.read');
-        actingAs($user, 'sanctum');
+        grantTenantTestPermission($membership, 'activity_log.read');
+        $this->withToken(issueTenantTestToken($user));
 
         Activity::factory()->create([
             'tenant_id' => $tenant->id,
-            'organizational_unit_id' => null,
             'log_name' => 'authentication',
             'description' => 'User logged in',
         ]);
 
         Activity::factory()->create([
             'tenant_id' => $tenant->id,
-            'organizational_unit_id' => null,
             'log_name' => 'hr_access',
             'description' => 'HR data accessed',
         ]);
@@ -570,20 +208,18 @@ describe('GET /v1/activity-logs', function () {
     });
 
     test('searches in description', function (): void {
-        ['tenant' => $tenant, 'user' => $user] = createActivityLogContext();
+        ['tenant' => $tenant, 'membership' => $membership, 'user' => $user] = createActivityLogContext();
 
-        givePermissionWithTenant($user, $tenant->id, 'activity_log.read');
-        actingAs($user, 'sanctum');
+        grantTenantTestPermission($membership, 'activity_log.read');
+        $this->withToken(issueTenantTestToken($user));
 
         Activity::factory()->create([
             'tenant_id' => $tenant->id,
-            'organizational_unit_id' => null,
             'description' => 'Employee contract updated',
         ]);
 
         Activity::factory()->create([
             'tenant_id' => $tenant->id,
-            'organizational_unit_id' => null,
             'description' => 'User logged out',
         ]);
 
@@ -595,10 +231,10 @@ describe('GET /v1/activity-logs', function () {
     });
 
     test('finds customer and site create delete history by searchable subject metadata', function (): void {
-        ['tenant' => $tenant, 'user' => $user] = createActivityLogContext();
+        ['tenant' => $tenant, 'membership' => $membership, 'user' => $user] = createActivityLogContext();
 
-        givePermissionWithTenant($user, $tenant->id, 'activity_log.read');
-        actingAs($user, 'sanctum');
+        grantTenantTestPermission($membership, 'activity_log.read');
+        $this->withToken(issueTenantTestToken($user));
 
         $customer = Customer::factory()->create([
             'tenant_id' => $tenant->id,
@@ -613,6 +249,7 @@ describe('GET /v1/activity-logs', function () {
         ]);
 
         $site->delete();
+        $customer->customerEstablishments()->sole()->delete();
         $customer->delete();
 
         $customerResponse = getJson('/v1/activity-logs?search=Observability%20Customer');
@@ -633,14 +270,13 @@ describe('GET /v1/activity-logs', function () {
     });
 
     test('finds legacy customer and site history through attribute changes when subject metadata is absent', function (): void {
-        ['tenant' => $tenant, 'user' => $user] = createActivityLogContext();
+        ['tenant' => $tenant, 'membership' => $membership, 'user' => $user] = createActivityLogContext();
 
-        givePermissionWithTenant($user, $tenant->id, 'activity_log.read');
-        actingAs($user, 'sanctum');
+        grantTenantTestPermission($membership, 'activity_log.read');
+        $this->withToken(issueTenantTestToken($user));
 
         Activity::factory()->create([
             'tenant_id' => $tenant->id,
-            'organizational_unit_id' => null,
             'log_name' => 'customer_changes',
             'description' => 'created',
             'attribute_changes' => [
@@ -654,7 +290,6 @@ describe('GET /v1/activity-logs', function () {
 
         Activity::factory()->create([
             'tenant_id' => $tenant->id,
-            'organizational_unit_id' => null,
             'log_name' => 'site_management',
             'description' => 'deleted',
             'attribute_changes' => [
@@ -678,20 +313,18 @@ describe('GET /v1/activity-logs', function () {
     });
 
     test('treats backslash wildcard sequences in activity search input as literal text', function (): void {
-        ['tenant' => $tenant, 'user' => $user] = createActivityLogContext();
+        ['tenant' => $tenant, 'membership' => $membership, 'user' => $user] = createActivityLogContext();
 
-        givePermissionWithTenant($user, $tenant->id, 'activity_log.read');
-        actingAs($user, 'sanctum');
+        grantTenantTestPermission($membership, 'activity_log.read');
+        $this->withToken(issueTenantTestToken($user));
 
         Activity::factory()->create([
             'tenant_id' => $tenant->id,
-            'organizational_unit_id' => null,
             'description' => 'Literal foo\%_bar marker',
         ]);
 
         Activity::factory()->create([
             'tenant_id' => $tenant->id,
-            'organizational_unit_id' => null,
             'description' => 'Literal fooXbar marker',
         ]);
 
@@ -703,7 +336,7 @@ describe('GET /v1/activity-logs', function () {
     });
 
     test('escapes backslashes in search bindings with the shared like-pattern helper', function (): void {
-        $controller = new class extends ActivityLogController
+        $controller = new class(app(CredentialMembershipService::class), app(ActivityPolicy::class)) extends ActivityLogController
         {
             public function applyFiltersForTest($query, IndexActivityLogRequest $request): void
             {
@@ -722,7 +355,7 @@ describe('GET /v1/activity-logs', function () {
     });
 
     test('skips search predicates when the search input is empty', function (): void {
-        $controller = new class extends ActivityLogController
+        $controller = new class(app(CredentialMembershipService::class), app(ActivityPolicy::class)) extends ActivityLogController
         {
             public function applyFiltersForTest($query, IndexActivityLogRequest $request): void
             {
@@ -742,7 +375,7 @@ describe('GET /v1/activity-logs', function () {
     });
 
     test('searches persisted subject metadata without jsonb casting', function (): void {
-        $controller = new class extends ActivityLogController
+        $controller = new class(app(CredentialMembershipService::class), app(ActivityPolicy::class)) extends ActivityLogController
         {
             public function applyFiltersForTest($query, IndexActivityLogRequest $request): void
             {
@@ -765,14 +398,13 @@ describe('GET /v1/activity-logs', function () {
     });
 
     test('respects pagination parameters', function (): void {
-        ['tenant' => $tenant, 'user' => $user] = createActivityLogContext();
+        ['tenant' => $tenant, 'membership' => $membership, 'user' => $user] = createActivityLogContext();
 
-        givePermissionWithTenant($user, $tenant->id, 'activity_log.read');
-        actingAs($user, 'sanctum');
+        grantTenantTestPermission($membership, 'activity_log.read');
+        $this->withToken(issueTenantTestToken($user));
 
         Activity::factory()->count(15)->create([
             'tenant_id' => $tenant->id,
-            'organizational_unit_id' => null,
         ]);
 
         $response = getJson('/v1/activity-logs?per_page=5');
@@ -784,21 +416,19 @@ describe('GET /v1/activity-logs', function () {
     });
 
     test('enforces tenant isolation', function (): void {
-        ['tenant' => $tenant, 'user' => $user] = createActivityLogContext();
+        ['tenant' => $tenant, 'membership' => $membership, 'user' => $user] = createActivityLogContext();
 
-        givePermissionWithTenant($user, $tenant->id, 'activity_log.read');
-        actingAs($user, 'sanctum');
+        grantTenantTestPermission($membership, 'activity_log.read');
+        $this->withToken(issueTenantTestToken($user));
 
         Activity::factory()->create([
             'tenant_id' => $tenant->id,
-            'organizational_unit_id' => null,
             'description' => 'Own tenant activity',
         ]);
 
         $otherTenant = Tenant::factory()->create();
         Activity::factory()->create([
             'tenant_id' => $otherTenant->id,
-            'organizational_unit_id' => null,
             'description' => 'Other tenant activity',
         ]);
 
@@ -816,7 +446,6 @@ describe('GET /v1/activity-logs/{activity}', function () {
 
         $activity = Activity::factory()->create([
             'tenant_id' => $tenant->id,
-            'organizational_unit_id' => null,
         ]);
 
         $response = getJson("/v1/activity-logs/{$activity->id}");
@@ -824,14 +453,13 @@ describe('GET /v1/activity-logs/{activity}', function () {
     });
 
     test('returns 403 when user lacks activity_log.read permission', function (): void {
-        ['tenant' => $tenant, 'user' => $user] = createActivityLogContext();
+        ['tenant' => $tenant, 'membership' => $membership, 'user' => $user] = createActivityLogContext();
 
         $activity = Activity::factory()->create([
             'tenant_id' => $tenant->id,
-            'organizational_unit_id' => null,
         ]);
 
-        actingAs($user, 'sanctum');
+        $this->withToken(issueTenantTestToken($user));
 
         $response = getJson("/v1/activity-logs/{$activity->id}");
 
@@ -839,15 +467,14 @@ describe('GET /v1/activity-logs/{activity}', function () {
     });
 
     test('returns 404 when user tries to access activity from different tenant', function (): void {
-        ['tenant' => $tenant, 'user' => $user] = createActivityLogContext();
+        ['tenant' => $tenant, 'membership' => $membership, 'user' => $user] = createActivityLogContext();
 
-        givePermissionWithTenant($user, $tenant->id, 'activity_log.read');
-        actingAs($user, 'sanctum');
+        grantTenantTestPermission($membership, 'activity_log.read');
+        $this->withToken(issueTenantTestToken($user));
 
         $otherTenant = Tenant::factory()->create();
         $activity = Activity::factory()->create([
             'tenant_id' => $otherTenant->id,
-            'organizational_unit_id' => null,
         ]);
 
         $response = getJson("/v1/activity-logs/{$activity->id}");
@@ -856,10 +483,10 @@ describe('GET /v1/activity-logs/{activity}', function () {
     });
 
     test('returns 404 for a non-existent activity', function (): void {
-        ['tenant' => $tenant, 'user' => $user] = createActivityLogContext();
+        ['tenant' => $tenant, 'membership' => $membership, 'user' => $user] = createActivityLogContext();
 
-        givePermissionWithTenant($user, $tenant->id, 'activity_log.read');
-        actingAs($user, 'sanctum');
+        grantTenantTestPermission($membership, 'activity_log.read');
+        $this->withToken(issueTenantTestToken($user));
 
         $response = getJson('/v1/activity-logs/1');
 
@@ -868,14 +495,13 @@ describe('GET /v1/activity-logs/{activity}', function () {
     });
 
     test('returns global activity when user has permission', function (): void {
-        ['tenant' => $tenant, 'user' => $user] = createActivityLogContext();
+        ['tenant' => $tenant, 'membership' => $membership, 'user' => $user] = createActivityLogContext();
 
-        givePermissionWithTenant($user, $tenant->id, 'activity_log.read');
-        actingAs($user, 'sanctum');
+        grantTenantTestPermission($membership, 'activity_log.read');
+        $this->withToken(issueTenantTestToken($user));
 
         $activity = Activity::factory()->create([
             'tenant_id' => $tenant->id,
-            'organizational_unit_id' => null,
             'log_name' => 'authentication',
             'description' => 'User logged in',
         ]);
@@ -894,21 +520,20 @@ describe('GET /v1/activity-logs/{activity}', function () {
                 ],
             ]);
 
-        expect($response->json('data.id'))->toBe($activity->id);
+        expect($response->json('data.id'))->toBe((string) $activity->id);
         expect($response->json('data.log_name'))->toBe('authentication');
     });
 
-    test('returns 403 for global privileged-user activity without read_system permission', function (): void {
-        ['tenant' => $tenant, 'user' => $user] = createActivityLogContext();
+    test('returns a neutral 404 for global privileged-user activity without read_system permission', function (): void {
+        ['tenant' => $tenant, 'membership' => $membership, 'user' => $user] = createActivityLogContext();
 
-        givePermissionWithTenant($user, $tenant->id, 'activity_log.read');
-        actingAs($user, 'sanctum');
+        grantTenantTestPermission($membership, 'activity_log.read');
+        $this->withToken(issueTenantTestToken($user));
 
-        $systemUser = User::factory()->create(['tenant_id' => $tenant->id]);
+        $systemUser = User::factory()->create();
 
         $activity = Activity::factory()->create([
             'tenant_id' => $tenant->id,
-            'organizational_unit_id' => null,
             'causer_type' => User::class,
             'causer_id' => $systemUser->id,
             'log_name' => 'authentication',
@@ -916,18 +541,17 @@ describe('GET /v1/activity-logs/{activity}', function () {
         ]);
 
         getJson("/v1/activity-logs/{$activity->id}")
-            ->assertForbidden();
+            ->assertNotFound();
     });
 
     test('returns own global privileged-user activity without read_system permission', function (): void {
-        ['tenant' => $tenant, 'user' => $user] = createActivityLogContext();
+        ['tenant' => $tenant, 'membership' => $membership, 'user' => $user] = createActivityLogContext();
 
-        givePermissionWithTenant($user, $tenant->id, 'activity_log.read');
-        actingAs($user, 'sanctum');
+        grantTenantTestPermission($membership, 'activity_log.read');
+        $this->withToken(issueTenantTestToken($user));
 
         $activity = Activity::factory()->create([
             'tenant_id' => $tenant->id,
-            'organizational_unit_id' => null,
             'causer_type' => User::class,
             'causer_id' => $user->id,
             'log_name' => 'authentication',
@@ -936,153 +560,18 @@ describe('GET /v1/activity-logs/{activity}', function () {
 
         getJson("/v1/activity-logs/{$activity->id}")
             ->assertOk()
-            ->assertJsonPath('data.id', $activity->id)
+            ->assertJsonPath('data.id', (string) $activity->id)
             ->assertJsonPath('data.description', 'Own privileged global detail activity');
     });
 
-    test('returns activity from accessible organizational unit', function (): void {
-        ['tenant' => $tenant, 'user' => $user] = createActivityLogContext();
-
-        givePermissionWithTenant($user, $tenant->id, 'activity_log.read');
-        actingAs($user, 'sanctum');
-
-        $orgUnit = OrganizationalUnit::factory()->create([
-            'tenant_id' => $tenant->id,
-        ]);
-
-        UserInternalOrganizationalScope::factory()->create([
-            'user_id' => $user->id,
-            'organizational_unit_id' => $orgUnit->id,
-            'access_level' => 'read',
-            'min_viewable_rank' => null,
-            'max_viewable_rank' => null,
-        ]);
-
-        $activity = Activity::factory()->create([
-            'tenant_id' => $tenant->id,
-            'organizational_unit_id' => $orgUnit->id,
-        ]);
-
-        $response = getJson("/v1/activity-logs/{$activity->id}");
-
-        $response->assertOk();
-        expect($response->json('data.id'))->toBe($activity->id);
-    });
-
-    test('denies deprovisioned employee activity without preserved OU context', function (): void {
-        ['tenant' => $tenant, 'user' => $user] = createActivityLogContext();
-
-        givePermissionWithTenant($user, $tenant->id, 'activity_log.read');
-        actingAs($user, 'sanctum');
-
-        $orgUnit = OrganizationalUnit::factory()->create([
-            'tenant_id' => $tenant->id,
-        ]);
-
-        UserInternalOrganizationalScope::factory()->create([
-            'user_id' => $user->id,
-            'organizational_unit_id' => $orgUnit->id,
-            'access_level' => 'read',
-            'min_viewable_rank' => 2,
-            'max_viewable_rank' => 5,
-        ]);
-
-        $subordinate = User::factory()->create(['tenant_id' => $tenant->id]);
-        $subordinateEmployee = Employee::factory()->create([
-            'tenant_id' => $tenant->id,
-            'user_id' => $subordinate->id,
-            'management_level' => 3,
-        ]);
-
-        $activity = Activity::factory()->create([
-            'tenant_id' => $tenant->id,
-            'organizational_unit_id' => $orgUnit->id,
-            'causer_type' => User::class,
-            'causer_id' => $subordinate->id,
-            'description' => 'Viewable deprovisioned subordinate activity',
-        ]);
-
-        app(EmployeeLifecycleService::class)->delete($subordinateEmployee);
-
-        $response = getJson("/v1/activity-logs/{$activity->id}");
-
-        $response->assertForbidden();
-    });
-
-    test('denies deprovisioned employee activity after rank changes without OU context', function (): void {
-        ['tenant' => $tenant, 'user' => $user] = createActivityLogContext();
-
-        givePermissionWithTenant($user, $tenant->id, 'activity_log.read');
-        actingAs($user, 'sanctum');
-
-        $orgUnit = OrganizationalUnit::factory()->create([
-            'tenant_id' => $tenant->id,
-        ]);
-
-        UserInternalOrganizationalScope::factory()->create([
-            'user_id' => $user->id,
-            'organizational_unit_id' => $orgUnit->id,
-            'access_level' => 'read',
-            'min_viewable_rank' => 2,
-            'max_viewable_rank' => 5,
-        ]);
-
-        $subordinate = User::factory()->create(['tenant_id' => $tenant->id]);
-        $subordinateEmployee = Employee::factory()->create([
-            'tenant_id' => $tenant->id,
-            'user_id' => $subordinate->id,
-            'management_level' => 3,
-        ]);
-
-        $activity = Activity::create([
-            'tenant_id' => $tenant->id,
-            'organizational_unit_id' => $orgUnit->id,
-            'causer_type' => User::class,
-            'causer_id' => $subordinate->id,
-            'log_name' => 'scope_changes',
-            'description' => 'Originally viewable deprovisioned subordinate activity',
-        ]);
-
-        $subordinateEmployee->forceFill([
-            'management_level' => 1,
-        ])->save();
-
-        app(EmployeeLifecycleService::class)->delete($subordinateEmployee);
-
-        $response = getJson("/v1/activity-logs/{$activity->id}");
-
-        $response->assertForbidden();
-    });
-
-    test('returns 403 for activity in inaccessible organizational unit', function (): void {
-        ['tenant' => $tenant, 'user' => $user] = createActivityLogContext();
-
-        givePermissionWithTenant($user, $tenant->id, 'activity_log.read');
-        actingAs($user, 'sanctum');
-
-        $inaccessibleUnit = OrganizationalUnit::factory()->create([
-            'tenant_id' => $tenant->id,
-        ]);
-
-        $activity = Activity::factory()->create([
-            'tenant_id' => $tenant->id,
-            'organizational_unit_id' => $inaccessibleUnit->id,
-        ]);
-
-        $response = getJson("/v1/activity-logs/{$activity->id}");
-
-        $response->assertStatus(403);
-    });
-
     test('includes verification data when requested', function (): void {
-        ['tenant' => $tenant, 'user' => $user] = createActivityLogContext();
+        ['tenant' => $tenant, 'membership' => $membership, 'user' => $user] = createActivityLogContext();
 
-        givePermissionWithTenant($user, $tenant->id, 'activity_log.read');
-        actingAs($user, 'sanctum');
+        grantTenantTestPermission($membership, 'activity_log.read');
+        $this->withToken(issueTenantTestToken($user));
 
         $activity = Activity::factory()->create([
             'tenant_id' => $tenant->id,
-            'organizational_unit_id' => null,
         ]);
 
         $activity->refresh();
@@ -1109,7 +598,6 @@ describe('GET /v1/activity-logs/{activity}/verify', function () {
 
         $activity = Activity::factory()->create([
             'tenant_id' => $tenant->id,
-            'organizational_unit_id' => null,
         ]);
 
         $response = getJson("/v1/activity-logs/{$activity->id}/verify");
@@ -1117,14 +605,13 @@ describe('GET /v1/activity-logs/{activity}/verify', function () {
     });
 
     test('returns 403 when user lacks activity_log.read permission', function (): void {
-        ['tenant' => $tenant, 'user' => $user] = createActivityLogContext();
+        ['tenant' => $tenant, 'membership' => $membership, 'user' => $user] = createActivityLogContext();
 
         $activity = Activity::factory()->create([
             'tenant_id' => $tenant->id,
-            'organizational_unit_id' => null,
         ]);
 
-        actingAs($user, 'sanctum');
+        $this->withToken(issueTenantTestToken($user));
 
         $response = getJson("/v1/activity-logs/{$activity->id}/verify");
 
@@ -1132,14 +619,13 @@ describe('GET /v1/activity-logs/{activity}/verify', function () {
     });
 
     test('returns verification results for accessible activity', function (): void {
-        ['tenant' => $tenant, 'user' => $user] = createActivityLogContext();
+        ['tenant' => $tenant, 'membership' => $membership, 'user' => $user] = createActivityLogContext();
 
-        givePermissionWithTenant($user, $tenant->id, 'activity_log.read');
-        actingAs($user, 'sanctum');
+        grantTenantTestPermission($membership, 'activity_log.read');
+        $this->withToken(issueTenantTestToken($user));
 
         $activity = Activity::factory()->create([
             'tenant_id' => $tenant->id,
-            'organizational_unit_id' => null,
             'log_name' => 'authentication',
         ]);
 
@@ -1166,21 +652,20 @@ describe('GET /v1/activity-logs/{activity}/verify', function () {
                 ],
             ]);
 
-        expect($response->json('data.activity_id'))->toBe($activity->id);
+        expect($response->json('data.activity_id'))->toBe((string) $activity->id);
         expect($response->json('data.verification.chain_valid'))->toBeTrue();
         expect($response->json('data.verification.chain_link_valid'))->toBeTrue();
     });
 
     test('returns 404 for verification when activity belongs to different tenant', function (): void {
-        ['tenant' => $tenant, 'user' => $user] = createActivityLogContext();
+        ['tenant' => $tenant, 'membership' => $membership, 'user' => $user] = createActivityLogContext();
 
-        givePermissionWithTenant($user, $tenant->id, 'activity_log.read');
-        actingAs($user, 'sanctum');
+        grantTenantTestPermission($membership, 'activity_log.read');
+        $this->withToken(issueTenantTestToken($user));
 
         $otherTenant = Tenant::factory()->create();
         $activity = Activity::factory()->create([
             'tenant_id' => $otherTenant->id,
-            'organizational_unit_id' => null,
         ]);
 
         $response = getJson("/v1/activity-logs/{$activity->id}/verify");
@@ -1189,10 +674,10 @@ describe('GET /v1/activity-logs/{activity}/verify', function () {
     });
 
     test('returns 404 for verification of a non-existent activity', function (): void {
-        ['tenant' => $tenant, 'user' => $user] = createActivityLogContext();
+        ['tenant' => $tenant, 'membership' => $membership, 'user' => $user] = createActivityLogContext();
 
-        givePermissionWithTenant($user, $tenant->id, 'activity_log.read');
-        actingAs($user, 'sanctum');
+        grantTenantTestPermission($membership, 'activity_log.read');
+        $this->withToken(issueTenantTestToken($user));
 
         $response = getJson('/v1/activity-logs/1/verify');
 

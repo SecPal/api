@@ -12,10 +12,9 @@ use App\Models\ServiceBooking;
 use App\Models\Tenant;
 use App\Models\TenantKey;
 use App\Models\User;
+use App\Services\TenantMembershipService;
 use Illuminate\Foundation\Testing\RefreshDatabase;
-use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Str;
-use Spatie\Permission\PermissionRegistrar;
 
 uses(RefreshDatabase::class)->group('serial');
 
@@ -24,13 +23,13 @@ beforeEach(function (): void {
     TenantKey::setKekPath(getTestKekPath());
     TenantKey::generateKek();
     $this->tenant = Tenant::factory()->create();
-    $this->actor = User::factory()->create(['tenant_id' => $this->tenant->id]);
-    $this->token = $this->actor->createToken('internal-cost-center-api')->plainTextToken;
-    Artisan::call('db:seed', ['--class' => 'RolesAndPermissionsSeeder']);
+    $this->actor = User::factory()->create();
+    $this->membership = app(TenantMembershipService::class)->link($this->tenant->id, $this->actor->id, null);
+    grantTenantTestPermission($this->membership, 'access_assignments.read');
+    $this->token = issueTenantTestToken($this->actor);
 });
 
 afterEach(function (): void {
-    app(PermissionRegistrar::class)->setPermissionsTeamId(null);
     cleanupTestKekFile();
     TenantKey::setKekPath(null);
 });
@@ -38,7 +37,7 @@ afterEach(function (): void {
 function grantInternalCostCenterApiPermissions(object $test, string ...$abilities): void
 {
     foreach ($abilities as $ability) {
-        givePermissionWithTenant($test->actor, $test->tenant->id, $ability);
+        grantTenantTestPermission($test->membership, $ability);
     }
 }
 

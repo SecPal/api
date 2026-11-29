@@ -17,7 +17,6 @@ use Illuminate\Foundation\Testing\RefreshDatabaseState;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\ParallelTesting;
-use Spatie\Permission\PermissionRegistrar;
 
 uses()->group('serial');
 
@@ -42,8 +41,8 @@ function refreshServiceBookingConcurrencyDatabase(): void
 
     DB::purge();
     DB::reconnect();
-    Artisan::call('migrate:fresh', ['--force' => true]);
-    app(PermissionRegistrar::class)->forgetCachedPermissions();
+    expect(Artisan::call('migrate:fresh', ['--force' => true]))->toBe(0);
+    Tests\Support\GlobalIdentityTestFixture::prepare();
 }
 
 beforeEach(function (): void {
@@ -51,11 +50,9 @@ beforeEach(function (): void {
     incrementTestKekCounter();
     TenantKey::setKekPath(getTestKekPath());
     TenantKey::generateKek();
-    Artisan::call('db:seed', ['--class' => 'RolesAndPermissionsSeeder']);
 });
 
 afterEach(function (): void {
-    app(PermissionRegistrar::class)->setPermissionsTeamId(null);
     refreshServiceBookingConcurrencyDatabase();
     RefreshDatabaseState::$migrated = false;
     cleanupTestKekFile();
@@ -64,11 +61,8 @@ afterEach(function (): void {
 
 function serviceBookingConcurrencyActor(Tenant $tenant): User
 {
-    $actor = User::factory()->create(['tenant_id' => $tenant->id]);
-    foreach (['service_bookings.update', 'service_bookings.retire'] as $permission) {
-        givePermissionWithTenant($actor, $tenant->id, $permission);
-    }
-    app(PermissionRegistrar::class)->setPermissionsTeamId($tenant->id);
+    $actor = User::factory()->create();
+    bindTenantTestMembership(createTenantTestMembership($tenant, $actor, ['service_bookings.update', 'service_bookings.retire']));
 
     return $actor;
 }
@@ -101,14 +95,14 @@ function runConcurrentServiceBookingOperations(User $actor, Closure $operation):
             if ($pid === 0) {
                 DB::purge();
                 DB::reconnect();
-                app(PermissionRegistrar::class)->forgetCachedPermissions();
-                app(PermissionRegistrar::class)->setPermissionsTeamId($actor->tenant_id);
                 while (trim((string) file_get_contents($signal)) !== 'go') {
                     usleep(10_000);
                 }
 
                 try {
-                    $operation(User::query()->findOrFail($actor->id), app(ServiceBookingService::class));
+                    app(App\Services\TenantMembershipService::class)->forAccount($actor->id, static function () use ($operation, $actor): void {
+                        $operation(User::query()->findOrFail($actor->id), app(ServiceBookingService::class));
+                    });
                     $result = ['status' => 'success', 'exception' => null];
                 } catch (Throwable $exception) {
                     $result = ['status' => 'failure', 'exception' => $exception::class];
@@ -215,8 +209,6 @@ function runTransitionBeforeServiceBookingUpdate(
             while (! is_file($locked)) {
                 usleep(25_000);
             }
-            app(PermissionRegistrar::class)->forgetCachedPermissions();
-            app(PermissionRegistrar::class)->setPermissionsTeamId($actor->tenant_id);
             file_put_contents($updaterPidPath, (string) DB::scalar('SELECT pg_backend_pid()'));
             file_put_contents($updaterStarted, 'started');
             try {

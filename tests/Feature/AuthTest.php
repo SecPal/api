@@ -5,24 +5,17 @@
 
 use App\Http\Controllers\AuthController;
 use App\Jobs\DeliverGlobalIdentityOperation;
-use App\Models\Customer;
-use App\Models\CustomerAssignment;
-use App\Models\Employee;
-use App\Models\OrganizationalUnit;
-use App\Models\Site;
 use App\Models\Tenant;
-use App\Models\TenantKey;
 use App\Models\User;
-use App\Services\EmployeeLifecycleService;
-use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Queue;
 use Illuminate\Support\Str;
 use Spatie\Activitylog\Models\Activity;
+use Tests\Support\RebuildsTestDatabase;
 
-uses(RefreshDatabase::class);
+uses(RebuildsTestDatabase::class)->group('serial');
 
 describe('SPA Session Login', function () {
     beforeEach(function () {
@@ -95,11 +88,6 @@ describe('SPA Session Login', function () {
                     'name',
                     'email',
                     'emailVerified',
-                    'roles',
-                    'permissions',
-                    'hasOrganizationalScopes',
-                    'hasCustomerAccess',
-                    'hasSiteAccess',
                 ],
             ])
             ->assertJson([
@@ -109,43 +97,6 @@ describe('SPA Session Login', function () {
                     'emailVerified' => true,
                 ],
             ]);
-    });
-
-    test('spa login and me payloads include employee status, workflow state, and canonical employee fields', function () {
-        $email = 'employee-auth-payload@secpal.dev';
-
-        $user = User::factory()->create([
-            'name' => 'Employee Payload User',
-            'email' => $email,
-            'password' => bcrypt('password123'),
-        ]);
-
-        $employee = Employee::factory()->create([
-            'user_id' => $user->id,
-            'email' => $email,
-            'status' => Employee::STATUS_PRE_CONTRACT,
-            'onboarding_workflow_status' => null,
-            'contract_start_date' => '2026-06-01',
-        ]);
-
-        $this->withHeaders(spaHeaders([
-            'X-XSRF-TOKEN' => issueSpaCsrfToken($this),
-        ]))->postJson('/v1/auth/login', [
-            'email' => $email,
-            'password' => 'password123',
-        ])->assertOk()
-            ->assertJsonPath('user.employeeStatus', Employee::STATUS_PRE_CONTRACT)
-            ->assertJsonPath('user.onboardingWorkflowStatus', Employee::WORKFLOW_STATUS_ACCOUNT_INITIALIZED)
-            ->assertJsonPath('user.employee.id', (string) $employee->id)
-            ->assertJsonPath('user.employee.contractStartDate', '2026-06-01');
-
-        $this->withHeaders(spaHeaders())
-            ->getJson('/v1/me')
-            ->assertOk()
-            ->assertJsonPath('employeeStatus', Employee::STATUS_PRE_CONTRACT)
-            ->assertJsonPath('onboardingWorkflowStatus', Employee::WORKFLOW_STATUS_ACCOUNT_INITIALIZED)
-            ->assertJsonPath('employee.id', (string) $employee->id)
-            ->assertJsonPath('employee.contractStartDate', '2026-06-01');
     });
 
     test('spa login fails with invalid credentials', function () {
@@ -165,73 +116,13 @@ describe('SPA Session Login', function () {
             ->assertJsonValidationErrors(['email']);
     });
 
-    test('primary authentication fails after employee deletion deprovisions a retained shared user account', function (): void {
-        incrementTestKekCounter();
-        TenantKey::setKekPath(getTestKekPath());
-        TenantKey::generateKek();
-
-        try {
-
-            $tenant = Tenant::factory()->create();
-
-            $user = User::factory()->create([
-                'email' => 'retained-shared-user@secpal.dev',
-                'password' => bcrypt('SharedLegacyPassword123!'),
-                'tenant_id' => $tenant->id,
-            ]);
-
-            $orgUnit = OrganizationalUnit::factory()->create([
-                'tenant_id' => $tenant->id,
-            ]);
-
-            $deletedEmployee = Employee::factory()->create([
-                'tenant_id' => $tenant->id,
-                'status' => Employee::STATUS_PRE_CONTRACT,
-                'user_id' => $user->id,
-                'user_account_active' => true,
-            ]);
-
-            $trashedEmployee = Employee::factory()->create([
-                'tenant_id' => $tenant->id,
-                'status' => Employee::STATUS_TERMINATED,
-                'user_id' => $user->id,
-                'user_account_active' => false,
-            ]);
-            $trashedEmployee->delete();
-
-            app(EmployeeLifecycleService::class)->delete($deletedEmployee);
-
-            clearLoginRateLimiter('retained-shared-user@secpal.dev');
-
-            $this->withHeaders(spaHeaders([
-                'X-XSRF-TOKEN' => issueSpaCsrfToken($this),
-            ]))->postJson('/v1/auth/login', [
-                'email' => 'retained-shared-user@secpal.dev',
-                'password' => 'SharedLegacyPassword123!',
-            ])->assertUnprocessable()
-                ->assertJsonValidationErrors(['email']);
-
-            $this->postJson('/v1/auth/token', [
-                'email' => 'retained-shared-user@secpal.dev',
-                'password' => 'SharedLegacyPassword123!',
-                'device_name' => 'integration-test-device',
-            ])->assertUnprocessable()
-                ->assertJsonValidationErrors(['email']);
-        } finally {
-            cleanupTestKekFile();
-            TenantKey::setKekPath(null);
-        }
-    });
-
-    test('spa failed login logs real user tenant instead of client supplied tenant', function () {
-        $actualTenant = Tenant::factory()->create();
+    test('spa failed login does not attribute a global credential failure to a Tenant', function () {
         $spoofedTenant = Tenant::factory()->create();
         $email = 'spa-tenant-log-'.Str::uuid().'@secpal.dev';
 
         User::factory()->create([
             'email' => $email,
             'password' => bcrypt('correct-password'),
-            'tenant_id' => $actualTenant->id,
         ]);
 
         $this->withHeaders(spaCsrfHeaders($this))
@@ -243,16 +134,7 @@ describe('SPA Session Login', function () {
             ->assertUnprocessable()
             ->assertJsonValidationErrors(['email']);
 
-        $activity = Activity::query()
-            ->where('log_name', 'authentication')
-            ->where('description', 'Failed login attempt')
-            ->latest('id')
-            ->first();
-
-        expect($activity)->toBeInstanceOf(Activity::class)
-            ->and($activity->tenant_id)->toBe($actualTenant->id)
-            ->and($activity->tenant_id)->not->toBe($spoofedTenant->id)
-            ->and($activity->properties->all())->not->toHaveKey('email');
+        expect(Activity::query()->where('log_name', 'authentication')->exists())->toBeFalse();
     });
 
     test('spa login authenticates user via session', function () {
@@ -409,7 +291,7 @@ describe('Auth Token Generation', function () {
         $response->assertCreated()
             ->assertJsonStructure([
                 'token',
-                'user' => ['id', 'name', 'email', 'emailVerified', 'roles', 'permissions', 'hasOrganizationalScopes', 'hasCustomerAccess', 'hasSiteAccess'],
+                'user' => ['id', 'name', 'email', 'emailVerified'],
             ]);
 
         expect($response->json('user.email'))->toBe($email);
@@ -449,11 +331,6 @@ describe('Auth Token Generation', function () {
     });
 
     test('token failed login for unknown email ignores client supplied tenant', function () {
-        // $lowestIdTenant is created first and therefore has the lowest PK; the service
-        // falls back to TenantKey::orderBy('id')->first() for unknown emails, so this
-        // tenant must be the one attributed in the audit log regardless of which tenant
-        // the client supplied.
-        $lowestIdTenant = Tenant::factory()->create();
         $spoofedTenant = Tenant::factory()->create();
         $email = 'unknown-token-tenant-log-'.Str::uuid().'@secpal.dev';
 
@@ -466,17 +343,7 @@ describe('Auth Token Generation', function () {
         $response->assertUnprocessable()
             ->assertJsonValidationErrors(['email']);
 
-        $activity = Activity::query()
-            ->where('log_name', 'authentication')
-            ->where('description', 'Failed login attempt')
-            ->latest('id')
-            ->first();
-
-        expect($activity)->toBeInstanceOf(Activity::class)
-            ->and($activity->tenant_id)->toBe($lowestIdTenant->id)
-            ->and($activity->tenant_id)->not->toBe($spoofedTenant->id)
-            ->and($activity->properties->all())->not->toHaveKey('email')
-            ->and($activity->properties['user_exists'])->toBeFalse();
+        expect(Activity::query()->where('log_name', 'authentication')->exists())->toBeFalse();
     });
 
     test('token generation fails with invalid password', function () {
@@ -703,14 +570,7 @@ describe('Token Revocation', function () {
             ->and($refreshedUser->remember_token)->toBeNull()
             ->and(DB::table('sessions')->where('user_id', $user->id)->count())->toBe(0);
 
-        $activity = Activity::query()
-            ->where('log_name', 'authentication')
-            ->where('description', 'User logged out from all devices')
-            ->latest('id')
-            ->first();
-
-        expect($activity)->toBeInstanceOf(Activity::class)
-            ->and($activity->properties['event'])->toBe('logout_all');
+        expect(Activity::query()->where('log_name', 'authentication')->exists())->toBeFalse();
     });
 
     test('logout-all via spa session invalidates the browser session', function () {
@@ -1463,7 +1323,7 @@ describe('Login Rate Limiting', function () {
         $response->assertCreated()
             ->assertJsonStructure([
                 'token',
-                'user' => ['id', 'name', 'email', 'roles', 'permissions', 'hasOrganizationalScopes', 'hasCustomerAccess', 'hasSiteAccess'],
+                'user' => ['id', 'name', 'email'],
             ]);
     });
 
@@ -1874,205 +1734,5 @@ describe('Unauthenticated Request Handling', function () {
 
         $response->assertUnauthorized()
             ->assertJson(['message' => 'Unauthenticated.']);
-    });
-});
-
-describe('Organizational Scopes Authorization', function () {
-    beforeEach(function () {
-        clearLoginRateLimiter('noscope@secpal.dev');
-        clearLoginRateLimiter('withscope@secpal.dev');
-    });
-
-    test('hasOrganizationalScopes is false when user has no scopes', function () {
-        $user = User::factory()->create([
-            'email' => 'noscope@secpal.dev',
-            'password' => bcrypt('password123'),
-        ]);
-
-        $response = $this->withHeaders(spaHeaders([
-            'X-XSRF-TOKEN' => issueSpaCsrfToken($this),
-        ]))->postJson('/v1/auth/login', [
-            'email' => 'noscope@secpal.dev',
-            'password' => 'password123',
-        ]);
-
-        $response->assertOk()
-            ->assertJson([
-                'user' => [
-                    'hasOrganizationalScopes' => false,
-                    'hasCustomerAccess' => false,
-                    'hasSiteAccess' => false,
-                ],
-            ]);
-    });
-
-    test('hasOrganizationalScopes is true when user has scopes', function () {
-        $tenant = Tenant::factory()->create();
-        $orgUnit = OrganizationalUnit::factory()->create([
-            'tenant_id' => $tenant->id,
-        ]);
-
-        $user = User::factory()->create([
-            'email' => 'withscope@secpal.dev',
-            'password' => bcrypt('password123'),
-            'tenant_id' => $tenant->id,
-        ]);
-
-        // Create organizational scope
-        $user->organizationalScopes()->create([
-            'organizational_unit_id' => $orgUnit->id,
-            'access_level' => 'write',
-            'include_descendants' => false,
-            'min_viewable_rank' => 0,
-            'max_viewable_rank' => 255,
-            'allow_self_access' => true,
-        ]);
-
-        $response = $this->withHeaders(spaHeaders([
-            'X-XSRF-TOKEN' => issueSpaCsrfToken($this),
-        ]))->postJson('/v1/auth/login', [
-            'email' => 'withscope@secpal.dev',
-            'password' => 'password123',
-        ]);
-
-        $response->assertOk()
-            ->assertJson([
-                'user' => [
-                    'hasOrganizationalScopes' => true,
-                ],
-            ]);
-    });
-
-    test('hasCustomerAccess and hasSiteAccess are true when user has scoped customer-site access', function () {
-        $tenant = Tenant::factory()->create();
-        $orgUnit = OrganizationalUnit::factory()->create([
-            'tenant_id' => $tenant->id,
-        ]);
-        $customer = Customer::factory()->create([
-            'tenant_id' => $tenant->id,
-        ]);
-
-        Site::factory()->create([
-            'tenant_id' => $tenant->id,
-            'customer_id' => $customer->id,
-        ]);
-
-        $user = User::factory()->create([
-            'email' => 'scoped-access@secpal.dev',
-            'password' => bcrypt('password123'),
-            'tenant_id' => $tenant->id,
-        ]);
-
-        CustomerAssignment::factory()->create([
-            'tenant_id' => $tenant->id,
-            'customer_id' => $customer->id,
-            'user_id' => $user->id,
-            'role' => 'Key Account',
-            'valid_from' => now()->subDay(),
-            'valid_until' => null,
-        ]);
-
-        clearLoginRateLimiter('scoped-access@secpal.dev');
-
-        $response = $this->withHeaders(spaHeaders([
-            'X-XSRF-TOKEN' => issueSpaCsrfToken($this),
-        ]))->postJson('/v1/auth/login', [
-            'email' => 'scoped-access@secpal.dev',
-            'password' => 'password123',
-        ]);
-
-        $response->assertOk()
-            ->assertJson([
-                'user' => [
-                    'hasCustomerAccess' => true,
-                    'hasSiteAccess' => true,
-                ],
-            ]);
-    });
-});
-
-describe('Tenant-Scoped Roles And Permissions In Authorization Data', function () {
-    beforeEach(function (): void {
-        incrementTestKekCounter();
-        TenantKey::setKekPath(getTestKekPath());
-        TenantKey::generateKek();
-    });
-
-    afterEach(function (): void {
-        cleanupTestKekFile();
-        TenantKey::setKekPath(null);
-    });
-
-    test('me endpoint returns tenant-scoped roles and permissions', function () {
-        // Create tenant
-
-        $tenant = Tenant::factory()->create();
-
-        // Set tenant context and seed roles/permissions
-        $registrar = app(Spatie\Permission\PermissionRegistrar::class);
-        $registrar->setPermissionsTeamId($tenant->id);
-        Illuminate\Support\Facades\Artisan::call('db:seed', ['--class' => 'RolesAndPermissionsSeeder']);
-
-        // Create user with tenant-scoped direct permissions
-        $user = User::factory()->create(['tenant_id' => $tenant->id]);
-        givePermissionWithTenant($user, $tenant->id, 'customers.read');
-
-        // Reset team context and flush permission cache — simulates a fresh
-        // authentication request where the authenticated user is only set
-        // inside the controller action, so tenant-scoped authorization data
-        // is resolved before the tenant context is re-established (the root
-        // cause of issue SecPal/frontend#822)
-        $registrar->setPermissionsTeamId(null);
-        $registrar->forgetCachedPermissions();
-        $user->unsetRelation('roles')->unsetRelation('permissions');
-
-        // Act: call /v1/me without tenant middleware
-        $token = $user->createToken('test-device')->plainTextToken;
-        $response = $this->withHeader('Authorization', "Bearer {$token}")
-            ->getJson('/v1/me');
-
-        $response->assertOk()
-            ->assertJsonPath('roles', fn (array $roles) => $roles === [])
-            ->assertJsonPath('permissions', fn (array $perms) => in_array('customers.read', $perms, true));
-    });
-
-    test('login response returns tenant-scoped roles and permissions', function () {
-        // Create tenant
-
-        $tenant = Tenant::factory()->create();
-
-        // Set tenant context and seed roles/permissions
-        $registrar = app(Spatie\Permission\PermissionRegistrar::class);
-        $registrar->setPermissionsTeamId($tenant->id);
-        Illuminate\Support\Facades\Artisan::call('db:seed', ['--class' => 'RolesAndPermissionsSeeder']);
-
-        // Create user with tenant-scoped direct permissions
-        $user = User::factory()->create([
-            'email' => 'tenant-roles@secpal.dev',
-            'password' => bcrypt('password123'),
-            'tenant_id' => $tenant->id,
-        ]);
-        givePermissionWithTenant($user, $tenant->id, 'customers.read');
-
-        // Reset team context and flush permission cache — simulates a fresh
-        // authentication request where the authenticated user is only set
-        // inside the controller action, so tenant-scoped authorization data
-        // is resolved before the tenant context is re-established
-        $registrar->setPermissionsTeamId(null);
-        $registrar->forgetCachedPermissions();
-        $user->unsetRelation('roles')->unsetRelation('permissions');
-
-        clearLoginRateLimiter('tenant-roles@secpal.dev');
-
-        $response = $this->withHeaders(spaHeaders([
-            'X-XSRF-TOKEN' => issueSpaCsrfToken($this),
-        ]))->postJson('/v1/auth/login', [
-            'email' => 'tenant-roles@secpal.dev',
-            'password' => 'password123',
-        ]);
-
-        $response->assertOk()
-            ->assertJsonPath('user.roles', fn (array $roles) => $roles === [])
-            ->assertJsonPath('user.permissions', fn (array $perms) => in_array('customers.read', $perms, true));
     });
 });

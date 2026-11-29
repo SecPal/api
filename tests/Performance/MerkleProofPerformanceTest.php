@@ -36,7 +36,7 @@ uses(RefreshDatabase::class);
  */
 beforeEach(function () {
     $this->tenant = Tenant::factory()->create();
-    $this->user = User::factory()->create(['tenant_id' => $this->tenant->id]);
+    $this->user = User::factory()->create();
 });
 
 // ============================================================================

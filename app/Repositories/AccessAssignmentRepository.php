@@ -22,6 +22,27 @@ use LogicException;
 final class AccessAssignmentRepository
 {
     /** @return Collection<int, AccessAssignment> */
+    public function forMembership(TenantMembership $membership): Collection
+    {
+        return AccessAssignment::query()->where('tenant_id', $membership->tenant_id)
+            ->where('membership_id', $membership->id)->orderBy('id')->get();
+    }
+
+    public function roleId(int $tenantId, string $name): ?string
+    {
+        $id = DB::table('access_roles')->where('tenant_id', $tenantId)->where('name', $name)->value('id');
+
+        return is_string($id) ? $id : null;
+    }
+
+    public function roleName(int $tenantId, string $id): string
+    {
+        $name = DB::table('access_roles')->where('tenant_id', $tenantId)->where('id', $id)->value('name');
+
+        return is_string($name) ? $name : throw new LogicException('The assignment role is unavailable.');
+    }
+
+    /** @return Collection<int, AccessAssignment> */
     public function currentOrFuture(TenantMembership $membership, CarbonImmutable $at): Collection
     {
         return AccessAssignment::query()->where('tenant_id', $membership->tenant_id)

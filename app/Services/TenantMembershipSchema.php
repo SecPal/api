@@ -27,6 +27,7 @@ final class TenantMembershipSchema
                 $table->foreignId('tenant_id')->constrained('tenants')->restrictOnDelete();
                 $table->foreignUuid('user_id')->nullable()->constrained('users')->nullOnDelete();
                 $table->uuid('employee_id')->nullable();
+                $table->timestampTz('employee_link_verified_at', 6)->nullable();
                 $table->string('state', 16)->default('ended');
                 $table->boolean('is_suspended')->default(false);
                 $table->boolean('basis_dirty')->default(false);
@@ -47,12 +48,16 @@ final class TenantMembershipSchema
                         CHECK (state IN ('ended', 'suspended', 'active', 'planned')),
                     ADD CONSTRAINT tenant_memberships_historical_user
                         CHECK (user_id IS NOT NULL OR state = 'ended'),
+                    ADD CONSTRAINT tenant_memberships_employee_proof
+                        CHECK (employee_link_verified_at IS NULL OR (employee_id IS NOT NULL AND isfinite(employee_link_verified_at))),
                     ADD CONSTRAINT tenant_memberships_boundary
                         CHECK (next_boundary_at IS NULL OR (state <> 'ended' AND isfinite(next_boundary_at))),
                     ADD CONSTRAINT tenant_memberships_authority
                         CHECK (authority_generation >= 0 AND (
                             authority_until IS NULL OR (state = 'active' AND isfinite(authority_until))
                         ));
+                CREATE UNIQUE INDEX tenant_memberships_live_employee
+                    ON tenant_memberships (tenant_id, employee_id) WHERE user_id IS NOT NULL AND employee_id IS NOT NULL;
                 CREATE INDEX tenant_memberships_due
                     ON tenant_memberships (next_boundary_at, id) WHERE next_boundary_at IS NOT NULL;
                 CREATE INDEX tenant_memberships_dirty_basis

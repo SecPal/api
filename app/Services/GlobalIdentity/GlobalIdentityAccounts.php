@@ -53,6 +53,11 @@ final readonly class GlobalIdentityAccounts
         );
     }
 
+    public function assertRegistrationAvailable(#[SensitiveParameter] string $address): void
+    {
+        $this->withLookupVersions(fn (GlobalEmailLookupVersions $versions) => $this->email->assertRegistrationAvailable($address, $versions));
+    }
+
     /**
      * @template T
      *

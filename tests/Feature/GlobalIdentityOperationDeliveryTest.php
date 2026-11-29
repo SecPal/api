@@ -30,14 +30,14 @@ use App\Services\GlobalIdentity\GlobalIdentityWorkingKeyRegistry;
 use Carbon\CarbonImmutable;
 use Illuminate\Database\QueryException;
 use Illuminate\Filesystem\Filesystem;
-use Illuminate\Foundation\Testing\DatabaseTruncation;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Queue;
 use Illuminate\Support\Str;
 use Symfony\Component\Process\Process;
+use Tests\Support\RebuildsTestDatabase;
 
-uses(DatabaseTruncation::class, Tests\Support\ManagesGlobalIdentityFixture::class)->group('serial');
+uses(RebuildsTestDatabase::class, Tests\Support\ManagesGlobalIdentityFixture::class)->group('serial');
 
 beforeEach(function (): void {
     $this->directory = sys_get_temp_dir().'/secpal-delivery-'.bin2hex(random_bytes(12));

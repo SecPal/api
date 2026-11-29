@@ -6,24 +6,18 @@
 declare(strict_types=1);
 
 use App\Models\Customer;
-use App\Models\CustomerAssignment;
-use App\Models\CustomerEstablishment;
-use App\Models\Establishment;
-use App\Models\LegalEntity;
-use App\Models\OrganizationalUnit;
-use App\Models\Site;
-use App\Models\SiteAssignment;
+use App\Models\Organization\CustomerEstablishment;
+use App\Models\Organization\Establishment;
+use App\Models\Organization\Site;
 use App\Models\Tenant;
 use App\Models\TenantKey;
 use App\Models\User;
-use App\Models\UserInternalOrganizationalScope;
+use App\Services\Access\AccessScope;
+use App\Services\EstablishmentService;
 use App\Support\CustomerRepresentationETag;
 use Illuminate\Database\Events\QueryExecuted;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Carbon;
-use Illuminate\Support\Facades\Artisan;
-use Illuminate\Support\Facades\Gate;
-use Spatie\Permission\PermissionRegistrar;
 
 uses(RefreshDatabase::class);
 
@@ -33,33 +27,32 @@ beforeEach(function (): void {
     TenantKey::generateKek();
 
     $this->tenant = Tenant::factory()->create();
-    app(PermissionRegistrar::class)->setPermissionsTeamId($this->tenant->id);
-    Artisan::call('db:seed', ['--class' => 'RolesAndPermissionsSeeder']);
 
-    $this->user = User::factory()->create(['tenant_id' => $this->tenant->id]);
-    $this->token = $this->user->createToken('transactional-edit-test')->plainTextToken;
-    givePermissionWithTenant($this->user, $this->tenant->id, 'customers.read');
-    givePermissionWithTenant($this->user, $this->tenant->id, 'customers.update');
+    $this->user = User::factory()->create();
+    $this->membership = createTenantTestMembership($this->tenant, $this->user, ['customers.read', 'customers.update', 'sites.read', 'sites.update']);
+    $this->token = issueTenantTestToken($this->user);
 
-    $this->legalEntity = LegalEntity::factory()
-        ->forTenant((string) $this->tenant->id)
-        ->create();
     $this->customer = Customer::factory()->create([
         'tenant_id' => $this->tenant->id,
-        'legal_entity_id' => $this->legalEntity->id,
+
         'name' => 'Original Customer',
     ]);
-    $this->establishments = Establishment::factory()->count(3)->create([
-        'tenant_id' => $this->tenant->id,
-        'legal_entity_id' => $this->legalEntity->id,
-    ]);
+    $this->establishments = collect(range(1, 3))->map(fn (int $index): Establishment => editTestEstablishment($this->tenant, $index));
 });
 
 afterEach(function (): void {
-    app(PermissionRegistrar::class)->setPermissionsTeamId(null);
     cleanupTestKekFile();
     TenantKey::setKekPath(null);
 });
+
+function editTestEstablishment(Tenant $tenant, int $index): Establishment
+{
+    $version = app(EstablishmentService::class)->create($tenant->id, "Branch {$index}", "B{$index}", [
+        'street' => 'Hafenstraße', 'house_number' => '1', 'city' => 'Bremen', 'postal_code' => '28217', 'country' => 'DE',
+    ]);
+
+    return Establishment::query()->findOrFail($version->establishment_id);
+}
 
 /** @return array{customer: array<string, mixed>, customer_establishments: list<array<string, mixed>>} */
 function transactionalCustomerPayload(
@@ -105,18 +98,18 @@ test('transactional customer edit requires authentication', function (): void {
 test('ETag comparison reads one tenant key for the complete nested representation', function (): void {
     CustomerEstablishment::factory()->create([
         'tenant_id' => $this->tenant->id,
-        'legal_entity_id' => $this->legalEntity->id,
+
         'customer_id' => $this->customer->id,
         'establishment_id' => $this->establishments[0]->id,
         'phone_plain' => '+49 30 123456',
     ]);
     Site::factory()->count(5)->create([
         'tenant_id' => $this->tenant->id,
-        'legal_entity_id' => $this->legalEntity->id,
+
         'customer_id' => $this->customer->id,
         'establishment_id' => $this->establishments[0]->id,
-        'contact' => ['name' => 'Synthetic site contact'],
-        'metadata' => ['instruction' => 'Synthetic site metadata'],
+        'contact_plain' => ['name' => 'Synthetic site contact'],
+        'metadata_plain' => ['instruction' => 'Synthetic site metadata'],
     ]);
 
     $tenantKeyReads = 0;
@@ -137,7 +130,7 @@ test('ETag comparison reads one tenant key for the complete nested representatio
 test('transactionally updates customer and replaces establishment membership with the closed projection', function (): void {
     $retained = CustomerEstablishment::factory()->create([
         'tenant_id' => $this->tenant->id,
-        'legal_entity_id' => $this->legalEntity->id,
+
         'customer_id' => $this->customer->id,
         'establishment_id' => $this->establishments[0]->id,
         'contact_name_plain' => 'Preserved',
@@ -145,7 +138,7 @@ test('transactionally updates customer and replaces establishment membership wit
     ]);
     $removed = CustomerEstablishment::factory()->create([
         'tenant_id' => $this->tenant->id,
-        'legal_entity_id' => $this->legalEntity->id,
+
         'customer_id' => $this->customer->id,
         'establishment_id' => $this->establishments[1]->id,
     ]);
@@ -202,8 +195,9 @@ test('transactionally updates customer and replaces establishment membership wit
 });
 
 test('operation authorization precedes customer lookup and is closed', function (): void {
-    $unauthorized = User::factory()->create(['tenant_id' => $this->tenant->id]);
-    $token = $unauthorized->createToken('unauthorized')->plainTextToken;
+    $unauthorized = User::factory()->create();
+    createTenantTestMembership($this->tenant, $unauthorized, ['sites.read']);
+    $token = issueTenantTestToken($unauthorized);
     $missing = fake()->uuid();
     $otherTenant = Tenant::factory()->create();
     $otherCustomer = Customer::factory()->create(['tenant_id' => $otherTenant->id]);
@@ -219,22 +213,15 @@ test('operation authorization precedes customer lookup and is closed', function 
             ]);
     }
 
-    $scope = OrganizationalUnit::factory()->create(['tenant_id' => $this->tenant->id]);
-    UserInternalOrganizationalScope::create([
-        'tenant_id' => $this->tenant->id,
-        'user_id' => $this->user->id,
-        'organizational_unit_id' => $scope->id,
-        'access_level' => 'manage',
-    ]);
-
-    $this->withToken($this->token)
+    $limited = User::factory()->create();
+    $limitedMembership = createTenantTestMembership($this->tenant, $limited, ['customers.update']);
+    grantTenantTestPermission($limitedMembership, 'customers.read', AccessScope::customer($this->customer->id));
+    Auth::forgetGuards();
+    $this->withToken(issueTenantTestToken($limited))
         ->withHeader('If-Match', '"anything"')
         ->putJson("/v1/customers/{$this->customer->id}/transactional-edit", transactionalCustomerPayload($this->customer))
         ->assertForbidden()
-        ->assertExactJson([
-            'message' => 'Insufficient permissions',
-            'code' => 'FORBIDDEN',
-        ]);
+        ->assertExactJson(['message' => 'Insufficient permissions', 'code' => 'FORBIDDEN']);
 });
 
 test('authorized missing and tenant-inaccessible customers share the closed response', function (): void {
@@ -337,7 +324,7 @@ test('rejects structural, unknown-property, duplicate, and path-identity failure
 test('rejects invalid assignment collections without global locks or mutation', function (string $invalid): void {
     $link = CustomerEstablishment::factory()->create([
         'tenant_id' => $this->tenant->id,
-        'legal_entity_id' => $this->legalEntity->id,
+
         'customer_id' => $this->customer->id,
         'establishment_id' => $this->establishments[1]->id,
     ]);
@@ -382,8 +369,9 @@ test('rejects invalid assignment collections without global locks or mutation', 
 test('invalid content preserves authentication tenant and precondition priorities without global locks', function (): void {
     $otherTenant = Tenant::factory()->create();
     $otherCustomer = Customer::factory()->create(['tenant_id' => $otherTenant->id]);
-    $unauthorized = User::factory()->create(['tenant_id' => $this->tenant->id]);
-    $unauthorizedToken = $unauthorized->createToken('forbidden-edit')->plainTextToken;
+    $unauthorized = User::factory()->create();
+    createTenantTestMembership($this->tenant, $unauthorized, ['sites.read']);
+    $unauthorizedToken = issueTenantTestToken($unauthorized);
     $etag = customerEtag($this, $this->customer);
     $before = $this->customer->refresh()->getRawOriginal();
     $otherBefore = $otherCustomer->refresh()->getRawOriginal();
@@ -423,10 +411,7 @@ test('invalid content preserves authentication tenant and precondition prioritie
 });
 
 test('accepts complete valid collections without inventing a 100-link product limit', function (int $count): void {
-    $establishments = Establishment::factory()->count($count)->create([
-        'tenant_id' => $this->tenant->id,
-        'legal_entity_id' => $this->legalEntity->id,
-    ]);
+    $establishments = collect(range(4, $count + 3))->map(fn (int $index): Establishment => editTestEstablishment($this->tenant, $index));
     $assignments = $establishments->map(fn (Establishment $establishment): array => [
         'customer_id' => $this->customer->id,
         'establishment_id' => $establishment->id,
@@ -469,27 +454,11 @@ test('bounds validation by the published request byte budget before global locks
 });
 
 test('rejects every ineligible desired establishment without disclosing why', function (): void {
-    $otherLegalEntity = LegalEntity::factory()
-        ->forTenant((string) $this->tenant->id)
-        ->create();
-    $wrongLegalEntity = Establishment::factory()->create([
-        'tenant_id' => $this->tenant->id,
-        'legal_entity_id' => $otherLegalEntity->id,
-    ]);
-    $inactive = Establishment::factory()->create([
-        'tenant_id' => $this->tenant->id,
-        'legal_entity_id' => $this->legalEntity->id,
-        'is_active' => false,
-    ]);
-    $deleted = Establishment::factory()->create([
-        'tenant_id' => $this->tenant->id,
-        'legal_entity_id' => $this->legalEntity->id,
-    ]);
-    $deleted->delete();
-    $otherTenant = Tenant::factory()->create();
-    $otherEstablishment = Establishment::factory()->forTenant($otherTenant->id)->create();
+    $closed = editTestEstablishment($this->tenant, 4);
+    app(EstablishmentService::class)->close($this->tenant->id, $closed->id);
+    $otherEstablishment = editTestEstablishment(Tenant::factory()->create(), 1);
 
-    foreach ([fake()->uuid(), $wrongLegalEntity->id, $inactive->id, $deleted->id, $otherEstablishment->id] as $id) {
+    foreach ([fake()->uuid(), $closed->id, $otherEstablishment->id] as $id) {
         $response = $this->withToken($this->token)
             ->withHeader('If-Match', customerEtag($this, $this->customer))
             ->putJson(
@@ -512,7 +481,6 @@ test('rejects every ineligible desired establishment without disclosing why', fu
 
 test('treats UUID identities canonically and rejects case-variant duplicate establishments', function (): void {
     $uppercaseCustomerId = strtoupper($this->customer->id);
-    $uppercaseLegalEntityId = strtoupper($this->legalEntity->id);
     $uppercaseEstablishmentId = strtoupper($this->establishments[0]->id);
 
     $this->withToken($this->token)
@@ -521,7 +489,7 @@ test('treats UUID identities canonically and rejects case-variant duplicate esta
             "/v1/customers/{$this->customer->id}/transactional-edit",
             transactionalCustomerPayload(
                 $this->customer,
-                ['legal_entity_id' => $uppercaseLegalEntityId],
+                ['name' => 'Original Customer'],
                 [[
                     'customer_id' => $uppercaseCustomerId,
                     'establishment_id' => $uppercaseEstablishmentId,
@@ -612,17 +580,16 @@ test('persists Laravel-normalized padded customer input', function (): void {
 test('applies If-Match before request validation and dependency conflicts', function (): void {
     CustomerEstablishment::factory()->create([
         'tenant_id' => $this->tenant->id,
-        'legal_entity_id' => $this->legalEntity->id,
+
         'customer_id' => $this->customer->id,
         'establishment_id' => $this->establishments[0]->id,
     ]);
     Site::factory()->create([
         'tenant_id' => $this->tenant->id,
-        'legal_entity_id' => $this->legalEntity->id,
+
         'customer_id' => $this->customer->id,
         'establishment_id' => $this->establishments[0]->id,
     ]);
-    $newLegalEntity = LegalEntity::factory()->forTenant((string) $this->tenant->id)->create();
     $stale = customerEtag($this, $this->customer);
     $this->customer->update(['name' => 'Concurrent Change']);
     $url = "/v1/customers/{$this->customer->id}/transactional-edit";
@@ -631,11 +598,11 @@ test('applies If-Match before request validation and dependency conflicts', func
         '{"customer":',
         json_encode(transactionalCustomerPayload(
             $this->customer,
-            ['name' => null, 'legal_entity_id' => $newLegalEntity->id],
+            ['name' => null],
         ), JSON_THROW_ON_ERROR),
         json_encode(transactionalCustomerPayload(
             $this->customer,
-            ['name' => 'Valid', 'legal_entity_id' => $newLegalEntity->id],
+            ['name' => 'Valid'],
         ), JSON_THROW_ON_ERROR),
     ] as $content) {
         rawTransactionalPut($this, $url, $stale, $content)
@@ -664,14 +631,14 @@ test('applies If-Match before request validation and dependency conflicts', func
     $this->withToken($this->token)->withHeader('If-Match', $current)
         ->putJson($url, transactionalCustomerPayload(
             $this->customer,
-            ['name' => null, 'legal_entity_id' => $newLegalEntity->id],
+            ['name' => null],
         ))
         ->assertUnprocessable();
 
     $this->withToken($this->token)->withHeader('If-Match', $current)
         ->putJson($url, transactionalCustomerPayload(
             $this->customer,
-            ['name' => 'Valid', 'legal_entity_id' => $newLegalEntity->id],
+            ['name' => 'Valid'],
         ))
         ->assertConflict()
         ->assertExactJson([
@@ -683,13 +650,13 @@ test('applies If-Match before request validation and dependency conflicts', func
 test('blocks omission of a site-dependent relationship and rolls back customer changes', function (): void {
     CustomerEstablishment::factory()->create([
         'tenant_id' => $this->tenant->id,
-        'legal_entity_id' => $this->legalEntity->id,
+
         'customer_id' => $this->customer->id,
         'establishment_id' => $this->establishments[0]->id,
     ]);
     Site::factory()->create([
         'tenant_id' => $this->tenant->id,
-        'legal_entity_id' => $this->legalEntity->id,
+
         'customer_id' => $this->customer->id,
         'establishment_id' => $this->establishments[0]->id,
     ]);
@@ -705,42 +672,6 @@ test('blocks omission of a site-dependent relationship and rolls back customer c
     expect($this->customer->refresh()->name)->toBe('Original Customer');
 });
 
-test('changes Legal Entity with zero Sites and replaces incompatible establishment links', function (): void {
-    $oldLink = CustomerEstablishment::factory()->create([
-        'tenant_id' => $this->tenant->id,
-        'legal_entity_id' => $this->legalEntity->id,
-        'customer_id' => $this->customer->id,
-        'establishment_id' => $this->establishments[0]->id,
-    ]);
-    $newLegalEntity = LegalEntity::factory()
-        ->forTenant((string) $this->tenant->id)
-        ->create();
-    $newEstablishment = Establishment::factory()->create([
-        'tenant_id' => $this->tenant->id,
-        'legal_entity_id' => $newLegalEntity->id,
-    ]);
-
-    $this->withToken($this->token)
-        ->withHeader('If-Match', customerEtag($this, $this->customer))
-        ->putJson(
-            "/v1/customers/{$this->customer->id}/transactional-edit",
-            transactionalCustomerPayload(
-                $this->customer,
-                ['legal_entity_id' => $newLegalEntity->id],
-                [[
-                    'customer_id' => $this->customer->id,
-                    'establishment_id' => $newEstablishment->id,
-                ]],
-            ),
-        )
-        ->assertOk()
-        ->assertJsonPath('data.legal_entity_id', $newLegalEntity->id)
-        ->assertJsonPath('data.customer_establishments.0.establishment_id', $newEstablishment->id);
-
-    expect($this->customer->refresh()->legal_entity_id)->toBe($newLegalEntity->id)
-        ->and(CustomerEstablishment::withTrashed()->find($oldLink->id))->toBeNull();
-});
-
 test('inactive customer state cannot create or restore an establishment relationship', function (
     bool $alreadyInactive,
     bool $restore,
@@ -753,7 +684,7 @@ test('inactive customer state cannot create or restore an establishment relation
     if ($restore) {
         $existing = CustomerEstablishment::factory()->create([
             'tenant_id' => $this->tenant->id,
-            'legal_entity_id' => $this->legalEntity->id,
+
             'customer_id' => $this->customer->id,
             'establishment_id' => $this->establishments[0]->id,
         ]);
@@ -809,7 +740,7 @@ test('strong GET validator is stable and covers every emitted aggregate relation
 
     $link = CustomerEstablishment::factory()->create([
         'tenant_id' => $this->tenant->id,
-        'legal_entity_id' => $this->legalEntity->id,
+
         'customer_id' => $this->customer->id,
         'establishment_id' => $this->establishments[0]->id,
     ]);
@@ -817,78 +748,37 @@ test('strong GET validator is stable and covers every emitted aggregate relation
 
     Site::factory()->create([
         'tenant_id' => $this->tenant->id,
-        'legal_entity_id' => $this->legalEntity->id,
+
         'customer_id' => $this->customer->id,
         'establishment_id' => $link->establishment_id,
     ]);
     $afterSite = customerEtag($this, $this->customer);
 
-    $assignedUser = User::factory()->create(['tenant_id' => $this->tenant->id]);
-    $assignment = $this->customer->assignments()->create([
-        'tenant_id' => $this->tenant->id,
-        'user_id' => $assignedUser->id,
-        'role' => 'Contact',
-    ]);
-    $afterAssignment = customerEtag($this, $this->customer);
-
-    $assignedUser->update(['name' => 'Representation changed']);
-    $afterUser = customerEtag($this, $this->customer);
-
-    expect([$etag, $afterCustomer, $afterLink, $afterSite, $afterAssignment, $afterUser])
-        ->each->toMatch('/^"[^"]+"$/')
-        ->and(array_unique([$etag, $afterCustomer, $afterLink, $afterSite, $afterAssignment, $afterUser]))
-        ->toHaveCount(6)
-        ->and($assignment->exists)->toBeTrue();
+    expect([$etag, $afterCustomer, $afterLink, $afterSite])->each->toMatch('/^"[^"]+"$/')
+        ->and(array_unique([$etag, $afterCustomer, $afterLink, $afterSite]))->toHaveCount(4);
 });
 
 test('strong GET validator hashes the exact emitted body and is omitted for filtered readers', function (): void {
-    $assignedUser = User::factory()->create(['tenant_id' => $this->tenant->id]);
-    CustomerAssignment::factory()->create([
-        'tenant_id' => $this->tenant->id,
-        'customer_id' => $this->customer->id,
-        'user_id' => $assignedUser->id,
-    ]);
     $site = Site::factory()->create([
         'tenant_id' => $this->tenant->id,
-        'legal_entity_id' => $this->legalEntity->id,
         'customer_id' => $this->customer->id,
         'establishment_id' => $this->establishments[0]->id,
-        'access_instructions' => 'Gate-dependent instructions',
-        'notes' => 'Gate-dependent notes',
+        'access_instructions_plain' => 'Scoped instructions',
+        'notes_plain' => 'Scoped notes',
     ]);
-    SiteAssignment::factory()->create([
-        'tenant_id' => $this->tenant->id,
-        'site_id' => $site->id,
-        'user_id' => $assignedUser->id,
-    ]);
-    $siteUpdateChecks = 0;
-    Gate::before(static function (User $user, string $ability) use (&$siteUpdateChecks): ?bool {
-        if ($ability !== 'update') {
-            return null;
-        }
+    $response = $this->withToken($this->token)->getJson("/v1/customers/{$this->customer->id}")
+        ->assertOk()->assertJsonPath('data.sites.0.id', $site->id)
+        ->assertJsonPath('data.sites.0.access_instructions', 'Scoped instructions');
+    expect($response->headers->get('ETag'))->toBe(CustomerRepresentationETag::strong($response->json()));
 
-        $allowed = $siteUpdateChecks % 2 === 0;
-        $siteUpdateChecks++;
-
-        return $allowed;
-    });
-
-    $response = $this->withToken($this->token)
-        ->getJson("/v1/customers/{$this->customer->id}")
-        ->assertOk()
-        ->assertJsonPath('data.assignments.0.user.email', $assignedUser->emailForDisplay())
-        ->assertJsonMissingPath('data.sites.0.assignments');
-
-    expect($response->headers->get('ETag'))
-        ->toBe(CustomerRepresentationETag::strong($response->json()))
-        ->and($siteUpdateChecks)->toBe(1);
-
-    expect($assignedUser->can('customers.read'))->toBeFalse();
-    $this->withoutHeader('Authorization')
-        ->actingAs($assignedUser, 'sanctum')
-        ->getJson("/v1/customers/{$this->customer->id}")
-        ->assertOk()
-        ->assertHeaderMissing('ETag');
+    $limited = User::factory()->create();
+    $membership = createTenantTestMembership($this->tenant, $limited, ['qualification.read']);
+    grantTenantTestPermission($membership, 'customers.read', AccessScope::customer($this->customer->id));
+    grantTenantTestPermission($membership, 'sites.read', AccessScope::site($site->id));
+    Auth::forgetGuards();
+    $this->withToken(issueTenantTestToken($limited))->getJson("/v1/customers/{$this->customer->id}")
+        ->assertOk()->assertJsonPath('data.sites.0.id', $site->id)
+        ->assertJsonMissingPath('data.sites.0.access_instructions')->assertHeaderMissing('ETag');
 });
 
 test('stale retry needs a fresh GET and successful PUT emits no successor validator', function (): void {
@@ -918,13 +808,15 @@ test('stale retry needs a fresh GET and successful PUT emits no successor valida
 });
 
 test('wall clock progression after the initial comparison does not stale the edit', function (): void {
-    $initialTime = Carbon::parse('2026-09-13 23:59:59 UTC');
+    $initialTime = now()->setTime(23, 59, 59);
     Carbon::setTestNow($initialTime);
 
     try {
-        $assignment = CustomerAssignment::factory()->create([
+        $site = Site::factory()->create([
             'tenant_id' => $this->tenant->id,
             'customer_id' => $this->customer->id,
+            'establishment_id' => $this->establishments[0]->id,
+            'valid_from' => $initialTime->copy()->subMonth()->toDateString(),
             'valid_until' => $initialTime->toDateString(),
         ]);
         $etag = customerEtag($this, $this->customer);
@@ -943,13 +835,15 @@ test('wall clock progression after the initial comparison does not stale the edi
             ->withHeader('If-Match', $etag)
             ->putJson(
                 "/v1/customers/{$this->customer->id}/transactional-edit",
-                transactionalCustomerPayload($this->customer, ['name' => 'Clock-safe edit']),
+                transactionalCustomerPayload($this->customer, ['name' => 'Clock-safe edit'], [[
+                    'customer_id' => $this->customer->id, 'establishment_id' => $site->establishment_id,
+                ]]),
             )
             ->assertOk()
             ->assertJsonPath('data.name', 'Clock-safe edit');
 
         expect($clockAdvanced)->toBeTrue()
-            ->and($assignment->fresh()?->is_active)->toBeFalse()
+            ->and($site->fresh()->is_expired)->toBeTrue()
             ->and($this->customer->refresh()->name)->toBe('Clock-safe edit');
     } finally {
         Carbon::setTestNow();
@@ -959,13 +853,13 @@ test('wall clock progression after the initial comparison does not stale the edi
 test('customer write failure rolls back relationship reconciliation', function (): void {
     $link = CustomerEstablishment::factory()->create([
         'tenant_id' => $this->tenant->id,
-        'legal_entity_id' => $this->legalEntity->id,
+
         'customer_id' => $this->customer->id,
         'establishment_id' => $this->establishments[0]->id,
     ]);
     $duplicate = Customer::factory()->create([
         'tenant_id' => $this->tenant->id,
-        'legal_entity_id' => $this->legalEntity->id,
+
         'name' => 'Duplicate GmbH',
         'billing_address' => [
             'street' => 'Same',
@@ -1041,7 +935,7 @@ test('reconciles an existing membership swap without partial or duplicate state'
     foreach ($this->establishments->take(2) as $establishment) {
         CustomerEstablishment::factory()->create([
             'tenant_id' => $this->tenant->id,
-            'legal_entity_id' => $this->legalEntity->id,
+
             'customer_id' => $this->customer->id,
             'establishment_id' => $establishment->id,
         ]);
@@ -1080,10 +974,7 @@ test('reconciles an existing membership swap without partial or duplicate state'
 });
 
 test('authorization drift inside the aggregate transaction aborts and rolls back', function (): void {
-    $permissionId = (int) DB::table('permissions')
-        ->where('name', 'customers.update')
-        ->value('id');
-    $userId = $this->user->id;
+    $membershipId = $this->membership->id;
     $tenantId = $this->tenant->id;
 
     DB::unprepared(<<<SQL
@@ -1092,11 +983,8 @@ test('authorization drift inside the aggregate transaction aborts and rolls back
         LANGUAGE plpgsql
         AS \$\$
         BEGIN
-            DELETE FROM model_has_permissions
-            WHERE permission_id = {$permissionId}
-              AND model_type = 'App\\Models\\User'
-              AND model_id = '{$userId}'
-              AND tenant_id = {$tenantId};
+            UPDATE access_assignments SET revoked_at = statement_timestamp()
+            WHERE permission = 'customers.update' AND membership_id = '{$membershipId}' AND tenant_id = {$tenantId};
             RETURN NEW;
         END
         \$\$;
@@ -1123,5 +1011,6 @@ test('authorization drift inside the aggregate transaction aborts and rolls back
     }
 
     expect($this->customer->refresh()->name)->toBe('Original Customer')
-        ->and($this->user->refresh()->can('customers.update'))->toBeTrue();
+        ->and(DB::table('access_assignments')->where('membership_id', $membershipId)
+            ->where('permission', 'customers.update')->value('revoked_at'))->toBeNull();
 });

@@ -7,12 +7,14 @@ declare(strict_types=1);
 
 namespace App\Policies;
 
+use App\Http\Middleware\BindActiveMembership;
 use App\Models\User;
-use Spatie\Permission\PermissionRegistrar;
+use App\Services\Access\AccessAssignmentService;
+use App\Services\Access\AccessScope;
 
 final readonly class CostCenterAllocationPolicy
 {
-    public function __construct(private PermissionRegistrar $permissions) {}
+    public function __construct(private AccessAssignmentService $access) {}
 
     public function viewAny(User $user): bool
     {
@@ -26,11 +28,9 @@ final readonly class CostCenterAllocationPolicy
 
     private function hasCapability(User $user, string $permission): bool
     {
-        $tenantId = $this->permissions->getPermissionsTeamId();
+        $membership = BindActiveMembership::optional(request());
 
-        return is_int($tenantId)
-            && $user->tenant_id !== null
-            && $user->tenant_id === $tenantId
-            && $user->can($permission);
+        return $membership !== null && $membership->user_id === $user->id
+            && $this->access->allows($membership, $permission, AccessScope::tenant());
     }
 }

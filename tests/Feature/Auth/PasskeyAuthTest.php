@@ -8,11 +8,11 @@ use App\Models\User;
 use App\Services\LoginMfaChallengeService;
 use App\Services\PasskeyChallengeService;
 use App\Services\PasskeyService;
-use Illuminate\Foundation\Testing\RefreshDatabase;
+use Tests\Support\RebuildsTestDatabase;
 use Webauthn\Exception\AuthenticatorResponseVerificationException;
 use Webauthn\Exception\InvalidDataException;
 
-uses(RefreshDatabase::class);
+uses(RebuildsTestDatabase::class)->group('serial');
 
 describe('Passkey Authentication', function () {
     test('browser passkey login challenge returns public key request options', function () {

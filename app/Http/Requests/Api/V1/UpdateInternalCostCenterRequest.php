@@ -7,7 +7,6 @@ declare(strict_types=1);
 
 namespace App\Http\Requests\Api\V1;
 
-use App\Http\Middleware\InjectTenantId;
 use Illuminate\Validation\Validator;
 
 final class UpdateInternalCostCenterRequest extends InternalCostCenterRequest
@@ -36,9 +35,7 @@ final class UpdateInternalCostCenterRequest extends InternalCostCenterRequest
         return [function (Validator $validator): void {
             $this->rejectMutationQueryParameters($validator);
             $this->rejectIntegerNormalizedBodyKeys($validator);
-            $originalBodyKeys = $this->attributes->get(InjectTenantId::ORIGINAL_BODY_KEYS_ATTRIBUTE, []);
-
-            if (is_array($originalBodyKeys) && $originalBodyKeys === []) {
+            if ($this->getInputSource()->keys() === []) {
                 $validator->errors()->add('internalCostCenter', 'The name property is required.');
             }
         }];

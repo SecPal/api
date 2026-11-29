@@ -33,6 +33,7 @@ final class AccessAssignmentSchema
                 $table->foreignId('tenant_id')->constrained('tenants')->restrictOnDelete();
                 $table->string('name');
                 $table->unique(['tenant_id', 'id']);
+                $table->unique(['tenant_id', 'name']);
             });
 
             Schema::create('access_role_permissions', function (Blueprint $table): void {
@@ -119,7 +120,7 @@ final class AccessAssignmentSchema
                 CREATE INDEX access_targets_by_employee ON access_assignment_targets (tenant_id, employee_id)
                     WHERE employee_id IS NOT NULL;
 
-                CREATE FUNCTION fence_access_role_permissions() RETURNS trigger
+                CREATE OR REPLACE FUNCTION fence_access_role_permissions() RETURNS trigger
                 LANGUAGE plpgsql SET search_path TO pg_catalog, pg_temp AS $$
                 DECLARE
                     owner_tenant bigint;
@@ -164,7 +165,7 @@ final class AccessAssignmentSchema
                     BEFORE INSERT OR UPDATE OR DELETE ON access_role_permissions
                     FOR EACH ROW EXECUTE FUNCTION fence_access_role_permissions();
 
-                CREATE FUNCTION invalidate_access_target_basis() RETURNS trigger
+                CREATE OR REPLACE FUNCTION invalidate_access_target_basis() RETURNS trigger
                 LANGUAGE plpgsql SET search_path TO pg_catalog, pg_temp AS $$
                 DECLARE
                     target_column text;

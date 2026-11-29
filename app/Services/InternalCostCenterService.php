@@ -10,23 +10,21 @@ namespace App\Services;
 use App\Enums\InternalCostCenterStatus;
 use App\Exceptions\InternalCostCenterConflictException;
 use App\Exceptions\InternalCostCenterTargetNotFoundException;
+use App\Http\Middleware\BindActiveMembership;
 use App\Models\Activity;
 use App\Models\InternalCostCenter;
 use App\Models\User;
 use App\Repositories\InternalCostCenterRepository;
-use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Database\Eloquent\ModelNotFoundException;
 use Illuminate\Database\QueryException;
 use Illuminate\Pagination\LengthAwarePaginator;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Gate;
-use Spatie\Permission\PermissionRegistrar;
 
 final readonly class InternalCostCenterService
 {
     public function __construct(
         private InternalCostCenterRepository $internalCostCenters,
-        private PermissionRegistrar $permissions,
         private InternalCostCenterAuditRecorder $audits,
     ) {}
 
@@ -141,12 +139,8 @@ final readonly class InternalCostCenterService
     private function authorizeActor(User $actor, string $ability): int
     {
         Gate::forUser($actor)->authorize($ability, InternalCostCenter::class);
-        $tenantId = $this->permissions->getPermissionsTeamId();
-        if (! is_int($tenantId) || $actor->tenant_id === null || $actor->tenant_id !== $tenantId) {
-            throw new AuthorizationException;
-        }
 
-        return $tenantId;
+        return BindActiveMembership::get(request())->tenant_id;
     }
 
     /** @param array<string, mixed> $attributes */

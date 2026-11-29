@@ -168,121 +168,66 @@ function clearLoginRateLimiter(string $email, string $ip = '127.0.0.1'): void
     }
 }
 
-/**
- * Assign permissions to a user with proper tenant context.
- * Sets Spatie Permission team ID, assigns permission, then resets team ID.
- */
-function givePermissionWithTenant(App\Models\User $user, int $tenantId, string $permission): void
+function grantTenantTestPermission(
+    App\Models\TenantMembership $membership,
+    string $permission,
+    ?App\Services\Access\AccessScope $scope = null,
+): void {
+    Illuminate\Support\Facades\DB::transaction(fn () => app(App\Repositories\AccessAssignmentRepository::class)->issue(
+        $membership,
+        null,
+        App\Services\Access\AccessAssignmentInput::permission(
+            $permission, [$scope ?? App\Services\Access\AccessScope::tenant()], now()->toImmutable()->subDay(), null,
+        ),
+        [],
+    ));
+}
+
+function issueTenantTestToken(App\Models\User $user): string
 {
-    $registrar = app(Spatie\Permission\PermissionRegistrar::class);
-    $registrar->setPermissionsTeamId($tenantId);
-    $user->givePermissionTo($permission);
-    $registrar->setPermissionsTeamId(null);
-
-    // Clear permission cache to prevent stale data in random-order tests
-    $registrar->forgetCachedPermissions();
+    return app(App\Services\MembershipContext\CredentialMembershipService::class)->issueToken($user, 'tenant-test')['token'];
 }
 
-/**
- * Assign a role to a user with proper tenant context.
- */
-function giveRoleWithTenant(App\Models\User $user, int $tenantId, string $role): void
-{
-    $registrar = app(Spatie\Permission\PermissionRegistrar::class);
-    $registrar->setPermissionsTeamId($tenantId);
-    $user->assignRole($role);
-    $registrar->setPermissionsTeamId(null);
-
-    $registrar->forgetCachedPermissions();
-}
-
-/**
- * Give user an organizational scope for testing.
- * Creates a scope with manage access (min=0, max=255) by default.
- */
-function giveOrganizationalScope(
-    App\Models\User $user,
-    App\Models\OrganizationalUnit $organizationalUnit,
-    ?int $minViewableRank = 0,
-    ?int $maxViewableRank = 255,
-    ?int $minAssignableRank = 0,
-    ?int $maxAssignableRank = 255,
-    bool $allowSelfAccess = true,
-    string $accessLevel = 'manage'
-): App\Models\UserInternalOrganizationalScope {
-    return App\Models\UserInternalOrganizationalScope::create([
-        'user_id' => $user->id,
-        'organizational_unit_id' => $organizationalUnit->id,
-        'access_level' => $accessLevel,
-        'include_descendants' => true,
-        'min_viewable_rank' => $minViewableRank,
-        'max_viewable_rank' => $maxViewableRank,
-        'min_assignable_rank' => $minAssignableRank,
-        'max_assignable_rank' => $maxAssignableRank,
-        'allow_self_access' => $allowSelfAccess,
-    ]);
-}
-
-/**
- * Give a scoped user effective access to an establishment through a customer assignment.
- */
-function grantEmployeeEstablishmentAccess(
-    App\Models\User $user,
+/** @param list<string> $permissions */
+function createTenantTestMembership(
     App\Models\Tenant $tenant,
-    App\Models\LegalEntity $legalEntity,
-    App\Models\Establishment $establishment,
-    App\Models\OrganizationalUnit $scopeUnit,
-    int $maximumRank = 0,
-): void {
-    $customer = App\Models\Customer::factory()->create([
-        'tenant_id' => $tenant->id,
-        'legal_entity_id' => $legalEntity->id,
-    ]);
-    App\Models\CustomerEstablishment::factory()->create([
-        'tenant_id' => $tenant->id,
-        'legal_entity_id' => $legalEntity->id,
-        'customer_id' => $customer->id,
-        'establishment_id' => $establishment->id,
-    ]);
-    App\Models\CustomerAssignment::factory()->create([
-        'tenant_id' => $tenant->id,
-        'customer_id' => $customer->id,
-        'user_id' => $user->id,
-    ]);
-    $user->organizationalScopes()->create([
-        'organizational_unit_id' => $scopeUnit->id,
-        'access_level' => 'write',
-        'include_descendants' => false,
-        'min_viewable_rank' => 0,
-        'max_viewable_rank' => $maximumRank,
-        'min_assignable_rank' => 0,
-        'max_assignable_rank' => $maximumRank,
-        'allow_self_access' => true,
-    ]);
+    App\Models\User $user,
+    array $permissions,
+    ?App\Models\Employee $employee = null,
+): App\Models\TenantMembership {
+    $memberships = app(App\Services\TenantMembershipService::class);
+    $membership = $memberships->link($tenant->id, $user->id, $employee?->id);
+    foreach ($permissions as $permission) {
+        grantTenantTestPermission($membership, $permission);
+    }
+
+    return $memberships->reconcile($tenant->id, $user->id);
 }
 
-/**
- * Assign role to user with temporal attributes, bypassing relationship constraints.
- * Directly inserts into model_has_roles with tenant_id support.
- */
-function assignTemporalRole(
-    App\Models\User $user,
-    Spatie\Permission\Models\Role $role,
-    int $tenantId,
-    array $attributes = []
-): void {
-    $now = now();
+/** Supply the middleware result to a direct service or policy test. */
+function bindTenantTestMembership(?App\Models\TenantMembership $membership): void
+{
+    request()->attributes->set(App\Http\Middleware\BindActiveMembership::class, $membership);
+}
 
-    Illuminate\Support\Facades\DB::table('model_has_roles')->insert(array_merge([
-        'model_type' => get_class($user),
-        'model_id' => $user->id,
-        'role_id' => $role->id,
-        'tenant_id' => $tenantId,
-        'auto_revoke' => true,
-        'created_at' => $now,
-        'updated_at' => $now,
-    ], $attributes));
+function createTestEstablishment(App\Models\Tenant $tenant, string $name = 'Test Establishment'): App\Models\Organization\Establishment
+{
+    $version = app(App\Services\EstablishmentService::class)->create($tenant->id, $name, null, [
+        'street' => 'Hafenstraße', 'house_number' => '1', 'city' => 'Bremen', 'postal_code' => '28217', 'country' => 'DE',
+    ]);
 
-    // Clear relationship cache
-    $user->unsetRelation('roles');
+    return App\Models\Organization\Establishment::query()->findOrFail($version->establishment_id);
+}
+
+/** Migrate the persisted base for tests that install individual authorities explicitly. */
+function migrateBeforeTenantActivation(): int
+{
+    $migrations = array_filter(
+        glob(database_path('migrations/*.php')) ?: [],
+        static fn (string $path): bool => basename($path) !== '2026_11_29_150000_activate_functional_tenant_authorities.php',
+    );
+
+    return Illuminate\Support\Facades\Artisan::call('migrate', [
+        '--force' => true, '--realpath' => true, '--path' => array_values($migrations),
+    ]);
 }

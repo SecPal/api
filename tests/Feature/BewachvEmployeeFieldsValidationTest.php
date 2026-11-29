@@ -8,15 +8,12 @@ declare(strict_types=1);
 use App\Http\Requests\StoreEmployeeRequest;
 use App\Http\Requests\UpdateEmployeeRequest;
 use App\Models\Employee;
-use App\Models\Establishment;
-use App\Models\LegalEntity;
 use App\Models\Tenant;
 use App\Models\TenantKey;
 use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
-use Illuminate\Support\Facades\Artisan;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Validator;
-use Spatie\Permission\PermissionRegistrar;
 
 uses(RefreshDatabase::class)->group('bewachv', 'validation', 'feature');
 
@@ -27,26 +24,11 @@ beforeEach(function (): void {
 
     $this->tenant = Tenant::factory()->create();
 
-    $registrar = app(PermissionRegistrar::class);
-    $registrar->setPermissionsTeamId($this->tenant->id);
-    Artisan::call('db:seed', ['--class' => 'RolesAndPermissionsSeeder']);
-
     $this->user = User::factory()->create();
-    givePermissionWithTenant($this->user, $this->tenant->id, 'employee.write');
 
-    $registrar->setPermissionsTeamId(null);
-
-    $this->legalEntity = LegalEntity::factory()->create([
-        'tenant_id' => $this->tenant->id,
-    ]);
-    $this->establishment = Establishment::factory()->create([
-        'tenant_id' => $this->tenant->id,
-        'legal_entity_id' => $this->legalEntity->id,
-    ]);
 });
 
 afterEach(function (): void {
-    app(PermissionRegistrar::class)->setPermissionsTeamId(null);
     cleanupTestKekFile();
     TenantKey::setKekPath(null);
 });
@@ -58,24 +40,17 @@ function validStoreEmployeeData(object $testCase, array $overrides = []): array
         'last_name' => 'User',
         'email' => 'test@example.com',
         'date_of_birth' => '1990-01-01',
-        'position' => 'Security Guard',
         'status' => 'active',
-        'contract_start_date' => '2025-01-01',
-        'contract_type' => 'full_time',
-        'legal_entity_id' => $testCase->legalEntity->id,
-        'establishment_id' => $testCase->establishment->id,
-        'tenant_id' => $testCase->tenant->id,
-        'management_level' => 0,
     ], $overrides);
 }
 
 function makeStoreEmployeeValidator(object $testCase, array $data): Illuminate\Contracts\Validation\Validator
 {
-    $request = StoreEmployeeRequest::create('/v1/employees', 'POST', $data);
+    $request = StoreEmployeeRequest::create('/v1/employees', 'POST', [], [], [], ['CONTENT_TYPE' => 'application/json'], json_encode($data, JSON_THROW_ON_ERROR));
     $request->setUserResolver(fn (): User => $testCase->user);
 
     $validator = Validator::make(
-        $request->all(),
+        $request->validationData(),
         $request->rules(),
         $request->messages()
     );
@@ -86,7 +61,7 @@ function makeStoreEmployeeValidator(object $testCase, array $data): Illuminate\C
 
 function makeUpdateEmployeeValidator(object $testCase, Employee $employee, array $data): Illuminate\Contracts\Validation\Validator
 {
-    $request = UpdateEmployeeRequest::create("/v1/employees/{$employee->id}", 'PATCH', $data);
+    $request = UpdateEmployeeRequest::create("/v1/employees/{$employee->id}", 'PATCH', [], [], [], ['CONTENT_TYPE' => 'application/json'], json_encode($data, JSON_THROW_ON_ERROR));
     $request->setUserResolver(fn (): User => $testCase->user);
     $request->setRouteResolver(function () use ($employee) {
         return new class($employee)
@@ -101,7 +76,7 @@ function makeUpdateEmployeeValidator(object $testCase, Employee $employee, array
     });
 
     $validator = Validator::make(
-        $request->all(),
+        $request->validationData(),
         $request->rules(),
         $request->messages()
     );
@@ -135,19 +110,11 @@ test('BWR-ID must be exactly 7 digits', function () {
     expect($validator->passes())->toBeTrue();
 });
 
-test('BWR-ID must be unique', function () {
-    Employee::factory()->create([
-        'bwr_id' => '1234567',
-    ]);
-
-    $validator = makeStoreEmployeeValidator($this, validStoreEmployeeData($this, [
-        'email' => 'test2@example.com',
-        'bwr_id' => '1234567',
-    ]));
-
-    expect($validator->fails())->toBeTrue()
-        ->and($validator->errors()->has('bwr_id'))->toBeTrue()
-        ->and($validator->errors()->first('bwr_id'))->toContain('bereits');
+test('BWR-ID uniqueness is enforced by PostgreSQL', function (): void {
+    Employee::factory()->create(['tenant_id' => $this->tenant->id, 'bwr_id' => '1234567']);
+    expect(fn () => DB::transaction(fn () => Employee::factory()->create([
+        'tenant_id' => $this->tenant->id, 'bwr_id' => '1234567',
+    ])))->toThrow(Illuminate\Database\QueryException::class, '23505');
 });
 
 test('gender is not conditionally required when BWR status is rejected on create', function () {
@@ -155,7 +122,7 @@ test('gender is not conditionally required when BWR status is rejected on create
 
     $validator = makeStoreEmployeeValidator($this, array_merge($baseData, ['bwr_status' => 'pending']));
     expect($validator->fails())->toBeTrue()
-        ->and($validator->errors()->has('bwr_status'))->toBeTrue()
+        ->and($validator->errors()->has('payload'))->toBeTrue()
         ->and($validator->errors()->has('gender'))->toBeFalse();
 
     // positive path: valid payload without bwr_status accepts omitted gender
@@ -168,7 +135,7 @@ test('structured address fields are not conditionally required when BWR status i
 
     $validator = makeStoreEmployeeValidator($this, array_merge($baseData, ['bwr_status' => 'pending']));
     expect($validator->fails())->toBeTrue()
-        ->and($validator->errors()->has('bwr_status'))->toBeTrue()
+        ->and($validator->errors()->has('payload'))->toBeTrue()
         ->and($validator->errors()->has('addresses'))->toBeFalse();
 
     // positive path: valid payload without bwr_status accepts omitted addresses
@@ -287,7 +254,7 @@ test('work permit type is required for non exempt nationalities', function () {
         ->and($validator->errors()->has('work_permit_type'))->toBeTrue();
 });
 
-test('temporary non exempt work permits require number issuing authority and future expiry', function () {
+test('temporary non exempt work permits require number and future expiry on creation', function () {
     $validator = makeStoreEmployeeValidator($this, validStoreEmployeeData($this, [
         'email' => 'temporary.employee@example.com',
         'nationalities' => ['TR'],
@@ -296,7 +263,6 @@ test('temporary non exempt work permits require number issuing authority and fut
 
     expect($validator->fails())->toBeTrue()
         ->and($validator->errors()->has('work_permit_number'))->toBeTrue()
-        ->and($validator->errors()->has('work_permit_issued_by'))->toBeTrue()
         ->and($validator->errors()->has('work_permit_expiry'))->toBeTrue();
 
     $expiredValidator = makeStoreEmployeeValidator($this, validStoreEmployeeData($this, [
@@ -304,7 +270,6 @@ test('temporary non exempt work permits require number issuing authority and fut
         'nationalities' => ['TR'],
         'work_permit_type' => 'temporary',
         'work_permit_number' => 'WP-123456',
-        'work_permit_issued_by' => 'Auslaenderbehoerde Berlin',
         'work_permit_expiry' => now()->subDay()->toDateString(),
     ]));
 
@@ -316,7 +281,6 @@ test('temporary non exempt work permits require number issuing authority and fut
         'nationalities' => ['TR'],
         'work_permit_type' => 'temporary',
         'work_permit_number' => 'WP-654321',
-        'work_permit_issued_by' => 'Auslaenderbehoerde Berlin',
         'work_permit_expiry' => now()->addMonths(6)->toDateString(),
     ]));
 
@@ -329,7 +293,6 @@ test('permanent non exempt work permits do not require an expiry date', function
         'nationalities' => ['TR'],
         'work_permit_type' => 'permanent',
         'work_permit_number' => 'WP-777777',
-        'work_permit_issued_by' => 'Auslaenderbehoerde Berlin',
     ]));
 
     expect($validator->passes())->toBeTrue();
@@ -389,14 +352,15 @@ test('UpdateEmployeeRequest rejects direct bwr transition fields', function () {
 
     expect($validator->fails())->toBeTrue()
         ->and($validator->errors()->has('bwr_status'))->toBeTrue()
-        ->and($validator->errors()->first('bwr_status'))->toContain('BWR fields must be changed via the dedicated BWR status endpoint.')
+        ->and($validator->errors()->first('bwr_status'))->toContain('BWR fields must be recorded through the personnel evidence endpoint.')
         ->and($validator->errors()->has('bwr_id'))->toBeTrue()
         ->and($validator->errors()->has('bwr_notes'))->toBeTrue()
         ->and($validator->errors()->has('bwr_registered_at'))->toBeTrue();
 });
 
 test('certification expiry dates must be after their issue dates', function () {
-    $validator = makeStoreEmployeeValidator($this, validStoreEmployeeData($this, [
+    $employee = Employee::factory()->create(['tenant_id' => $this->tenant->id]);
+    $validator = makeUpdateEmployeeValidator($this, $employee, [
         'email' => 'certifications@example.com',
         'first_aid_cert_date' => '2026-04-10',
         'first_aid_cert_expiry' => '2026-04-09',
@@ -404,7 +368,7 @@ test('certification expiry dates must be after their issue dates', function () {
         'fire_safety_cert_expiry' => '2026-04-08',
         'evacuation_cert_date' => '2026-04-10',
         'evacuation_cert_expiry' => '2026-04-07',
-    ]));
+    ]);
 
     expect($validator->fails())->toBeTrue()
         ->and($validator->errors()->has('first_aid_cert_expiry'))->toBeTrue()
@@ -413,7 +377,8 @@ test('certification expiry dates must be after their issue dates', function () {
 });
 
 test('additional certifications require structured nested data', function () {
-    $validator = makeStoreEmployeeValidator($this, validStoreEmployeeData($this, [
+    $employee = Employee::factory()->create(['tenant_id' => $this->tenant->id]);
+    $validator = makeUpdateEmployeeValidator($this, $employee, [
         'email' => 'additional-certs@example.com',
         'additional_certifications' => [
             [
@@ -425,13 +390,13 @@ test('additional certifications require structured nested data', function () {
                 'number' => 'MISSING-NAME',
             ],
         ],
-    ]));
+    ]);
 
     expect($validator->fails())->toBeTrue()
         ->and($validator->errors()->has('additional_certifications.0.expiry_date'))->toBeTrue()
         ->and($validator->errors()->has('additional_certifications.1.name'))->toBeTrue();
 
-    $validValidator = makeStoreEmployeeValidator($this, validStoreEmployeeData($this, [
+    $validValidator = makeUpdateEmployeeValidator($this, $employee, [
         'email' => 'additional-certs-valid@example.com',
         'additional_certifications' => [
             [
@@ -442,7 +407,7 @@ test('additional certifications require structured nested data', function () {
                 'issuer' => 'Customer Security',
             ],
         ],
-    ]));
+    ]);
 
     expect($validValidator->passes())->toBeTrue();
 });

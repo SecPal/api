@@ -11,20 +11,11 @@ Artisan::command('inspire', function () {
     $this->comment(Inspiring::quote());
 })->purpose('Display an inspiring quote');
 
-// SAFE_PARALLEL: conditional deletion is the database-level winner; valid_until
-// remains durable authority, so missed ticks are recovered without a scheduler lock.
-Schedule::command('roles:expire')->everyMinute()->name('role-expiration');
+// Due assignments and membership bases are rechecked under account locks.
+Schedule::command('tenant:reconcile-memberships')->everyMinute()->name('tenant-membership-reconciliation');
 
 // SAFE_PARALLEL: operation rows serialize proof deletion and reservation release.
 Schedule::command('identity:expire-operations --dispatch-pending-invitations')->everyMinute()->name('identity-operation-expiration');
-
-// DURABLE_DUE_WORK_DISPATCHER: persisted contract dates are scanned with <= and
-// lifecycle transactions revalidate state. One launch avoids duplicate notices.
-Schedule::command('employees:update-status')
-    ->dailyAt('06:00')
-    ->name('employee-status-update')
-    ->onOneServer()
-    ->withoutOverlapping(120);
 
 // DURABLE_DUE_WORK_DISPATCHER: persisted expiry dates drive status catch-up.
 Schedule::command('employees:update-qualifications')

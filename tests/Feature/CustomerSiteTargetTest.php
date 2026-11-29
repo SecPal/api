@@ -11,9 +11,7 @@ use App\Exceptions\DuplicateResourceException;
 use App\Models\Tenant;
 use App\Models\TenantKey;
 use App\Models\User;
-use App\Services\CustomerSiteSchema;
 use App\Services\CustomerSiteService;
-use App\Services\EstablishmentSchema;
 use App\Services\EstablishmentService;
 use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Database\DeadlockException;
@@ -36,15 +34,7 @@ beforeEach(function (): void {
     DB::purge();
 
     expect(Artisan::call('migrate', ['--force' => true]))->toBe(0)
-        ->and(Schema::hasColumn('customers', 'legal_entity_id'))->toBeTrue()
-        ->and(Schema::hasColumn('sites', 'access_instructions_enc'))->toBeTrue();
-    // The actual shared baseline supplies tenant, keys, audit and retained
-    // dependent tables. Run the target definitions on a clean domain.
-    expect(DB::scalar('SELECT current_schema()'))->toBe($this->schema);
-    DB::statement('DROP TABLE sites, customer_establishments, customers, establishments CASCADE');
-    app(EstablishmentSchema::class)->apply();
-    app(CustomerSiteSchema::class)->apply();
-    app(CustomerSiteSchema::class)->constrainCostCenters();
+        ->and(DB::scalar('SELECT current_schema()'))->toBe($this->schema);
 
     $this->kekPath = storage_path(TEST_KEK_BASE_PATH.'/'.$this->schema.'.key');
     TenantKey::setKekPath($this->kekPath);

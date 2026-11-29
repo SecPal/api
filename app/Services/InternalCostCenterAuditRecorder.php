@@ -99,7 +99,6 @@ class InternalCostCenterAuditRecorder
             ->tap(function ($activity) use ($internalCostCenter): void {
                 /** @var Activity $activity */
                 $activity->tenant_id = $internalCostCenter->tenant_id;
-                $activity->suppressRequestOrganizationalUnitCapture();
             })
             ->log('Internal Cost Center financial classification mutation');
 

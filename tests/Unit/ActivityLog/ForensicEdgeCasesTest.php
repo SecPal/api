@@ -38,7 +38,7 @@ beforeEach(function () {
         ->shouldReceive('submit')
         ->andReturn('mock-ots-proof');
     $this->tenant = Tenant::factory()->create();
-    $this->user = User::factory()->create(['tenant_id' => $this->tenant->id]);
+    $this->user = User::factory()->create();
 });
 
 // ============================================================================
@@ -185,8 +185,6 @@ test('edge case 3: illegitimate genesis detected', function () {
         'causer_type' => $log2->causer_type,
         'causer_id' => $log2->causer_id,
         'causer_employee_id' => $log2->causer_employee_id,
-        'causer_employee_organizational_unit_id' => $log2->causer_employee_organizational_unit_id,
-        'causer_employee_management_level' => $log2->causer_employee_management_level,
         'event' => $log2->event,
         'attribute_changes' => $log2->attribute_changes,
         'properties' => $log2->properties,
@@ -244,8 +242,6 @@ test('edge case 4: illegitimate genesis with deleted batch activities', function
         'causer_type' => $logs[2]->causer_type,
         'causer_id' => $logs[2]->causer_id,
         'causer_employee_id' => $logs[2]->causer_employee_id,
-        'causer_employee_organizational_unit_id' => $logs[2]->causer_employee_organizational_unit_id,
-        'causer_employee_management_level' => $logs[2]->causer_employee_management_level,
         'event' => $logs[2]->event,
         'attribute_changes' => $logs[2]->attribute_changes,
         'properties' => $logs[2]->properties,

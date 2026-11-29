@@ -8,7 +8,6 @@ declare(strict_types=1);
 namespace App\Http\Requests\Api\V1;
 
 use App\Enums\BillingUnit;
-use App\Http\Middleware\InjectTenantId;
 use App\Models\ServiceBooking;
 use Illuminate\Foundation\Http\FormRequest;
 use Illuminate\Validation\Rule;
@@ -59,11 +58,7 @@ abstract class ServiceBookingRequest extends FormRequest
      */
     protected function closedBodyRules(array $rules, array $allowedBodyKeys): array
     {
-        $originalBodyKeys = $this->attributes->get(InjectTenantId::ORIGINAL_BODY_KEYS_ATTRIBUTE, []);
-
-        if (! is_array($originalBodyKeys)) {
-            return $rules;
-        }
+        $originalBodyKeys = $this->getInputSource()->keys();
 
         foreach ($originalBodyKeys as $key) {
             if (is_string($key) && ! in_array($key, $allowedBodyKeys, true)) {
@@ -81,14 +76,7 @@ abstract class ServiceBookingRequest extends FormRequest
      */
     protected function closedQueryRules(array $rules, array $allowedQueryKeys): array
     {
-        $originalQueryKeys = $this->attributes->get(
-            InjectTenantId::ORIGINAL_QUERY_KEYS_ATTRIBUTE,
-            array_keys($this->query->all()),
-        );
-
-        if (! is_array($originalQueryKeys)) {
-            return $rules;
-        }
+        $originalQueryKeys = $this->query->keys();
 
         foreach ($originalQueryKeys as $key) {
             if (is_string($key) && ! in_array($key, $allowedQueryKeys, true)) {
@@ -125,14 +113,7 @@ abstract class ServiceBookingRequest extends FormRequest
 
     protected function rejectMutationQueryParameters(Validator $validator): void
     {
-        $originalQueryKeys = $this->attributes->get(
-            InjectTenantId::ORIGINAL_QUERY_KEYS_ATTRIBUTE,
-            array_keys($this->query->all()),
-        );
-
-        if (! is_array($originalQueryKeys)) {
-            return;
-        }
+        $originalQueryKeys = $this->query->keys();
 
         foreach ($originalQueryKeys as $key) {
             if (is_string($key)) {

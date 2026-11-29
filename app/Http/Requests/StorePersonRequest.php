@@ -1,7 +1,7 @@
 <?php
 
 /*
- * SPDX-FileCopyrightText: 2025 SecPal Contributors
+ * SPDX-FileCopyrightText: 2025-2026 SecPal Contributors
  *
  * SPDX-License-Identifier: AGPL-3.0-or-later
  */
@@ -25,7 +25,7 @@ class StorePersonRequest extends FormRequest
      */
     public function authorize(): bool
     {
-        // Authorization is handled by middleware (auth:sanctum, SetTenant, permission)
+        // The controller verifies the active membership and explicit action.
         return true;
     }
 

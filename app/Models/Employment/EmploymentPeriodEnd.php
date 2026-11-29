@@ -15,6 +15,7 @@ use Illuminate\Database\Eloquent\Model;
  * @property int $tenant_id
  * @property string $employment_period_id
  * @property string $evidence_id
+ * @property string $verification_id
  * @property CarbonImmutable $valid_until
  * @property CarbonImmutable $recorded_at
  */

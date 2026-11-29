@@ -35,8 +35,8 @@ test('activity log table exists', function () {
 test('tenant isolation columns exist', function () {
     expect(Schema::hasColumns('activity_log', [
         'tenant_id',
-        'organizational_unit_id',
-    ]))->toBeTrue();
+        'causer_employee_id',
+    ]))->toBeTrue()->and(Schema::hasColumn('activity_log', 'organizational_unit_id'))->toBeFalse();
 });
 
 /**
