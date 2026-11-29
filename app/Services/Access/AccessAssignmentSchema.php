@@ -124,6 +124,7 @@ final class AccessAssignmentSchema
                 DECLARE
                     owner_tenant bigint;
                     owner_role uuid;
+                    changed_at timestamptz;
                 BEGIN
                     IF TG_OP = 'UPDATE' AND (OLD.tenant_id, OLD.role_id) IS DISTINCT FROM (NEW.tenant_id, NEW.role_id) THEN
                         RAISE EXCEPTION 'Access role permission ownership is immutable' USING ERRCODE = '23514';
@@ -137,6 +138,7 @@ final class AccessAssignmentSchema
                     END IF;
                     EXECUTE format('UPDATE %I.access_roles SET name = name WHERE tenant_id = $1 AND id = $2', TG_TABLE_SCHEMA)
                         USING owner_tenant, owner_role;
+                    changed_at := clock_timestamp();
                     EXECUTE format(
                         'WITH affected AS MATERIALIZED (
                             SELECT membership.id FROM %1$I.tenant_memberships membership
@@ -145,12 +147,13 @@ final class AccessAssignmentSchema
                                 SELECT 1 FROM %1$I.access_assignments assignment
                                 WHERE assignment.tenant_id = $1 AND assignment.membership_id = membership.id
                                   AND assignment.role_id = $2 AND assignment.revoked_at IS NULL
+                                  AND (assignment.valid_until IS NULL OR assignment.valid_until > $3)
                               )
                             ORDER BY membership.id FOR NO KEY UPDATE
                          )
                          UPDATE %1$I.tenant_memberships membership SET basis_dirty = true FROM affected
                          WHERE membership.id = affected.id AND NOT membership.basis_dirty', TG_TABLE_SCHEMA
-                    ) USING owner_tenant, owner_role;
+                    ) USING owner_tenant, owner_role, changed_at;
                     IF TG_OP = 'DELETE' THEN
                         RETURN OLD;
                     END IF;
@@ -166,6 +169,7 @@ final class AccessAssignmentSchema
                 DECLARE
                     target_column text;
                     target_id uuid;
+                    changed_at timestamptz := clock_timestamp();
                 BEGIN
                     CASE TG_TABLE_NAME
                         WHEN 'establishment_versions' THEN target_column := 'establishment_id'; target_id := NEW.establishment_id;
@@ -177,18 +181,26 @@ final class AccessAssignmentSchema
                         'WITH affected AS MATERIALIZED (
                             SELECT membership.id FROM %1$I.tenant_memberships membership
                             WHERE membership.tenant_id = $1 AND membership.user_id IS NOT NULL
-                              AND EXISTS (
-                                SELECT 1 FROM %1$I.access_assignment_targets target
-                                JOIN %1$I.access_assignments assignment
-                                    ON assignment.tenant_id = target.tenant_id AND assignment.id = target.assignment_id
-                                WHERE target.tenant_id = $1 AND target.%2$I = $2
-                                  AND assignment.membership_id = membership.id AND assignment.revoked_at IS NULL
+                              AND (
+                                ($3 AND membership.employee_id = $2 AND EXISTS (
+                                    SELECT 1 FROM %1$I.employment_periods period
+                                    WHERE period.tenant_id = $1 AND period.employee_id = $2
+                                      AND (period.valid_until IS NULL OR period.valid_until > $4)
+                                ))
+                                OR EXISTS (
+                                    SELECT 1 FROM %1$I.access_assignment_targets target
+                                    JOIN %1$I.access_assignments assignment
+                                        ON assignment.tenant_id = target.tenant_id AND assignment.id = target.assignment_id
+                                    WHERE target.tenant_id = $1 AND target.%2$I = $2
+                                      AND assignment.membership_id = membership.id AND assignment.revoked_at IS NULL
+                                      AND (assignment.valid_until IS NULL OR assignment.valid_until > $4)
+                                )
                               )
                             ORDER BY membership.id FOR NO KEY UPDATE
                          )
                          UPDATE %1$I.tenant_memberships membership SET basis_dirty = true FROM affected
                          WHERE membership.id = affected.id AND NOT membership.basis_dirty', TG_TABLE_SCHEMA, target_column
-                    ) USING NEW.tenant_id, target_id;
+                    ) USING NEW.tenant_id, target_id, TG_TABLE_NAME = 'employees', changed_at;
                     RETURN NEW;
                 END;
                 $$;

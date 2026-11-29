@@ -10,6 +10,7 @@ namespace App\Console\Commands;
 
 use App\Services\TenantProvisioner;
 use Illuminate\Console\Command;
+use InvalidArgumentException;
 use Throwable;
 
 /**
@@ -24,7 +25,7 @@ class GenerateTenantCommand extends Command
      *
      * @var string
      */
-    protected $signature = 'keys:generate-tenant';
+    protected $signature = 'keys:generate-tenant {--name= : Display name for the new Tenant}';
 
     /**
      * The console command description.
@@ -41,7 +42,8 @@ class GenerateTenantCommand extends Command
         $this->info('Generating new tenant envelope keys...');
 
         try {
-            $key = $provisioner->create();
+            $name = $this->option('name');
+            $key = $provisioner->create(is_string($name) ? $name : '');
 
             $this->info("✅ Successfully created tenant {$key->tenant_id}");
             $this->line('   DEK wrapped: '.strlen($key->dek_wrapped).' bytes');
@@ -49,6 +51,10 @@ class GenerateTenantCommand extends Command
             $this->line("   Key version: {$key->key_version}");
 
             return Command::SUCCESS;
+        } catch (InvalidArgumentException) {
+            $this->error('Specify a nonempty Tenant display name with --name.');
+
+            return Command::FAILURE;
         } catch (Throwable) {
             $this->error('Failed to generate tenant. Verify the database and the externally provided Tenant KEK generation.');
 

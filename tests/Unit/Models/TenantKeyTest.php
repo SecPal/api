@@ -45,8 +45,8 @@ test('tenant key factory generates valid envelope keys', function (): void {
 });
 
 test('tenant key factory uses the supplied tenant without creating another row', function (): void {
-    $owner = Tenant::query()->create();
-    $otherOwner = Tenant::query()->create();
+    $owner = Tenant::query()->create(['name' => 'First tenant']);
+    $otherOwner = Tenant::query()->create(['name' => 'Second tenant']);
     $key = TenantKey::factory()->for($owner)->create();
     $otherKey = TenantKey::factory()->create(['tenant_id' => $otherOwner->id]);
 

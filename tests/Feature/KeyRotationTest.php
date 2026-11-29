@@ -50,7 +50,7 @@ describe('keys:generate-tenant Command', function () {
     test('generates new tenant with envelope keys', function (): void {
         $countBefore = TenantKey::count();
 
-        $this->artisan('keys:generate-tenant')
+        $this->artisan('keys:generate-tenant', ['--name' => 'Test tenant'])
             ->expectsOutput('Generating new tenant envelope keys...')
             ->assertExitCode(0);
 
@@ -64,7 +64,7 @@ describe('keys:generate-tenant Command', function () {
     });
 
     test('unwraps keys correctly for new tenant', function (): void {
-        $this->artisan('keys:generate-tenant')->assertExitCode(0);
+        $this->artisan('keys:generate-tenant', ['--name' => 'Test tenant'])->assertExitCode(0);
 
         $newTenant = TenantKey::latest()->first();
         $dek = $newTenant->unwrapDek();

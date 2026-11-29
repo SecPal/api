@@ -75,7 +75,7 @@ it('rejects a missing key and keys moved between tenant or purpose contexts', fu
     $moved = (new Person)->setRawAttributes([...$person->getAttributes(), 'tenant_id' => $other->id]);
     expect(fn () => $moved->email_enc)->toThrow(CorruptedEncryptedAttributeException::class);
 
-    $unprovisioned = Tenant::query()->create();
+    $unprovisioned = Tenant::query()->create(['name' => 'Unprovisioned tenant']);
     $moved->tenant_id = $unprovisioned->id;
     expect(fn () => $moved->email_enc)->toThrow(ModelNotFoundException::class);
 

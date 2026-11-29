@@ -31,6 +31,8 @@ final class TenantMembershipSchema
                 $table->boolean('is_suspended')->default(false);
                 $table->boolean('basis_dirty')->default(false);
                 $table->timestampTz('next_boundary_at', 6)->nullable();
+                $table->timestampTz('authority_until', 6)->nullable();
+                $table->unsignedBigInteger('authority_generation')->default(0);
 
                 $table->unique(['user_id', 'tenant_id']);
                 $table->unique(['tenant_id', 'id']);
@@ -46,7 +48,11 @@ final class TenantMembershipSchema
                     ADD CONSTRAINT tenant_memberships_historical_user
                         CHECK (user_id IS NOT NULL OR state = 'ended'),
                     ADD CONSTRAINT tenant_memberships_boundary
-                        CHECK (next_boundary_at IS NULL OR (state <> 'ended' AND isfinite(next_boundary_at)));
+                        CHECK (next_boundary_at IS NULL OR (state <> 'ended' AND isfinite(next_boundary_at))),
+                    ADD CONSTRAINT tenant_memberships_authority
+                        CHECK (authority_generation >= 0 AND (
+                            authority_until IS NULL OR (state = 'active' AND isfinite(authority_until))
+                        ));
                 CREATE INDEX tenant_memberships_due
                     ON tenant_memberships (next_boundary_at, id) WHERE next_boundary_at IS NOT NULL;
                 CREATE INDEX tenant_memberships_dirty_basis

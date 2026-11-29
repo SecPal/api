@@ -17,12 +17,15 @@ use Illuminate\Database\Eloquent\Relations\HasOne;
  * The functional owner of tenant data.
  *
  * @property int $id
+ * @property string $name
  * @property-read TenantKey|null $key
  */
 final class Tenant extends Model
 {
     /** @use HasFactory<TenantFactory> */
     use HasFactory;
+
+    protected $fillable = ['name'];
 
     public static function parseId(mixed $value): ?int
     {

@@ -34,7 +34,8 @@ class OrganizationalUnitSeeder extends Seeder
      */
     public function run(): void
     {
-        $tenantId = app(TenantProvisioner::class)->setup()->tenant_id
+        $syntheticName = app()->environment('local', 'testing', 'demo') ? 'SecPal development tenant' : null;
+        $tenantId = app(TenantProvisioner::class)->setup($syntheticName)->tenant_id
             ?? Tenant::query()->oldest('id')->firstOrFail()->id;
 
         // Create root holding

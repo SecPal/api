@@ -30,7 +30,7 @@ test('keys generate tenant command exists and is registered', function (): void 
 });
 
 test('keys generate tenant command fails with KEK bootstrap guidance when the KEK file is missing', function (): void {
-    $this->artisan('keys:generate-tenant')
+    $this->artisan('keys:generate-tenant', ['--name' => 'Test tenant'])
         ->expectsOutputToContain('externally provided Tenant KEK generation')
         ->assertExitCode(1);
 });
@@ -38,7 +38,7 @@ test('keys generate tenant command fails with KEK bootstrap guidance when the KE
 test('keys generate tenant command creates a tenant when the KEK exists', function (): void {
     TenantKey::generateKek();
 
-    $this->artisan('keys:generate-tenant')
+    $this->artisan('keys:generate-tenant', ['--name' => 'Test tenant'])
         ->expectsOutputToContain('Successfully created tenant')
         ->assertExitCode(0);
 

@@ -33,7 +33,7 @@ final class TenantKeyFactory extends Factory
      */
     public function definition(): array
     {
-        return ['tenant_id' => fn (): int => Tenant::query()->create()->id];
+        return ['tenant_id' => fn (): int => Tenant::query()->create(['name' => fake()->company()])->id];
     }
 
     public function configure(): static

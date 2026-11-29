@@ -24,7 +24,7 @@ beforeEach(function (): void {
     $migration = require database_path('migrations/2025_11_01_165632_create_tenants_table.php');
     $migration->up();
     app(EstablishmentSchema::class)->apply();
-    $this->tenant = Tenant::query()->create();
+    $this->tenant = Tenant::query()->create(['name' => 'Primary tenant']);
     $this->service = app(EstablishmentService::class);
 });
 
@@ -55,7 +55,7 @@ it('gives two establishments at the same address independent identities under on
 });
 
 it('rejects foreign references in both the service and the composite database binding', function (): void {
-    $other = Tenant::query()->create();
+    $other = Tenant::query()->create(['name' => 'Other tenant']);
     $first = $this->service->create($this->tenant->id, 'Operations', null, establishmentAddress());
 
     expect(fn () => $this->service->current($other->id, $first->establishment_id))->toThrow(ModelNotFoundException::class)

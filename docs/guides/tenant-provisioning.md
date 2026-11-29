@@ -115,7 +115,7 @@ class ProvisionTenant extends Command
         try {
             // Step 1: Create tenant with encryption keys
             $this->info('1️⃣  Creating tenant encryption keys...');
-            $tenant = app(TenantProvisioner::class)->create()->tenant()->firstOrFail();
+            $tenant = app(TenantProvisioner::class)->create($customerName)->tenant()->firstOrFail();
             $this->line("   ✅ Tenant created (ID: {$tenant->id})");
 
             // Step 2: Create bootstrap user
@@ -258,7 +258,7 @@ use Illuminate\Support\Facades\Hash;
 use Spatie\Permission\PermissionRegistrar;
 
 // 1. Create tenant
-$tenant = app(TenantProvisioner::class)->create()->tenant()->firstOrFail();
+$tenant = app(TenantProvisioner::class)->create('Example Security')->tenant()->firstOrFail();
 echo "Tenant created: ID = {$tenant->id}\n";
 
 // 2. Create bootstrap user

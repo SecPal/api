@@ -138,7 +138,7 @@ describe('SetTenant Middleware', function (): void {
     });
 
     it('rejects a key UUID whose decimal prefix equals the functional tenant ID', function (): void {
-        $tenant = Tenant::query()->create();
+        $tenant = Tenant::query()->create(['name' => 'Other tenant']);
         $key = TenantKey::factory()->for($tenant)->create([
             'id' => sprintf('%08d-aaaa-4aaa-8aaa-aaaaaaaaaaaa', $tenant->id),
         ]);

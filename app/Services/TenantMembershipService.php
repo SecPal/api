@@ -47,6 +47,9 @@ final readonly class TenantMembershipService
             foreach ($employees as $id) {
                 $this->employment->lockEmployee($tenantId, $id, requiredActive: $id === $employeeId);
             }
+            if ($existing !== null) {
+                $this->reconcilePriorBasis($existing);
+            }
 
             $membership = $this->memberships->setEmployee($tenantId, $userId, $existing, $employeeId);
 
@@ -73,6 +76,7 @@ final readonly class TenantMembershipService
 
         return $this->forAccount($userId, function () use ($tenantId, $userId, $update): TenantMembership {
             $membership = $this->memberships->find($tenantId, $userId) ?? throw new ModelNotFoundException;
+            $this->reconcilePriorBasis($membership);
             $update($membership);
 
             return $this->evaluate($membership->refresh(), now()->toImmutable());
@@ -88,6 +92,20 @@ final readonly class TenantMembershipService
             $this->memberships->find($tenantId, $userId) ?? throw new ModelNotFoundException,
             now()->toImmutable(),
         ));
+    }
+
+    /** @return list<TenantMembership> */
+    public function reconcileForAccount(string $userId): array
+    {
+        return $this->forAccount($userId, function () use ($userId): array {
+            $at = now()->toImmutable();
+            $reconciled = [];
+            foreach ($this->memberships->forUser(strtolower($userId)) as $membership) {
+                $reconciled[] = $this->evaluate($membership, $at);
+            }
+
+            return $reconciled;
+        });
     }
 
     /**
@@ -179,10 +197,16 @@ final readonly class TenantMembershipService
                     throw new DeadlockException('The employment membership transaction must be retried.', 40001);
                 }
 
-                $result = $write();
-                $at = now()->toImmutable();
+                $memberships = [];
                 foreach ($accounts as $account) {
                     $membership = $this->memberships->find($tenantId, $account) ?? throw new LogicException('Locked membership is unavailable.');
+                    $this->reconcilePriorBasis($membership);
+                    $memberships[] = $membership;
+                }
+
+                $result = $write();
+                $at = now()->toImmutable();
+                foreach ($memberships as $membership) {
                     $this->evaluate($membership, $at);
                 }
 
@@ -192,10 +216,20 @@ final readonly class TenantMembershipService
         );
     }
 
+    private function reconcilePriorBasis(TenantMembership $membership): void
+    {
+        $at = now()->toImmutable();
+        if ($membership->state === TenantMembershipState::Active
+            && ($membership->basis_dirty || ($membership->next_boundary_at !== null && $membership->next_boundary_at <= $at))) {
+            $this->evaluate($membership, $at);
+        }
+    }
+
     private function evaluate(TenantMembership $membership, CarbonImmutable $at): TenantMembership
     {
         $current = false;
         $boundary = null;
+        $remaining = [];
         foreach ($this->intervals($membership, $at) as ['from' => $from, 'until' => $until]) {
             if ($until !== null && $until <= $from) {
                 throw new LogicException('Invalid membership basis interval.');
@@ -203,6 +237,7 @@ final readonly class TenantMembershipService
             if ($until !== null && $until <= $at) {
                 continue;
             }
+            $remaining[] = ['from' => $from, 'until' => $until];
             $current = $current || $from <= $at;
             $next = $from > $at ? $from : $until;
             if ($next !== null && ($boundary === null || $next < $boundary)) {
@@ -216,17 +251,41 @@ final readonly class TenantMembershipService
             default => TenantMembershipState::Planned,
         };
 
-        return $this->memberships->project($membership, $state, $boundary);
+        // A resource or role change can erase the evidence of continuous authority
+        // before the next projection. Require a fresh context in that case.
+        $authorityLapsed = $membership->state === TenantMembershipState::Active
+            && ($membership->basis_dirty || ($membership->authority_until !== null && $membership->authority_until <= $at));
+        $authorityUntil = $state === TenantMembershipState::Active ? $this->continuousAuthorityEnd($remaining, $at) : null;
+
+        return $this->memberships->project($membership, $state, $boundary, $authorityUntil, $authorityLapsed);
+    }
+
+    /** @param list<array{from: CarbonImmutable, until: ?CarbonImmutable}> $intervals */
+    private function continuousAuthorityEnd(array $intervals, CarbonImmutable $at): ?CarbonImmutable
+    {
+        usort($intervals, static fn (array $left, array $right): int => $left['from'] <=> $right['from']);
+        $coveredThrough = $at;
+        foreach ($intervals as ['from' => $from, 'until' => $until]) {
+            if ($from > $coveredThrough) {
+                break;
+            }
+            if ($until === null) {
+                return null;
+            }
+            if ($until > $coveredThrough) {
+                $coveredThrough = $until;
+            }
+        }
+
+        return $coveredThrough;
     }
 
     /** @return iterable<array{from: CarbonImmutable, until: ?CarbonImmutable}> */
     private function intervals(TenantMembership $membership, CarbonImmutable $at): iterable
     {
         if ($membership->employee_id !== null) {
-            foreach ($this->employment->basis($membership->tenant_id, $membership->employee_id, $at) as $period) {
-                if ($period !== null) {
-                    yield ['from' => $period->valid_from, 'until' => $period->valid_until];
-                }
+            foreach ($this->employment->basisPeriods($membership->tenant_id, $membership->employee_id, $at) as $period) {
+                yield ['from' => $period->valid_from, 'until' => $period->valid_until];
             }
         }
 

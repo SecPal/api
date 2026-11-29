@@ -26,7 +26,7 @@ Global Identity Root, Deployment Root KEK, `APP_KEY` and backup keys.
 ## Clean bootstrap
 
 Supply the external mount and metadata, run the normal PostgreSQL migrations
-and invoke `php artisan tenant:setup` in the authorized setup job. This
+and invoke `php artisan tenant:setup --name="Your tenant name"` in the authorized first setup job. This
 command atomically records the provisioned generation and creates the first
 tenant and its wrapped keys. The standard seeder uses the same provisioning
 service. Setup can be repeated with the same committed reference. Supply Global

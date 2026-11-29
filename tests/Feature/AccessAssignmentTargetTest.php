@@ -6,6 +6,8 @@
 declare(strict_types=1);
 
 use App\Contracts\TenantMembershipGrantBasis;
+use App\Contracts\WorkEndpointAuthority;
+use App\Http\Routes\MembershipContextRoutes;
 use App\Models\Activity;
 use App\Models\Employee;
 use App\Models\EmployeeDocument;
@@ -27,17 +29,29 @@ use App\Services\EmploymentSchema;
 use App\Services\EmploymentService;
 use App\Services\EstablishmentSchema;
 use App\Services\EstablishmentService;
+use App\Services\MembershipContext\CredentialMembershipService;
+use App\Services\MembershipContext\MembershipContextSchema;
+use App\Services\MembershipContext\MembershipContextService;
+use App\Services\MembershipContext\MembershipPreference;
+use App\Services\MembershipContext\MembershipRequestAuthorization;
+use App\Services\MembershipContext\MembershipUnavailable;
+use App\Services\MembershipContext\ProtectedWorkAuthorization;
 use App\Services\TenantMembershipSchema;
 use App\Services\TenantMembershipService;
 use Carbon\CarbonImmutable;
 use Illuminate\Auth\Access\AuthorizationException;
+use Illuminate\Auth\AuthenticationException;
 use Illuminate\Database\DeadlockException;
 use Illuminate\Database\Events\QueryExecuted;
 use Illuminate\Database\QueryException;
+use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Artisan;
+use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Route;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Str;
+use Laravel\Sanctum\PersonalAccessToken;
 use Spatie\Permission\PermissionRegistrar;
 
 uses()->group('serial');
@@ -562,6 +576,564 @@ it('rejects a resource or role amendment from a snapshot older than the assignme
         $observer->disconnect();
     }
 })->with(['target deletion' => false, 'role amendment' => true]);
+
+it('chooses a sign-in membership from current grants and only resumes a selectable prior context', function (): void {
+    $service = app(MembershipContextService::class);
+    $actor = $this->user->id;
+    $current = $this->membership;
+    $tenantScope = AccessScope::tenant();
+    $memberships = app(TenantMembershipService::class);
+    $second = $memberships->link($this->other->id, $actor, null);
+    $foreign = $this->recipient;
+    accessFixtureAuthority($foreign, ['employees.read'], $tenantScope, $this->at, null);
+    accessFixtureAuthority($second, ['employees.read'], $tenantScope, $this->at->addDay(), null);
+
+    $globalOnly = $service->signIn($actor, MembershipPreference::ResumeLast, static fn (): string => $foreign->id);
+    expect($globalOnly->selectedId)->toBeNull()
+        ->and($globalOnly->wire()['memberships'])->toHaveCount(1)
+        ->and($globalOnly->wire()['memberships'][0])->toMatchArray([
+            'membership_id' => $second->id, 'status' => 'planned', 'selected' => false,
+        ]);
+
+    accessFixtureAuthority($current, ['employees.read'], $tenantScope, $this->at, null);
+    $single = $service->signIn($actor, MembershipPreference::Ask);
+    expect($single->selectedId)->toBe($current->id)
+        ->and($single->wire()['memberships'])->toHaveCount(2);
+
+    $this->travelTo($this->at->addDay());
+    expect($service->signIn($actor, MembershipPreference::Ask, static fn (): string => $second->id)->selectedId)->toBeNull()
+        ->and($service->signIn($actor, MembershipPreference::ResumeLast, static fn (): string => $second->id)->selectedId)->toBe($second->id)
+        ->and($service->signIn($actor, MembershipPreference::ResumeLast, static fn (): string => $foreign->id)->selectedId)->toBeNull();
+
+    $memberships->setSuspended($this->other->id, $actor, true);
+    $afterSuspension = $service->signIn($actor, MembershipPreference::ResumeLast, static fn (): string => $second->id);
+    expect($afterSuspension->selectedId)->toBe($current->id)
+        ->and($afterSuspension->wire()['memberships'])->toHaveCount(1);
+});
+
+it('requires all present User, resource, endpoint and policy authorities on protected Work', function (): void {
+    app(MembershipContextSchema::class)->apply();
+    $member = $this->membership;
+    $scope = AccessScope::establishment($this->branch);
+    $wrongScope = AccessScope::establishment($this->foreignBranch);
+    $expires = $this->at->addHour();
+    accessFixtureAuthority($member, ['employees.read'], $scope, $this->at, $expires);
+    accessFixtureAuthority($member, ['employees.update'], $scope, $this->at, null);
+    $request = Request::create('/protected-work?mode=user');
+    $request->headers->set('X-Work-Approved', '1');
+
+    $assignments = app(AccessAssignmentService::class);
+    expect($assignments->allows($member, 'employees.read', $scope))->toBeTrue()
+        ->and(app(ProtectedWorkAuthorization::class)->allows($request, $member, 'employees.read', $scope, true))->toBeFalse();
+
+    $endpoint = new class($request, $member->tenant_id, $scope) implements WorkEndpointAuthority
+    {
+        public bool $approved = true;
+
+        public ?Closure $onVerify = null;
+
+        public function __construct(private Request $request, private int $tenantId, private AccessScope $scope) {}
+
+        public function allows(Request $request, int $tenantId, string $action, AccessScope $scope): bool
+        {
+            $this->onVerify?->__invoke();
+
+            return $this->approved && $request === $this->request && $this->tenantId === $tenantId
+                && $action === 'employees.read' && $this->scope->key() === $scope->key();
+        }
+    };
+    $this->app->instance(WorkEndpointAuthority::class, $endpoint);
+    $work = app(ProtectedWorkAuthorization::class);
+    expect($work->allows($request, $member, 'employees.read', $scope, true))->toBeTrue()
+        ->and($work->allows($request, $member, 'employees.read', $scope, false))->toBeFalse()
+        ->and($work->allows($request, $member, 'employees.read', $wrongScope, true))->toBeFalse()
+        ->and($work->allows($request, $this->recipient, 'employees.read', $scope, true))->toBeFalse()
+        ->and($work->allows($request->duplicate(), $member, 'employees.read', $scope, true))->toBeFalse();
+    $login = app(CredentialMembershipService::class)->issueToken($this->user, 'proof-fixture');
+    $token = PersonalAccessToken::findToken($login['token']);
+    $request->setUserResolver(fn (): User => $this->user->withAccessToken($token));
+    $run = app(MembershipRequestAuthorization::class);
+    expect($run->runWork($request, 'employees.read', $scope, fn (): bool => true, fn ($bound) => $bound->id))
+        ->toBe($member->id);
+    $endpoint->onVerify = function () use ($expires): void {
+        $this->travelTo($expires);
+    };
+    expect(fn () => $run->runWork($request, 'employees.read', $scope, fn (): bool => true, fn () => 'reached'))
+        ->toThrow(AuthorizationException::class);
+    $endpoint->onVerify = null;
+    $this->travelTo($this->at);
+
+    $endpoint->approved = false;
+    expect($work->allows($request, $member, 'employees.read', $scope, true))->toBeFalse()
+        ->and($assignments->allows($member, 'employees.read', $scope))->toBeTrue();
+    $endpoint->approved = true;
+    app(TenantMembershipService::class)->setSuspended($member->tenant_id, $member->user_id, true);
+    expect($work->allows($request, $member, 'employees.read', $scope, true))->toBeFalse()
+        ->and($endpoint->approved)->toBeTrue();
+});
+
+it('binds a replacement Sanctum token to the selected membership and denies stale generations', function (): void {
+    app(MembershipContextSchema::class)->apply();
+    $service = app(CredentialMembershipService::class);
+    $user = $this->user;
+    $first = $this->membership;
+    $second = app(TenantMembershipService::class)->link($this->other->id, $user->id, null);
+    foreach ([$first, $second, $this->recipient] as $member) {
+        accessFixtureAuthority($member, ['employees.read'], AccessScope::tenant(), $this->at, null);
+    }
+
+    $login = $service->issueToken($user, 'test-client');
+    $old = PersonalAccessToken::findToken($login['token']);
+    expect($old)->not->toBeNull()->and($login['membership_context']->selectedId)->toBeNull();
+    expect(fn () => $service->switchToken($user, $old, $this->recipient->id))->toThrow(MembershipUnavailable::class);
+    expect(PersonalAccessToken::findToken($login['token'])->id)->toBe($old->id);
+
+    $changed = $service->switchToken($user, $old, $second->id);
+    $replacement = PersonalAccessToken::findToken($changed['token']);
+    expect($replacement)->not->toBeNull()
+        ->and($replacement->abilities)->toBe($old->abilities)
+        ->and($changed['membership_context']->selectedId)->toBe($second->id)
+        ->and(PersonalAccessToken::findToken($login['token']))->toBeNull();
+    expect(fn () => $service->switchToken($user, $old, $first->id))->toThrow(AuthenticationException::class);
+    expect($service->readToken($user, $replacement)->selectedId)->toBe($second->id);
+});
+
+it('rotates the authenticated browser session during a switch and leaves it intact on denial', function (): void {
+    app(MembershipContextSchema::class)->apply();
+    config(['session.driver' => 'database']);
+    $service = app(CredentialMembershipService::class);
+    $user = $this->user;
+    $first = $this->membership;
+    $second = app(TenantMembershipService::class)->link($this->other->id, $user->id, null);
+    foreach ([$first, $second, $this->recipient] as $member) {
+        accessFixtureAuthority($member, ['employees.read'], AccessScope::tenant(), $this->at, null);
+    }
+    $session = app('session')->driver();
+    $session->start();
+    $initial = $service->bindSession($user, $session);
+    $oldId = $session->getId();
+    expect($initial->selectedId)->toBeNull();
+    expect(fn () => $service->switchSession($user, $session, $this->recipient->id))->toThrow(MembershipUnavailable::class);
+    expect($session->getId())->toBe($oldId)
+        ->and(DB::table('sessions')->where('id', $oldId)->exists())->toBeTrue();
+
+    $active = $service->switchSession($user, $session, $second->id);
+    $newId = $session->getId();
+    expect($newId)->not->toBe($oldId)
+        ->and($active->selectedId)->toBe($second->id)
+        ->and($service->readSession($user, $session)->selectedId)->toBe($second->id)
+        ->and(DB::table('sessions')->where('id', $oldId)->exists())->toBeFalse();
+    $session->setId($oldId);
+    expect(fn () => $service->switchSession($user, $session, $first->id))->toThrow(AuthenticationException::class);
+});
+
+it('uses the MembershipSummary wire contract with real Sanctum credentials and rejects tenant overrides', function (): void {
+    app(MembershipContextSchema::class)->apply();
+    Route::prefix('v1')->group(MembershipContextRoutes::register(...));
+    $user = $this->user;
+    $member = $this->membership;
+    $this->tenant->update(['name' => 'Distinct tenant name']);
+    accessFixtureAuthority($member, ['employees.read'], AccessScope::tenant(), $this->at, null);
+    $service = app(CredentialMembershipService::class);
+    $login = $service->issueToken($user, 'test-client');
+
+    $this->withToken($login['token'])->getJson('/v1/auth/membership-context?tenant_id=999', ['X-Tenant' => '999'])
+        ->assertOk()
+        ->assertExactJson(['preference' => 'ask', 'memberships' => [[
+            'membership_id' => $member->id, 'tenant_name' => 'Distinct tenant name', 'status' => 'active', 'selected' => true,
+        ]]]);
+    Auth::forgetGuards();
+    $this->putJson('/v1/me/membership-preference', ['preference' => 'resume_last'])->assertNoContent();
+    Auth::forgetGuards();
+    $this->getJson('/v1/auth/membership-context')->assertOk()
+        ->assertJsonPath('preference', 'resume_last')->assertJsonPath('memberships.0.membership_id', $member->id);
+    Auth::forgetGuards();
+    $this->putJson('/v1/auth/token/membership-context', ['membership_id' => $member->id, 'tenant_id' => 999])
+        ->assertUnprocessable();
+    Auth::forgetGuards();
+    $this->putJson('/v1/auth/token/membership-context', ['membership_id' => $this->recipient->id])
+        ->assertConflict()->assertExactJson(['message' => 'This membership is unavailable.', 'code' => 'MEMBERSHIP_UNAVAILABLE']);
+    Auth::forgetGuards();
+    $result = $this->putJson('/v1/auth/token/membership-context', ['membership_id' => $member->id])->assertOk();
+    expect($result->headers->get('Cache-Control'))->toContain('no-store');
+    Auth::forgetGuards();
+    $this->getJson('/v1/auth/membership-context')->assertUnauthorized();
+    Auth::forgetGuards();
+    $this->withToken($result->json('token'))->getJson('/v1/auth/membership-context')->assertOk();
+});
+
+it('publishes a new real browser session cookie when HTTP selection succeeds', function (): void {
+    app(MembershipContextSchema::class)->apply();
+    config(['session.driver' => 'database', 'session.lifetime' => 15, 'sanctum.stateful' => ['app.secpal.dev']]);
+    app()->bind(Illuminate\Session\Middleware\StartSession::class, App\Http\Middleware\MembershipStartSession::class);
+    Route::prefix('v1')->middleware('api')
+        ->withoutMiddleware(App\Http\Middleware\InjectTenantId::class)
+        ->group(MembershipContextRoutes::register(...));
+    $user = $this->user;
+    $first = $this->membership;
+    $second = app(TenantMembershipService::class)->link($this->other->id, $user->id, null);
+    foreach ([$first, $second] as $member) {
+        accessFixtureAuthority($member, ['employees.read'], AccessScope::tenant(), $this->at, null);
+    }
+    $session = app('session')->driver();
+    $session->start();
+    app(CredentialMembershipService::class)->bindSession($user, $session);
+    $sessionCookie = config('session.cookie');
+    $original = $session->getId();
+    $csrf = $session->token();
+    Auth::forgetGuards();
+
+    $this->withCredentials()->withHeader('Origin', 'https://app.secpal.dev')->withCookie($sessionCookie, $original);
+    $before = $this->getJson('/v1/auth/membership-context')->assertOk();
+    expect($before->getCookie($sessionCookie))->toBeNull();
+    Auth::forgetGuards();
+    $response = $this->putJson('/v1/auth/membership-context', ['membership_id' => $second->id])->assertOk();
+    $cookie = $response->getCookie($sessionCookie);
+    $replacement = $cookie->getValue();
+    expect($replacement)->not->toBe($original)
+        ->and($cookie->getExpiresTime())->toBeGreaterThan($this->at->addMinutes(15)->timestamp)
+        ->and($session->token())->toBe($csrf);
+    Auth::forgetGuards();
+    $oldBootstrap = $this->withCookie($sessionCookie, $original)->withCookie('XSRF-TOKEN', $csrf)
+        ->getJson('/sanctum/csrf-cookie')->assertNoContent();
+    expect($oldBootstrap->getCookie($sessionCookie))->toBeNull()
+        ->and($oldBootstrap->getCookie('XSRF-TOKEN', false))->toBeNull()
+        ->and($session->token())->toBe($csrf);
+    Auth::forgetGuards();
+    $oldResponse = $this->withCookie($sessionCookie, $original)->getJson('/v1/auth/membership-context')->assertUnauthorized();
+    expect($oldResponse->getCookie($sessionCookie))->toBeNull()
+        ->and($oldResponse->getCookie('XSRF-TOKEN', false))->toBeNull();
+    Auth::forgetGuards();
+    foreach ([10, 20] as $minute) {
+        $this->travelTo($this->at->addMinutes($minute));
+        $current = $this->withCookie($sessionCookie, $replacement)->getJson('/v1/auth/membership-context')->assertOk()
+            ->assertJsonFragment(['membership_id' => $second->id, 'selected' => true]);
+        expect($current->getCookie($sessionCookie))->toBeNull();
+        Auth::forgetGuards();
+    }
+});
+
+it('rechecks explicit rights and rejects queued work from a replaced credential generation', function (): void {
+    app(MembershipContextSchema::class)->apply();
+    $user = $this->user;
+    $member = $this->membership;
+    $tenantScope = AccessScope::tenant();
+    accessFixtureAuthority($member, ['employees.read'], $tenantScope, $this->at, null);
+    $service = app(CredentialMembershipService::class);
+    $authorization = app(MembershipRequestAuthorization::class);
+    $original = PersonalAccessToken::findToken($service->issueToken($user, 'test-client')['token']);
+
+    $request = Request::create('/protected-work?mode=user');
+    $request->setUserResolver(static fn (): User => $user->withAccessToken($original));
+    $generation = $authorization->runUser($request, 'employees.read', $tenantScope, fn ($membership, $generation) => $generation);
+    expect($authorization->runQueuedUser($generation, 'employees.read', $tenantScope, fn ($membership) => $membership->tenant_id))
+        ->toBe($member->tenant_id);
+    expect(fn () => $authorization->runUser($request, 'employees.update', $tenantScope, fn () => 'reached'))
+        ->toThrow(AuthorizationException::class);
+    expect(fn () => $authorization->runWork($request, 'employees.read', $tenantScope, static fn (): bool => true, fn () => 'reached'))
+        ->toThrow(AuthorizationException::class);
+    $foreignRequest = Request::create('/ordinary');
+    $foreignRequest->setUserResolver(fn (): User => $this->secondUser->withAccessToken($original));
+    expect(fn () => $authorization->runUser($foreignRequest, 'employees.read', $tenantScope, fn () => 'reached'))
+        ->toThrow(AuthenticationException::class);
+
+    $service->switchToken($user, $original, $member->id);
+    expect(fn () => $authorization->runQueuedUser($generation, 'employees.read', $tenantScope, fn () => 'reached'))
+        ->toThrow(AuthenticationException::class);
+});
+
+it('reissues a missing CSRF cookie for a previously published anonymous session', function (): void {
+    app(MembershipContextSchema::class)->apply();
+    config(['session.driver' => 'database']);
+    app()->bind(Illuminate\Session\Middleware\StartSession::class, App\Http\Middleware\MembershipStartSession::class);
+    $sessionCookie = config('session.cookie');
+    $initial = $this->withCredentials()->getJson('/sanctum/csrf-cookie')->assertNoContent();
+    $sessionId = $initial->getCookie($sessionCookie)->getValue();
+    $csrf = $initial->getCookie('XSRF-TOKEN')->getValue();
+
+    $refreshed = $this->withCookie($sessionCookie, $sessionId)->getJson('/sanctum/csrf-cookie')->assertNoContent();
+    expect($refreshed->getCookie($sessionCookie))->toBeNull()
+        ->and($refreshed->getCookie('XSRF-TOKEN')?->getValue())->toBe($csrf);
+
+    $observer = DB::build([...config('database.connections.pgsql'), 'name' => 'anonymous-csrf-rotation']);
+    $rotated = false;
+    DB::listen(static function (QueryExecuted $query) use ($observer, $sessionId, &$rotated): void {
+        if (! $rotated && $query->connection !== $observer && str_starts_with($query->sql, 'update "sessions"')
+            && in_array($sessionId, $query->bindings, true)) {
+            $rotated = true;
+            $observer->table('sessions')->where('id', $sessionId)->delete();
+        }
+    });
+    try {
+        $delayedBootstrap = $this->getJson('/sanctum/csrf-cookie')->assertNoContent();
+        expect($rotated)->toBeTrue()
+            ->and($delayedBootstrap->getCookie($sessionCookie))->toBeNull()
+            ->and($delayedBootstrap->getCookie('XSRF-TOKEN', false))->toBeNull();
+    } finally {
+        $observer->disconnect();
+    }
+});
+
+it('rolls back credential rotation if the audit chain is writing in another database session', function (): void {
+    app(MembershipContextSchema::class)->apply();
+    config(['session.driver' => 'database']);
+    $user = $this->user;
+    $member = $this->membership;
+    accessFixtureAuthority($member, ['employees.read'], AccessScope::tenant(), $this->at, null);
+    $service = app(CredentialMembershipService::class);
+    $login = $service->issueToken($user, 'test-client');
+    $token = PersonalAccessToken::findToken($login['token']);
+    $session = app('session')->driver();
+    $session->start();
+    $service->bindSession($user, $session);
+    $oldSession = $session->getId();
+    $oldCsrf = $session->token();
+    $observer = DB::build([...config('database.connections.pgsql'), 'name' => 'switch-audit-contention']);
+    $observer->beginTransaction();
+    try {
+        $observer->select('SELECT pg_advisory_xact_lock(?)', [$member->tenant_id]);
+        expect(fn () => $service->switchToken($user, $token, $member->id))->toThrow(DeadlockException::class);
+        expect(fn () => $service->switchSession($user, $session, $member->id))->toThrow(DeadlockException::class);
+        expect($session->getId())->toBe($oldSession)
+            ->and($session->token())->toBe($oldCsrf)
+            ->and(DB::table('sessions')->where('user_id', $user->id)->count())->toBe(1)
+            ->and(PersonalAccessToken::findToken($login['token'])->id)->toBe($token->id)
+            ->and($user->tokens()->count())->toBe(1)
+            ->and(Activity::query()->where('event', 'membership.switched')->count())->toBe(0);
+    } finally {
+        $observer->rollBack();
+        $observer->disconnect();
+    }
+    expect($service->switchSession($user, $session, $member->id)->selectedId)->toBe($member->id);
+    expect($service->switchToken($user, $token, $member->id)['membership_context']->selectedId)->toBe($member->id);
+});
+
+it('invalidates the old credential generation when a membership ends and later returns', function (): void {
+    app(MembershipContextSchema::class)->apply();
+    $user = $this->user;
+    $member = $this->membership;
+    $scope = AccessScope::tenant();
+    $grant = accessFixtureAssignment($member, 'employees.read', $this->at, null);
+    accessFixtureTarget($member, $grant, $scope);
+    $service = app(CredentialMembershipService::class);
+    $authorization = app(MembershipRequestAuthorization::class);
+    $token = PersonalAccessToken::findToken($service->issueToken($user, 'test-client')['token']);
+    $request = Request::create('/ordinary');
+    $request->setUserResolver(static fn (): User => $user->withAccessToken($token));
+    $old = $authorization->runUser($request, 'employees.read', $scope, fn ($membership, $generation) => $generation);
+    app(TenantMembershipService::class)->change($member->tenant_id, $user->id, static function () use ($grant): void {
+        DB::table('access_assignments')->where('id', $grant)->update(['revoked_at' => now()]);
+    });
+    expect($member->refresh()->state->value)->toBe('ended');
+    accessFixtureAuthority($member, ['employees.read'], $scope, $this->at, null);
+    app(TenantMembershipService::class)->reconcile($member->tenant_id, $user->id);
+
+    expect(fn () => $authorization->runQueuedUser($old, 'employees.read', $scope, fn () => 'reached'))
+        ->toThrow(AuthenticationException::class)
+        ->and(fn () => $service->readToken($user, $token))->toThrow(AuthenticationException::class);
+});
+
+it('reconciles credential continuity across scheduled grant boundaries', function (int $futureStart): void {
+    app(MembershipContextSchema::class)->apply();
+    $user = $this->user;
+    $member = $this->membership;
+    $scope = AccessScope::tenant();
+    accessFixtureAuthority($member, ['employees.read'], $scope, $this->at, $this->at->addHour());
+    accessFixtureAuthority($member, ['employees.read'], $scope, $this->at->addHours($futureStart), null);
+    $service = app(CredentialMembershipService::class);
+    $token = PersonalAccessToken::findToken($service->issueToken($user, 'test-client')['token']);
+    $request = Request::create('/ordinary');
+    $request->setUserResolver(static fn (): User => $user->withAccessToken($token));
+    $access = app(MembershipRequestAuthorization::class);
+    $old = $access->runUser($request, 'employees.read', $scope, fn ($membership, $generation) => $generation);
+    $this->travelTo($this->at->addHours(3));
+    if ($futureStart === 2) {
+        expect(fn () => $access->runUser($request, 'employees.read', $scope, fn () => 'reached'))
+            ->toThrow(AuthenticationException::class)
+            ->and(fn () => $access->runQueuedUser($old, 'employees.read', $scope, fn () => 'reached'))
+            ->toThrow(AuthenticationException::class);
+    } else {
+        expect($access->runQueuedUser($old, 'employees.read', $scope, fn () => 'reached'))->toBe('reached');
+    }
+    expect($service->issueToken($user, 'test-client')['membership_context']->selectedId)->toBe($member->id);
+})->with(['unreconciled gap' => 2, 'adjacent grants' => 1]);
+
+it('distinguishes live from historical role changes when evaluating credential continuity', function (bool $historical): void {
+    app(MembershipContextSchema::class)->apply();
+    $actor = $this->membership;
+    $recipient = $this->recipient;
+    $user = $this->secondUser;
+    $role = (string) Str::uuid7();
+    $scope = AccessScope::tenant();
+    $at = CarbonImmutable::parse(DB::scalar('SELECT clock_timestamp()'));
+    $this->travelTo($at->subHours(2));
+    $right = ['tenant_id' => $recipient->tenant_id, 'role_id' => $role, 'permission' => 'employees.read'];
+    DB::table('access_roles')->insert(['id' => $role, 'tenant_id' => $recipient->tenant_id, 'name' => 'Synthetic role']);
+    DB::table('access_role_permissions')->insert($right);
+    accessFixtureAuthority($actor, [AccessPermissionCatalog::ASSIGN_ROLE, AccessPermissionCatalog::ASSIGN_SCOPE, 'employees.read'],
+        $scope, $at->subHours(2), null);
+    app(AccessAssignmentService::class)->grant($actor, $recipient,
+        AccessAssignmentInput::role($role, [$scope], $at->subHours(2), $historical ? $at->subHour() : null));
+    if ($historical) {
+        accessFixtureAuthority($recipient, ['employees.read'], $scope, $at->subHours(2), null);
+    }
+    $this->travelTo($at);
+    $credentials = app(CredentialMembershipService::class);
+    $token = PersonalAccessToken::findToken($credentials->issueToken($user, 'test-client')['token']);
+    DB::table('access_role_permissions')->where($right)->delete();
+    DB::table('access_role_permissions')->insert($right);
+
+    if ($historical) {
+        expect($credentials->readToken($user, $token)->selectedId)->toBe($recipient->id);
+    } else {
+        expect(fn () => $credentials->readToken($user, $token))->toThrow(AuthenticationException::class)
+            ->and($credentials->issueToken($user, 'test-client')['membership_context']->selectedId)->toBe($recipient->id);
+    }
+})->with(['current assignment' => false, 'historical assignment' => true]);
+
+it('rechecks linked employment only when it can affect credential continuity', function (bool $hasEmployment): void {
+    app(MembershipContextSchema::class)->apply();
+    $user = $this->user;
+    $tenant = $this->tenant->id;
+    $employee = $this->employee->id;
+    $member = app(TenantMembershipService::class)->link($tenant, $user->id, $employee);
+    if ($hasEmployment) {
+        $evidence = EmployeeDocument::factory()->contract()->create(['employee_id' => $employee, 'uploaded_by' => null]);
+        app(EmploymentService::class)->start($tenant, $employee, $this->at, null, $evidence->id, ['contract_type' => 'full_time']);
+    }
+    accessFixtureAuthority($member, ['employees.read'], AccessScope::tenant(),
+        $hasEmployment ? $this->at->addHours(2) : $this->at, null);
+    $credentials = app(CredentialMembershipService::class);
+    $token = PersonalAccessToken::findToken($credentials->issueToken($user, 'test-client')['token']);
+    $this->travelTo($this->at->addHour());
+    DB::table('employees')->where('id', $employee)->update(['deleted_at' => now()]);
+    $this->travelTo($this->at->addHours(3));
+
+    if ($hasEmployment) {
+        expect(fn () => $credentials->readToken($user, $token))->toThrow(AuthenticationException::class)
+            ->and($credentials->issueToken($user, 'test-client')['membership_context']->selectedId)->toBe($member->id);
+    } else {
+        expect($credentials->readToken($user, $token)->selectedId)->toBe($member->id);
+    }
+})->with(['employment bridges a break' => true, 'only an unrelated grant' => false]);
+
+it('automatically binds a globally authenticated token when its only membership becomes active', function (): void {
+    app(MembershipContextSchema::class)->apply();
+    $user = $this->user;
+    $member = $this->membership;
+    $scope = AccessScope::tenant();
+    accessFixtureAuthority($member, ['employees.read'], $scope, $this->at->addHour(), null);
+    $service = app(CredentialMembershipService::class);
+    $login = $service->issueToken($user, 'test-client');
+    $token = PersonalAccessToken::findToken($login['token']);
+    $originalGeneration = $token->getAttribute('membership_generation');
+    expect($login['membership_context']->selectedId)->toBeNull();
+    $this->travelTo($this->at->addHour());
+    expect($service->readToken($user, $token)->selectedId)->toBe($member->id);
+    $refreshed = $token->fresh();
+    expect($refreshed->getAttribute('membership_id'))->toBe($member->id)
+        ->and($refreshed->getAttribute('membership_generation'))->not->toBe($originalGeneration);
+});
+
+it('does not revive a browser generation when an unrelated session write advances last activity', function (): void {
+    app(MembershipContextSchema::class)->apply();
+    config(['session.driver' => 'database', 'session.lifetime' => 15]);
+    $scope = AccessScope::tenant();
+    $member = $this->membership;
+    $user = $this->user;
+    accessFixtureAuthority($member, ['employees.read'], $scope, $this->at, null);
+    $session = app('session')->driver();
+    $session->start();
+    app(CredentialMembershipService::class)->bindSession($user, $session);
+    $request = Request::create('/ordinary');
+    $request->setLaravelSession($session);
+    $request->setUserResolver(static fn (): User => $user);
+    $access = app(MembershipRequestAuthorization::class);
+    $generation = $access->runUser($request, 'employees.read', $scope, fn ($membership, $generation) => $generation);
+    $this->travelTo($this->at->addMinutes(16));
+    DB::table('sessions')->where('id', $session->getId())->update(['last_activity' => now()->timestamp]);
+
+    expect(fn () => $access->runQueuedUser($generation, 'employees.read', $scope, fn () => 'reached'))
+        ->toThrow(AuthenticationException::class);
+});
+
+it('restores unauthenticated browser state when the login transaction cannot commit', function (string $trigger): void {
+    app(MembershipContextSchema::class)->apply();
+    config(['session.driver' => 'database']);
+    $session = app('session')->driver();
+    $session->start();
+    $original = $session->getId();
+    DB::unprepared(<<<'SQL'
+        CREATE FUNCTION reject_test_binding() RETURNS trigger LANGUAGE plpgsql AS $$
+        BEGIN
+            RAISE EXCEPTION 'synthetic binding failure' USING ERRCODE = '23514';
+        END $$;
+        SQL);
+    DB::unprepared($trigger);
+    expect(fn () => app(CredentialMembershipService::class)->bindSession($this->user, $session, remember: true))
+        ->toThrow(QueryException::class, 'synthetic binding failure');
+    expect($session->getId())->toBe($original)
+        ->and(Auth::guard('web')->check())->toBeFalse()
+        ->and(app('auth.driver')->check())->toBeFalse()
+        ->and(DB::table('sessions')->where('user_id', $this->user->id)->exists())->toBeFalse();
+})->with([
+    'while deleting the original session' => 'CREATE TRIGGER reject_test_binding BEFORE DELETE ON sessions FOR EACH STATEMENT EXECUTE FUNCTION reject_test_binding()',
+    'while storing the new binding' => 'CREATE TRIGGER reject_test_binding AFTER UPDATE OF membership_generation ON sessions FOR EACH ROW WHEN (NEW.membership_generation IS NOT NULL) EXECUTE FUNCTION reject_test_binding()',
+]);
+
+it('keeps the browser login outside transactions owned by its caller', function (): void {
+    app(MembershipContextSchema::class)->apply();
+    config(['session.driver' => 'database']);
+    $session = app('session')->driver();
+    $session->start();
+    $original = $session->getId();
+    $credentials = app(CredentialMembershipService::class);
+
+    expect(fn () => DB::transaction(fn () => $credentials->bindSession($this->user, $session)))
+        ->toThrow(LogicException::class);
+    expect($session->getId())->toBe($original)->and(Auth::guard('web')->check())->toBeFalse();
+});
+
+it('resumes only the authenticated native context and shares account serialization with logout-all', function (): void {
+    app(MembershipContextSchema::class)->apply();
+    $user = $this->user;
+    $second = app(TenantMembershipService::class)->link($this->other->id, $user->id, null);
+    foreach ([$this->membership, $second] as $member) {
+        accessFixtureAuthority($member, ['employees.read'], AccessScope::tenant(), $this->at, null);
+    }
+    $service = app(CredentialMembershipService::class);
+    $native = PersonalAccessToken::findToken($service->issueToken($user, 'same-client-label')['token']);
+    $switched = $service->switchToken($user, $native, $second->id);
+    $current = PersonalAccessToken::findToken($switched['token']);
+    $service->setPreference($user, $current, MembershipPreference::ResumeLast);
+    expect($service->issueToken($user, 'same-client-label')['membership_context']->selectedId)->toBeNull();
+    $prior = Request::create('/auth/token', server: ['HTTP_AUTHORIZATION' => 'Bearer '.$switched['token']]);
+    $prior->setUserResolver(static fn (): User => $user->withAccessToken($current));
+    $resumed = $service->issueToken($user, 'same-client-label', $prior);
+    expect($resumed['membership_context']->selectedId)->toBe($second->id);
+    expect(fn () => $service->issueToken($this->secondUser, 'same-client-label', $prior))
+        ->toThrow(AuthenticationException::class);
+    $prior->headers->set('Authorization', 'Bearer '.$current->getKey().'|invalid-proof');
+    expect(fn () => $service->issueToken($user, 'same-client-label', $prior))
+        ->toThrow(AuthenticationException::class);
+
+    $observer = DB::build([...config('database.connections.pgsql'), 'name' => 'logout-account-fence']);
+    $checked = false;
+    DB::listen(static function (QueryExecuted $query) use ($observer, $user, &$checked): void {
+        if ($query->connection === $observer || ! str_starts_with($query->sql, 'delete from "personal_access_tokens"')) {
+            return;
+        }
+        $checked = true;
+        expect($observer->scalar('SELECT pg_try_advisory_xact_lock(hashtextextended(?, 0))', ['global-identity-operation:'.$user->id]))
+            ->toBeFalse();
+    });
+    try {
+        $this->withToken($resumed['token'])->postJson('/v1/auth/logout-all')->assertOk();
+        expect($checked)->toBeTrue()->and($user->tokens()->count())->toBe(0);
+    } finally {
+        $observer->disconnect();
+    }
+});
 
 it('rejects an audit append from an older transaction snapshot and preserves the current chain', function (): void {
     $actor = $this->membership;
