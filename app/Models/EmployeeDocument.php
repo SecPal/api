@@ -5,9 +5,9 @@
 
 namespace App\Models;
 
+use App\Casts\EncryptedWithDek;
 use Illuminate\Database\Eloquent\Concerns\HasUuids;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
-use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\SoftDeletes;
 
@@ -15,6 +15,7 @@ use Illuminate\Database\Eloquent\SoftDeletes;
  * EmployeeDocument model.
  *
  * @property string $id
+ * @property int $tenant_id
  * @property string $employee_id
  * @property string $uploaded_by
  * @property string $title
@@ -28,12 +29,13 @@ use Illuminate\Database\Eloquent\SoftDeletes;
  * @property string $status
  * @property bool $visible_to_employee
  */
-class EmployeeDocument extends Model
+class EmployeeDocument extends TenantEncryptedModel
 {
     /** @use HasFactory<\Database\Factories\EmployeeDocumentFactory> */
     use HasFactory, HasUuids, SoftDeletes;
 
     protected $fillable = [
+        'tenant_id',
         'employee_id',
         'uploaded_by',
         'title',
@@ -48,9 +50,14 @@ class EmployeeDocument extends Model
         'visible_to_employee',
     ];
 
+    protected $hidden = ['title_enc', 'description_enc', 'file_name_enc'];
+
     protected function casts(): array
     {
         return [
+            'title' => EncryptedWithDek::class.':title_enc',
+            'description' => EncryptedWithDek::class.':description_enc',
+            'file_name' => EncryptedWithDek::class.':file_name_enc',
             'expiry_date' => 'date',
             'file_size' => 'integer',
             'visible_to_employee' => 'boolean',

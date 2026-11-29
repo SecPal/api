@@ -15,7 +15,9 @@ use App\Models\TenantKey;
 use App\Services\TenantKekRegistry;
 use Illuminate\Console\Command;
 use Illuminate\Database\Eloquent\ModelNotFoundException;
+use Illuminate\Database\Query\Builder;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 use SensitiveParameter;
 use Throwable;
 
@@ -25,7 +27,8 @@ use Throwable;
 class RotateDekCommand extends Command
 {
     /** @var string */
-    protected $signature = 'keys:rotate-dek {tenant : The tenant ID}';
+    protected $signature = 'keys:rotate-dek {tenant : The functional Tenant ID}
+                            {--dry-run : Authenticate the current key and inspect references without persisting changes}';
 
     /** @var string */
     protected $description = 'Rotate the DEK for a tenant with only legacy Person ciphertext';
@@ -42,25 +45,44 @@ class RotateDekCommand extends Command
         }
 
         $this->info("Starting DEK rotation for tenant {$tenantId}...");
+        $dryRun = $this->option('dry-run') === true;
 
         try {
-            $result = app(TenantKekRegistry::class)->withLease(function () use ($tenantId): ?array {
+            $result = app(TenantKekRegistry::class)->withLease(function () use ($tenantId, $dryRun): ?array {
                 $key = TenantKey::query()->where('tenant_id', $tenantId)->lockForUpdate()->firstOrFail();
 
                 // Include soft-deleted records and employees that own encrypted files.
-                foreach (['employees', 'employee_addresses', 'customer_establishments', 'push_device_registrations'] as $table) {
+                $references = [
+                    'employees', 'employee_addresses', 'employee_documents', 'onboarding_form_submissions',
+                    'onboarding_submission_files', 'customer_establishments', 'push_device_registrations',
+                ];
+                foreach ($references as $table) {
                     if (DB::table($table)->where('tenant_id', $tenantId)->exists()) {
                         $this->error("DEK rotation requires support for ciphertext owned by {$table}.");
 
                         return null;
                     }
                 }
+                // The staged terms table is installed by the functional cutover.
+                // Only populated Site envelopes refer to the tenant DEK.
+                if ((Schema::hasTable('employment_terms_versions')
+                        && DB::table('employment_terms_versions')->where('tenant_id', $tenantId)->whereNotNull('conditions_enc')->exists())
+                    || DB::table('sites')->where('tenant_id', $tenantId)->where(function (Builder $query): void {
+                        $query->whereNotNull('contact_enc')->orWhereNotNull('access_instructions_enc')
+                            ->orWhereNotNull('metadata_enc')->orWhereNotNull('notes_enc');
+                    })->exists()) {
+                    $this->error('DEK rotation requires support for site or employment terms ciphertext.');
+
+                    return null;
+                }
 
                 // Authenticate the assigned DEK even when there are no Person rows.
                 $oldDek = $key->unwrapDek();
                 sodium_memzero($oldDek);
-                $newDek = sodium_crypto_secretbox_keygen();
-                $this->info('✅ Generated new DEK');
+                $newDek = $dryRun ? null : sodium_crypto_secretbox_keygen();
+                if ($newDek !== null) {
+                    $this->info('✅ Generated new DEK');
+                }
 
                 try {
                     $count = 0;
@@ -71,9 +93,13 @@ class RotateDekCommand extends Command
                     }
 
                     $oldVersion = $key->key_version;
-                    $key->replaceDek($newDek);
+                    if ($newDek !== null) {
+                        $key->replaceDek($newDek);
+                    }
                 } finally {
-                    sodium_memzero($newDek);
+                    if ($newDek !== null) {
+                        sodium_memzero($newDek);
+                    }
                 }
 
                 return [$count, $oldVersion, $key->key_version];
@@ -84,6 +110,11 @@ class RotateDekCommand extends Command
             }
 
             [$count, $oldVersion, $newVersion] = $result;
+            if ($dryRun) {
+                $this->info("Authenticated tenant DEK version {$oldVersion} and {$count} record(s).");
+
+                return Command::SUCCESS;
+            }
             $this->info("✅ Re-encrypted {$count} record(s)");
             $this->info("✅ Updated tenant {$tenantId}: key_version {$oldVersion} → {$newVersion}");
             $this->info('✅ DEK rotation complete!');
@@ -100,7 +131,7 @@ class RotateDekCommand extends Command
         return Command::FAILURE;
     }
 
-    private function reencrypt(Person $person, #[SensitiveParameter] string $newDek): void
+    private function reencrypt(Person $person, #[SensitiveParameter] ?string $newDek): void
     {
         $updates = [];
 
@@ -116,6 +147,10 @@ class RotateDekCommand extends Command
             }
 
             try {
+                if ($newDek === null) {
+                    continue;
+                }
+
                 $nonce = random_bytes(SODIUM_CRYPTO_SECRETBOX_NONCEBYTES);
                 $updates[$field] = json_encode([
                     'ciphertext' => base64_encode(sodium_crypto_secretbox($plaintext, $nonce, $newDek)),

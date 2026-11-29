@@ -768,20 +768,58 @@ test('middle_name is encrypted at rest', function () {
 - 👤 **Employee departure** (admin with key access leaves)
 - 📜 **Compliance audit** (show key rotation capability)
 
-### How to Rotate DEK
+### Tenant data maintenance
 
 ```bash
+php artisan idx:rebuild 123 --dry-run
+php artisan keys:rotate-dek 123 --dry-run
 php artisan keys:rotate-dek 123
 ```
 
-Run the command in a maintenance window with tenant writes and other key
-operations paused. It supports tenants with legacy Person ciphertext only. It
-refuses rotation if the tenant has employee, employee address, customer
-establishment or push device records.
+Pass a functional Tenant ID. Each dry run uses the maintenance lease and
+authenticates the relevant existing inputs without writing. The index rebuild
+uses the same normalization as application lookups and updates the existing
+Person indexes and Employee contact-email index in one database transaction.
+Employee contact-email search accepts a complete, normalized address within
+the authorized Tenant. The index reveals equality within that tenant and never
+serves as a global User identity lookup. Employee-number search uses the
+existing non-sensitive technical reference.
+
+Run maintenance with tenant writes and other key operations paused. DEK
+rotation is supported for tenants whose encrypted records are limited to Person.
+Employee, document, onboarding, site, customer-establishment, push registration
+and applicable employment-terms references block unsafe DEK replacement. The
+guard includes soft-deleted data and applies in dry-run mode.
 
 The command authenticates the current tenant DEK and each Person ciphertext. It
 commits the new ciphertexts and wrapped DEK in a single database transaction. A
-failure rolls back both. The IDX key and existing blind indexes remain valid.
+failure before commit rolls back both. After an interrupted run or a lost
+acknowledgement, inspect the committed DEK version and authenticate the records
+with a dry run before deciding whether another operation is necessary. Record
+the initial version before maintenance. The IDX key and existing blind indexes
+remain valid.
+
+The existing externally approved Tenant KEK rewrap preserves every tenant DEK
+and IDX key. It leaves encrypted rows and files byte-for-byte intact. A
+restored database needs the exact KEK generation identified by its committed
+registry, plus the corresponding encrypted file store. Authenticate the
+restored inventory with `php artisan app:validate-setup` and open representative
+records and files within the restore environment. Historical-generation
+retention and approval for operational recovery follow the existing deployment
+contract.
+
+Onboarding answers, review notes and sensitive Employee arrays use the same
+Tenant DEK as encrypted scalar fields. The new field envelopes authenticate
+the Tenant, record identity, table and field. The two employee file stores authenticate
+the Tenant, the employee document or submission purpose, the owner, and the
+opaque storage path. Upload validation bounds in-memory processing, and the
+application writes only ciphertext to the persistent file store. Keep the
+runtime's PHP upload temporary directory isolated and disposable.
+
+Publication and cleanup take the same PostgreSQL lock for the generated file
+path. Cleanup checks the authoritative row after any earlier publication
+transaction has settled. If PostgreSQL cannot confirm the outcome, retain the
+ciphertext until the referenced path can be reconciled.
 
 ---
 

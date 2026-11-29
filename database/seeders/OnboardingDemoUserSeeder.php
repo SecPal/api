@@ -60,7 +60,7 @@ class OnboardingDemoUserSeeder extends Seeder
 
             $employee = Employee::query()
                 ->where('tenant_id', $tenantId)
-                ->where('email', 'onboarding@example.com')
+                ->where('employee_number', self::DEMO_EMPLOYEE_NUMBER)
                 ->first();
 
             $legalEntity = LegalEntity::query()->firstOrCreate(

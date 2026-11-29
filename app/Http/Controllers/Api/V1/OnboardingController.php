@@ -338,10 +338,8 @@ class OnboardingController extends Controller
                     ->performedOn($employee)
                     ->withProperties([
                         'action' => 'name_changed_during_onboarding',
-                        'old_first_name' => $oldFirstName,
-                        'new_first_name' => $firstName,
-                        'old_last_name' => $oldLastName,
-                        'new_last_name' => $lastName,
+                        'first_name_changed' => $oldFirstName !== $firstName,
+                        'last_name_changed' => $oldLastName !== $lastName,
                         'first_name_similarity' => $firstNameValidation ? $firstNameValidation['similarity'] : 100,
                         'last_name_similarity' => $lastNameValidation ? $lastNameValidation['similarity'] : 100,
                         'first_name_severity' => $firstNameValidation ? $firstNameValidation['severity'] : 'none',
@@ -354,13 +352,13 @@ class OnboardingController extends Controller
                 // Send HR notification if name change is significant
                 if ($shouldNotifyHR) {
                     Mail::to(config('mail.hr_email', config('mail.from.address')))
-                        ->queue(new OnboardingNameChangedMail(
+                        ->queue((new OnboardingNameChangedMail(
                             $employee,
                             $oldFirstName,
                             $oldLastName,
                             $firstNameValidation,
                             $lastNameValidation
-                        ));
+                        ))->afterCommit());
                 }
             }
 
@@ -700,6 +698,7 @@ class OnboardingController extends Controller
             } else {
                 // Create new submission
                 $created = OnboardingFormSubmission::create([
+                    'tenant_id' => $employee->tenant_id,
                     'employee_id' => $employee->id,
                     'form_template_id' => $validated['form_template_id'],
                     'form_data' => $formData,

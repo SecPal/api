@@ -14,10 +14,11 @@ use App\Models\Site;
 use App\Models\Tenant;
 use App\Services\GlobalIdentity\IdentityDisplay;
 use App\Services\OrganizationalUnitAssignmentService;
+use App\Services\TenantDekReader;
+use App\Services\TenantKekRegistry;
 use App\Support\LikePattern;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Response;
-use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
 
 /**
@@ -53,9 +54,9 @@ class SiteController extends Controller
      * - customer_id (UUID)
      * - establishment_id (UUID)
      *
-     * @return \Illuminate\Http\Resources\Json\AnonymousResourceCollection Paginated site list with metadata
+     * @return JsonResponse Paginated site list with metadata
      */
-    public function index(IndexSiteRequest $request)
+    public function index(IndexSiteRequest $request): JsonResponse
     {
         $this->authorize('viewAny', Site::class);
 
@@ -102,7 +103,10 @@ class SiteController extends Controller
 
         $this->identityDisplay->prepare($sites, 'assignments.user');
 
-        return SiteResource::collection($sites);
+        return app(TenantDekReader::class)->withinTenant(
+            $tenantId,
+            fn (): JsonResponse => SiteResource::collection($sites)->response($request),
+        );
     }
 
     /**
@@ -122,9 +126,9 @@ class SiteController extends Controller
         $validated = $request->validated();
         /** @var int $tenantId */
         $tenantId = $request->get('tenant_id');
-        $validated['tenant_id'] = $tenantId;
+        $validated = ['tenant_id' => $tenantId] + $validated;
 
-        $site = DB::transaction(function () use ($tenantId, $validated): Site {
+        $site = app(TenantKekRegistry::class)->withLease(function () use ($tenantId, $validated): Site {
             Tenant::query()->select('id')->whereKey($tenantId)->lockForUpdate()->firstOrFail();
 
             // Auto-generate site_number within the same transaction as the insert.

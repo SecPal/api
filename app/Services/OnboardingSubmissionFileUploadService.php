@@ -10,7 +10,6 @@ use App\Models\OnboardingSubmissionFile;
 use App\Repositories\OnboardingSubmissionFileRepository;
 use Illuminate\Database\QueryException;
 use Illuminate\Http\UploadedFile;
-use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Validation\ValidationException;
 
@@ -36,10 +35,6 @@ class OnboardingSubmissionFileUploadService
         $contentFingerprint = is_string($idempotencyKey)
             ? $this->storageService->fingerprint($file, $submission, $idempotencyKey)
             : null;
-        $fileName = is_string($idempotencyKey)
-            ? $this->storageService->sanitizedFilename($file)
-            : null;
-
         if (is_string($idempotencyKey)) {
             $existingUpload = $this->submissionFileRepository
                 ->findForTenantAndIdempotencyKey($tenantId, $idempotencyKey);
@@ -49,7 +44,6 @@ class OnboardingSubmissionFileUploadService
                     $submission,
                     $validated,
                     $contentFingerprint,
-                    $fileName,
                 );
             }
         }
@@ -65,7 +59,7 @@ class OnboardingSubmissionFileUploadService
         try {
             $preparedFile = $this->storageService->prepare($file, $submission);
 
-            $uploadedFile = DB::transaction(function () use (
+            $uploadedFile = app(TenantFilePublication::class)->atPath($preparedFile['file_path'], function () use (
                 $contentFingerprint,
                 $idempotencyKey,
                 $preparedFile,
@@ -109,7 +103,6 @@ class OnboardingSubmissionFileUploadService
                         $submission,
                         $validated,
                         $contentFingerprint,
-                        $fileName,
                     );
                 }
             }
@@ -133,14 +126,11 @@ class OnboardingSubmissionFileUploadService
         OnboardingFormSubmission $submission,
         array $validated,
         ?string $contentFingerprint,
-        ?string $fileName,
     ): array {
         $conflict = $contentFingerprint === null
-            || $fileName === null
             || $uploadedFile->trashed()
             || $uploadedFile->onboarding_form_submission_id !== $submission->id
             || ! hash_equals((string) $uploadedFile->content_fingerprint, $contentFingerprint)
-            || ! hash_equals((string) $uploadedFile->file_name, $fileName)
             || $uploadedFile->document_type !== $validated['document_type']
             || $uploadedFile->document_subtype !== ($validated['document_subtype'] ?? null);
 
@@ -151,15 +141,19 @@ class OnboardingSubmissionFileUploadService
 
     private function deleteStoredFile(?string $storedFilePath, \Throwable $previous): void
     {
-        if (
-            $storedFilePath !== null
-            && Storage::disk('local')->delete($storedFilePath) === false
-        ) {
-            throw new \RuntimeException(
-                'Failed to delete stored onboarding submission file after upload failure',
-                previous: $previous,
-            );
+        if ($storedFilePath === null) {
+            return;
         }
+
+        app(TenantFilePublication::class)->reconcile($storedFilePath, function () use ($storedFilePath, $previous): void {
+            if (! $this->submissionFileRepository->hasStoredPath($storedFilePath)
+                && Storage::disk('local')->delete($storedFilePath) === false) {
+                throw new \RuntimeException(
+                    'Failed to delete stored onboarding submission file after upload failure',
+                    previous: $previous,
+                );
+            }
+        });
     }
 
     private function isIdempotencyUniqueViolation(QueryException $exception): bool

@@ -17,15 +17,15 @@ return new class extends Migration
         Schema::table('employees', function (Blueprint $table) {
             $table->text('firearms_license_number_enc')->nullable()->after('work_permit_copy_deleted_at');
             $table->date('firearms_license_expiry')->nullable()->after('firearms_license_number_enc');
-            $table->string('firearms_license_issued_by', 255)->nullable()->after('firearms_license_expiry');
-            $table->string('first_aid_cert_number', 255)->nullable()->after('firearms_license_issued_by');
-            $table->date('first_aid_cert_date')->nullable()->after('first_aid_cert_number');
+            $table->text('firearms_license_issued_by_enc')->nullable()->after('firearms_license_expiry');
+            $table->text('first_aid_cert_number_enc')->nullable()->after('firearms_license_issued_by_enc');
+            $table->date('first_aid_cert_date')->nullable()->after('first_aid_cert_number_enc');
             $table->date('first_aid_cert_expiry')->nullable()->after('first_aid_cert_date');
             $table->date('fire_safety_cert_date')->nullable()->after('first_aid_cert_expiry');
             $table->date('fire_safety_cert_expiry')->nullable()->after('fire_safety_cert_date');
             $table->date('evacuation_cert_date')->nullable()->after('fire_safety_cert_expiry');
             $table->date('evacuation_cert_expiry')->nullable()->after('evacuation_cert_date');
-            $table->json('additional_certifications')->nullable()->after('evacuation_cert_expiry');
+            $table->text('additional_certifications_enc')->nullable()->after('evacuation_cert_expiry');
 
             $table->index('firearms_license_expiry', 'idx_employees_firearms_license_expiry');
             $table->index('first_aid_cert_expiry', 'idx_employees_first_aid_cert_expiry');
@@ -48,15 +48,15 @@ return new class extends Migration
             $table->dropColumn([
                 'firearms_license_number_enc',
                 'firearms_license_expiry',
-                'firearms_license_issued_by',
-                'first_aid_cert_number',
+                'firearms_license_issued_by_enc',
+                'first_aid_cert_number_enc',
                 'first_aid_cert_date',
                 'first_aid_cert_expiry',
                 'fire_safety_cert_date',
                 'fire_safety_cert_expiry',
                 'evacuation_cert_date',
                 'evacuation_cert_expiry',
-                'additional_certifications',
+                'additional_certifications_enc',
             ]);
         });
     }

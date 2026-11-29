@@ -68,7 +68,7 @@ use Spatie\Activitylog\Support\LogOptions;
  * @see SecPal/.github#210 Customer & Site Management Epic
  * @see SecPal/api#310 Customer and Site Eloquent models
  */
-class Site extends Model
+class Site extends TenantEncryptedModel
 {
     /** @use HasFactory<\Database\Factories\SiteFactory> */
     use EnforcesTenantRouteBinding, HasFactory, HasSitePresentation, HasUuids, LogsActivity, SoftDeletes {
@@ -106,6 +106,8 @@ class Site extends Model
         'valid_until',
     ];
 
+    protected $hidden = ['contact_enc', 'access_instructions_enc', 'notes_enc', 'metadata_enc'];
+
     /**
      * Get the attributes that should be cast.
      *
@@ -116,8 +118,10 @@ class Site extends Model
         return [
             'tenant_id' => 'integer',
             'address' => 'array',
-            'contact' => 'array',
-            'metadata' => 'array',
+            'contact' => \App\Casts\EncryptedWithDek::class.':contact_enc,array',
+            'access_instructions' => \App\Casts\EncryptedWithDek::class.':access_instructions_enc',
+            'notes' => \App\Casts\EncryptedWithDek::class.':notes_enc',
+            'metadata' => \App\Casts\EncryptedWithDek::class.':metadata_enc,array',
             'is_active' => 'boolean',
             'valid_from' => 'date',
             'valid_until' => 'date',
@@ -131,7 +135,7 @@ class Site extends Model
      * Configure activity logging.
      *
      * Logs site changes (8-year retention: site_management).
-     * Tracks: site_number, name, type, address, contact, is_active, valid_from, valid_until.
+     * Tracks the site reference, lifecycle and scope metadata.
      */
     public function getActivitylogOptions(): LogOptions
     {
@@ -141,8 +145,6 @@ class Site extends Model
                 'name',
                 'type',
                 'address',
-                'contact',
-                'access_instructions',
                 'is_active',
                 'valid_from',
                 'valid_until',

@@ -5,11 +5,11 @@
 
 namespace App\Models;
 
+use App\Casts\EncryptedWithDek;
 use App\Models\Concerns\EnforcesTenantRouteBinding;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Concerns\HasUuids;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
-use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Database\Eloquent\SoftDeletes;
@@ -18,6 +18,7 @@ use Illuminate\Database\Eloquent\SoftDeletes;
  * OnboardingFormSubmission model.
  *
  * @property string $id
+ * @property int $tenant_id
  * @property string $employee_id
  * @property string $form_template_id
  * @property array<string, mixed>|null $form_data Encrypted submitted form data (emergency contacts, banking details, etc.)
@@ -27,7 +28,7 @@ use Illuminate\Database\Eloquent\SoftDeletes;
  * @property \Illuminate\Support\Carbon|null $reviewed_at
  * @property string|null $review_notes
  */
-class OnboardingFormSubmission extends Model
+class OnboardingFormSubmission extends TenantEncryptedModel
 {
     /** @use HasFactory<\Database\Factories\OnboardingFormSubmissionFactory> */
     use EnforcesTenantRouteBinding, HasFactory, HasUuids, SoftDeletes {
@@ -36,6 +37,7 @@ class OnboardingFormSubmission extends Model
     }
 
     protected $fillable = [
+        'tenant_id',
         'employee_id',
         'form_template_id',
         'form_data',
@@ -47,13 +49,15 @@ class OnboardingFormSubmission extends Model
     ];
 
     protected $hidden = [
-        'form_data', // Never expose encrypted data in API responses
+        'form_data_enc',
+        'review_notes_enc',
     ];
 
     protected function casts(): array
     {
         return [
-            'form_data' => 'encrypted:array',
+            'form_data' => EncryptedWithDek::class.':form_data_enc,array',
+            'review_notes' => EncryptedWithDek::class.':review_notes_enc',
             'submitted_at' => 'datetime',
             'reviewed_at' => 'datetime',
         ];
@@ -97,8 +101,6 @@ class OnboardingFormSubmission extends Model
      */
     protected function applyTenantRouteBindingConstraint(Builder $query, int $tenantId): Builder
     {
-        return $query->whereHas('employee', function (Builder $employeeQuery) use ($tenantId): void {
-            $employeeQuery->where('tenant_id', $tenantId);
-        });
+        return $query->where('tenant_id', $tenantId);
     }
 }

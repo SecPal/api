@@ -27,7 +27,6 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
  * @property string $phone_enc TEXT encrypted phone
  * @property string $phone_idx VARCHAR blind index for phone
  * @property string|null $note_enc TEXT encrypted note
- * @property string|null $note_tsv tsvector for FTS
  * @property \Illuminate\Support\Carbon $created_at
  * @property \Illuminate\Support\Carbon $updated_at
  * @property-write string|null $email_plain Transient plaintext email

@@ -14,12 +14,7 @@ class OnboardingSubmissionFileRepository
 {
     public function tenantId(OnboardingFormSubmission $submission): int
     {
-        $employee = $submission->employee;
-        if ($employee === null) {
-            throw new \RuntimeException('Onboarding submission is missing its employee relation');
-        }
-
-        return (int) $employee->tenant_id;
+        return $submission->tenant_id;
     }
 
     public function findForTenantAndIdempotencyKey(
@@ -30,6 +25,11 @@ class OnboardingSubmissionFileRepository
             ->where('tenant_id', $tenantId)
             ->where('idempotency_key', $idempotencyKey)
             ->first();
+    }
+
+    public function hasStoredPath(string $path): bool
+    {
+        return OnboardingSubmissionFile::withTrashed()->useWritePdo()->where('file_path', $path)->exists();
     }
 
     /** @param array<string, mixed> $attributes */

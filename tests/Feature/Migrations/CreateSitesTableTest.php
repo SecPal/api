@@ -28,8 +28,8 @@ afterEach(function (): void {
 test('sites stores required domain assignments without an OU column', function (): void {
     expect(Schema::hasColumns('sites', [
         'id', 'tenant_id', 'customer_id', 'legal_entity_id', 'establishment_id',
-        'site_number', 'name', 'type', 'address', 'contact', 'access_instructions',
-        'notes', 'metadata', 'is_active', 'valid_from', 'valid_until',
+        'site_number', 'name', 'type', 'address', 'contact_enc', 'access_instructions_enc',
+        'notes_enc', 'metadata_enc', 'is_active', 'valid_from', 'valid_until',
         'created_at', 'updated_at', 'deleted_at',
     ]))->toBeTrue()
         ->and(Schema::hasColumn('sites', 'organizational_unit_id'))->toBeFalse();

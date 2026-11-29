@@ -67,12 +67,12 @@ return new class extends Migration
 
             // On-site Contact (JSON structure)
             // Example: {"name": "Site Manager", "email": "manager@site.com", "phone": "+49 123 456789", "position": "Facility Manager"}
-            $table->jsonb('contact')->nullable()->comment('On-site contact person');
+            $table->text('contact_enc')->nullable()->comment('Encrypted on-site contact');
 
             // Operational Info
-            $table->text('access_instructions')->nullable()->comment('How to access the site');
-            $table->text('notes')->nullable()->comment('Internal notes');
-            $table->jsonb('metadata')->nullable()->comment('Extensible metadata');
+            $table->text('access_instructions_enc')->nullable();
+            $table->text('notes_enc')->nullable();
+            $table->text('metadata_enc')->nullable();
 
             // Status & Validity
             $table->boolean('is_active')->default(true);

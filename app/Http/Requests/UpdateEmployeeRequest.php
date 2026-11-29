@@ -46,6 +46,7 @@ class UpdateEmployeeRequest extends FormRequest
             $employee = $this->route('employee');
             $this->validateEmployeeDomainAssignment($validator, $employee);
             $this->validateEmployeeAddressesPayload($validator);
+            $this->validateEmployeeEmail($validator, $employee);
         });
     }
 
@@ -58,14 +59,13 @@ class UpdateEmployeeRequest extends FormRequest
     {
         /** @var Employee|null $employee */
         $employee = $this->route('employee');
-        $employeeId = $this->route('employee');
 
         return array_merge([
             // Personal Data (will be encrypted)
             'first_name' => ['sometimes', 'required', 'string', 'max:255'],
             'last_name' => ['sometimes', 'required', 'string', 'max:255'],
             'date_of_birth' => ['sometimes', 'nullable', 'date', 'before:today'],
-            'email' => ['sometimes', 'required', 'email', Rule::unique('employees', 'email')->ignore($employeeId)],
+            'email' => ['sometimes', 'required', 'email', 'max:'.Employee::CONTACT_EMAIL_MAX_LENGTH],
             'phone' => ['sometimes', 'nullable', 'string', 'max:255'],
             'photo_path' => ['sometimes', 'nullable', 'string', 'max:255'],
 

@@ -40,7 +40,7 @@ class IndexEmployeeRequest extends FormRequest
                 'nullable',
                 'uuid',
             ],
-            'search' => ['nullable', 'string', 'max:255'],
+            'search' => ['nullable', 'string', 'max:'.Employee::CONTACT_EMAIL_MAX_LENGTH],
             'per_page' => ['nullable', 'integer', 'min:1', 'max:100'],
         ];
     }

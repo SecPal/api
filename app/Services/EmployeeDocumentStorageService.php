@@ -8,7 +8,6 @@ namespace App\Services;
 use App\Exceptions\EmployeeDocumentFileNotFoundException;
 use App\Models\Employee;
 use App\Models\EmployeeDocument;
-use App\Models\TenantKey;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
@@ -18,20 +17,21 @@ use Illuminate\Support\Str;
  */
 class EmployeeDocumentStorageService
 {
+    public function __construct(
+        private readonly TenantPayloadCipher $cipher,
+        private readonly TenantFilePublication $publication,
+    ) {}
+
     /**
-     * Store an uploaded employee document in encrypted form.
+     * Persist the document reference and encrypted blob under the same path lock.
      *
-     * @return array{file_path: string, file_name: string, mime_type: string, file_size: int}
+     * @template T
+     *
+     * @param  callable(array{file_path: string, file_name: string, mime_type: string, file_size: int}): T  $persistReference
+     * @return T
      */
-    public function store(UploadedFile $file, Employee $employee): array
+    public function store(UploadedFile $file, Employee $employee, callable $persistReference): mixed
     {
-        $content = file_get_contents($file->getRealPath());
-        if ($content === false) {
-            throw new \RuntimeException('Failed to read uploaded employee document');
-        }
-
-        $tenantKey = TenantKey::forTenant($employee->tenant_id);
-
         $mimeType = $file->getMimeType();
         if ($mimeType === null) {
             throw new \RuntimeException('Failed to determine employee document MIME type');
@@ -42,22 +42,43 @@ class EmployeeDocumentStorageService
             throw new \RuntimeException('Failed to determine employee document size');
         }
 
-        $encrypted = $tenantKey->encrypt($content);
         $path = sprintf('employees/%s/documents/%s.enc', $employee->id, Str::uuid()->toString());
+        $content = file_get_contents($file->getRealPath());
+        if ($content === false) {
+            throw new \RuntimeException('Failed to read uploaded employee document');
+        }
 
-        $blob = json_encode([
-            'ciphertext' => base64_encode($encrypted['ciphertext']),
-            'nonce' => base64_encode($encrypted['nonce']),
-        ], JSON_THROW_ON_ERROR);
+        try {
+            $blob = $this->cipher->seal($employee->tenant_id, 'employee-document:'.$employee->id, $path, $content);
+        } finally {
+            sodium_memzero($content);
+        }
 
-        Storage::disk('local')->put($path, $blob);
-
-        return [
+        $metadata = [
             'file_path' => $path,
             'file_name' => $file->getClientOriginalName(),
             'mime_type' => $mimeType,
             'file_size' => $fileSize,
         ];
+
+        $writeAttempted = false;
+        try {
+            return $this->publication->atPath($path, static function () use ($path, $blob, $metadata, $persistReference, &$writeAttempted): mixed {
+                $record = $persistReference($metadata);
+                $writeAttempted = true;
+                if (Storage::disk('local')->put($path, $blob) === false) {
+                    throw new \RuntimeException('Failed to persist encrypted employee document');
+                }
+
+                return $record;
+            });
+        } catch (\Throwable $exception) {
+            if ($writeAttempted) {
+                $this->deleteUnreferenced($path, $exception);
+            }
+
+            throw $exception;
+        }
     }
 
     /**
@@ -76,29 +97,17 @@ class EmployeeDocumentStorageService
             throw new \RuntimeException('Failed to read encrypted employee document blob');
         }
 
-        $decoded = json_decode($encryptedBlob, true);
-        if (! is_array($decoded) || ! isset($decoded['ciphertext'], $decoded['nonce'])) {
-            throw new \RuntimeException('Invalid encrypted employee document blob');
-        }
-
-        if (! is_string($decoded['ciphertext']) || ! is_string($decoded['nonce'])) {
-            throw new \RuntimeException('Invalid encrypted employee document data types');
-        }
-
         $employee = $document->employee;
         if ($employee === null) {
             throw new \RuntimeException('Employee document is missing its employee relation');
         }
 
-        $tenantKey = TenantKey::forTenant($employee->tenant_id);
-
-        $ciphertext = base64_decode($decoded['ciphertext'], true);
-        $nonce = base64_decode($decoded['nonce'], true);
-        if ($ciphertext === false || $nonce === false) {
-            throw new \RuntimeException('Employee document blob is not valid base64 data');
-        }
-
-        return $tenantKey->decrypt($ciphertext, $nonce);
+        return $this->cipher->open(
+            $employee->tenant_id,
+            'employee-document:'.$employee->id,
+            $document->file_path,
+            $encryptedBlob,
+        );
     }
 
     /**
@@ -108,8 +117,19 @@ class EmployeeDocumentStorageService
     {
         $storage = Storage::disk('local');
 
-        if ($storage->exists($document->file_path)) {
-            $storage->delete($document->file_path);
+        if ($storage->exists($document->file_path) && $storage->delete($document->file_path) === false) {
+            throw new \RuntimeException('Failed to delete encrypted employee document');
         }
+    }
+
+    /** A write error might follow a committed insert. Delete only with confirmed absence. */
+    public function deleteUnreferenced(string $path, \Throwable $failure): void
+    {
+        $this->publication->reconcile($path, static function () use ($path, $failure): void {
+            if (! EmployeeDocument::withTrashed()->useWritePdo()->where('file_path', $path)->exists()
+                && Storage::disk('local')->delete($path) === false) {
+                throw new \RuntimeException('Failed to remove unreferenced encrypted employee document', previous: $failure);
+            }
+        });
     }
 }

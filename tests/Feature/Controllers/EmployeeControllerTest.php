@@ -273,7 +273,7 @@ describe('GET /v1/employees', function () {
             ->assertForbidden();
     });
 
-    test('searches employees by email', function (): void {
+    test('searches employees only by normalized exact email in the authorized tenant', function (): void {
         givePermissionWithTenant($this->user, $this->tenant->id, 'employee.read');
 
         Employee::factory()->create([
@@ -290,12 +290,22 @@ describe('GET /v1/employees', function () {
             'email' => 'jane.smith@example.com',
         ]);
 
+        $otherTenant = Tenant::factory()->create();
+        Employee::factory()->create([
+            'tenant_id' => $otherTenant->id,
+            'email' => 'john.doe@example.com',
+        ]);
+
+        $this->withToken($this->token)->getJson('/v1/employees?search=john.doe')
+            ->assertOk()->assertJsonCount(0, 'data');
+
         $response = $this->withToken($this->token)
-            ->getJson('/v1/employees?search=john.doe');
+            ->getJson('/v1/employees?search='.urlencode('JOHN.DOE@EXAMPLE.COM'));
 
         $response->assertStatus(200);
         expect($response->json('data'))->toHaveCount(1);
         expect($response->json('data')[0]['email'])->toBe('john.doe@example.com');
+        expect($response->json('data')[0])->not->toHaveKeys(['email_enc', 'email_idx']);
     });
 
     test('returns employees with compliance alerts for dashboard overview', function (): void {
@@ -674,7 +684,9 @@ describe('POST /v1/employees', function () {
                 ],
             ]);
 
-        expect(array_slice($locks, 0, 2))->toBe(['key lease', 'tenant row']);
+        $tenantRowLock = array_search('tenant row', $locks, true);
+        expect($tenantRowLock)->toBeInt()->toBeGreaterThan(0);
+        expect($locks[$tenantRowLock - 1])->toBe('key lease');
 
         $employeeNumber = $response->json('data.employee_number');
         expect($employeeNumber)->toMatch('/^EMP-\d{4}-\d{4}$/');
@@ -1023,7 +1035,8 @@ describe('POST /v1/employees', function () {
             ]);
 
         $this->assertDatabaseMissing('employees', [
-            'email' => 'rita.retention@example.com',
+            'tenant_id' => $this->tenant->id,
+            'email_idx' => Employee::emailBlindIndex($this->tenant->id, 'rita.retention@example.com'),
         ]);
     });
 
@@ -1074,7 +1087,8 @@ describe('POST /v1/employees', function () {
             ]);
 
         $this->assertDatabaseMissing('employees', [
-            'email' => 'bianca.bypass@example.com',
+            'tenant_id' => $this->tenant->id,
+            'email_idx' => Employee::emailBlindIndex($this->tenant->id, 'bianca.bypass@example.com'),
         ]);
     });
 });

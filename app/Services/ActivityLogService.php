@@ -60,23 +60,9 @@ class ActivityLogService
      *
      * Security Level: 2 (authentication)
      *
-     * Logs to organizational unit based on email:
-     * - If email belongs to an employee: use employee's organizational_unit_id
-     * - If email belongs to a user: use user's primary organizational_unit_id
-     * - If email unknown: organizational_unit_id = NULL (global, only visible to users without organizational scopes who can review tenant-wide activity)
-     *
-     * Properties logged:
-     * - user_exists: true if a User account exists for this email
-     * - employee_exists: true if an Employee record exists for this email
-     * - has_organizational_unit: true if an OU could be determined
-     *
-     * Possible combinations:
-     * 1. user_exists=true, employee_exists=true, has_ou=true: User with employee record
-     * 2. user_exists=true, employee_exists=false, has_ou=true: User without employee, but with OU scope
-     * 3. user_exists=false, employee_exists=true, has_ou=true: Employee without user account
-     * 4. user_exists=false, employee_exists=false, has_ou=false: Unknown email (no user, no employee)
-     *
-     * All cases are logged, including completely unknown emails for security auditing.
+     * Attribute an organizational scope only through the identified User's
+     * explicit grants. An unauthenticated address cannot select a tenant
+     * contact index or establish an employment relationship.
      */
     public function logLoginFailed(#[\SensitiveParameter] string $email, string $reason, ?User $user = null): ?Activity
     {
@@ -86,7 +72,7 @@ class ActivityLogService
         if ($user !== null) {
             $targetTenantId = $user->tenant_id;
         } else {
-            // Fallback: use lowest-id tenant key to ensure deterministic attribution
+            // Fallback: use lowest functional Tenant ID for deterministic attribution.
             $firstTenant = \App\Models\Tenant::orderBy('id')->first();
             if ($firstTenant === null) {
                 // No tenant exists - skip activity logging (e.g. in tests without tenant setup)
@@ -109,14 +95,6 @@ class ActivityLogService
             /** @var \App\Models\UserInternalOrganizationalScope|null $firstScope */
             $firstScope = $user->organizationalScopes->first();
             $organizationalUnitId = $firstScope !== null ? $firstScope->organizational_unit_id : null;
-        } else {
-            // User doesn't exist - check if email belongs to an employee (without user account)
-            $employee = \App\Models\Employee::where('email', $email)->first();
-
-            if ($employee instanceof \App\Models\Employee) {
-                $targetTenantId = $employee->tenant_id;
-            }
-            // else: unknown email (no user, no employee) - remains NULL (global, only visible to users without organizational scopes who can review tenant-wide activity)
         }
 
         // Create Activity manually to set tenant_id and organizational_unit_id BEFORE saving

@@ -8,11 +8,15 @@
 
 namespace App\Console\Commands;
 
+use App\Models\Employee;
 use App\Models\Person;
+use App\Models\Tenant;
 use App\Models\TenantKey;
+use App\Services\TenantKekRegistry;
 use App\Traits\NormalizesPersonFields;
 use Illuminate\Console\Command;
 use Illuminate\Database\Eloquent\ModelNotFoundException;
+use Throwable;
 
 /**
  * Rebuild blind indexes for a specific tenant.
@@ -37,7 +41,8 @@ class RebuildIndexCommand extends Command
      *
      * @var string
      */
-    protected $signature = 'idx:rebuild {tenant : The tenant ID}';
+    protected $signature = 'idx:rebuild {tenant : The functional Tenant ID}
+                            {--dry-run : Authenticate inputs without changing indexes}';
 
     /**
      * The console command description.
@@ -51,9 +56,8 @@ class RebuildIndexCommand extends Command
      */
     public function handle(): int
     {
-        $tenantId = $this->argument('tenant');
-
-        if (! is_int($tenantId) && ! is_string($tenantId)) {
+        $tenantId = Tenant::parseId($this->argument('tenant'));
+        if ($tenantId === null) {
             $this->error('The tenant argument must be a single tenant ID.');
 
             return Command::FAILURE;
@@ -61,58 +65,48 @@ class RebuildIndexCommand extends Command
 
         $this->info("Rebuilding blind indexes for tenant {$tenantId}...");
 
+        $dryRun = $this->option('dry-run') === true;
         try {
-            try {
-                $tenant = TenantKey::forTenant($tenantId);
-            } catch (ModelNotFoundException) {
-                $this->error("Tenant {$tenantId} not found.");
+            [$persons, $employees] = app(TenantKekRegistry::class)->withLease(function () use ($tenantId, $dryRun): array {
+                $key = TenantKey::forTenant($tenantId);
+                $indexKey = $key->unwrapIdxKey();
+                sodium_memzero($indexKey);
 
-                return Command::FAILURE;
-            }
-
-            // Get all Person records
-            $persons = Person::where('tenant_id', $tenantId)->get();
-            $this->info("Processing {$persons->count()} record(s)...");
-
-            $bar = $this->output->createProgressBar($persons->count());
-
-            foreach ($persons as $person) {
-                // Decrypt and rebuild email_idx
-                if ($person->getAttributes()['email_enc']) {
-                    $emailPlain = $person->email_enc; // Uses cast to decrypt
-                    if ($emailPlain !== null && $emailPlain !== '') {
-                        $normalized = $this->normalizeEmail($emailPlain);
-                        $rawIdx = $tenant->generateBlindIndex($normalized);
-                        $person->email_idx = base64_encode($rawIdx); // Store as base64
+                $persons = 0;
+                foreach (Person::where('tenant_id', $tenantId)->lockForUpdate()->lazyById() as $person) {
+                    $email = $person->email_enc;
+                    $phone = $person->phone_enc;
+                    $person->email_idx = base64_encode($key->generateBlindIndex($this->normalizeEmail($email)));
+                    $person->phone_idx = base64_encode($key->generateBlindIndex($this->normalizePhone($phone)));
+                    if (! $dryRun) {
+                        $person->saveQuietly();
                     }
+                    $persons++;
                 }
 
-                // Decrypt and rebuild phone_idx
-                if ($person->getAttributes()['phone_enc']) {
-                    $phonePlain = $person->phone_enc; // Uses cast to decrypt
-                    if ($phonePlain !== null && $phonePlain !== '') {
-                        $normalized = $this->normalizePhone($phonePlain);
-                        $rawIdx = $tenant->generateBlindIndex($normalized);
-                        $person->phone_idx = base64_encode($rawIdx); // Store as base64
+                $employees = 0;
+                foreach (Employee::withTrashed()->where('tenant_id', $tenantId)->lockForUpdate()->lazyById() as $employee) {
+                    $email = $employee->email;
+                    $employee->email_idx = $email === null ? null : Employee::emailBlindIndex($tenantId, $email);
+                    if (! $dryRun) {
+                        $employee->saveQuietly();
                     }
+                    $employees++;
                 }
 
-                $person->saveQuietly(); // Avoid triggering observers
+                return [$persons, $employees];
+            }, exclusive: true);
 
-                $bar->advance();
-            }
-
-            $bar->finish();
-            $this->newLine();
-
-            $this->info("✅ Rebuilt indexes for {$persons->count()} record(s)");
-            $this->info('✅ Index rebuild complete!');
+            $this->info($dryRun ? "Authenticated indexes for {$persons} record(s)" : "Rebuilt indexes for {$persons} record(s)");
+            $this->info("Employee contact indexes processed: {$employees}");
 
             return Command::SUCCESS;
-        } catch (\Exception $e) {
-            $this->error('❌ Index rebuild failed: '.$e->getMessage());
-
-            return Command::FAILURE;
+        } catch (ModelNotFoundException) {
+            $this->error("Tenant {$tenantId} not found.");
+        } catch (Throwable) {
+            $this->error('Index rebuild failed. Verify the tenant index state before retrying.');
         }
+
+        return Command::FAILURE;
     }
 }

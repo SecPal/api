@@ -76,25 +76,28 @@ class EmployeeDocumentController extends Controller
 
         /** @var \Illuminate\Http\UploadedFile $file */
         $file = $request->file('file');
-        $storedFile = $this->storageService->store($file, $employee);
-
         /** @var \App\Models\User $user */
         $user = $request->user();
 
-        $document = EmployeeDocument::create([
-            'employee_id' => $employee->id,
-            'uploaded_by' => $user->id,
-            'title' => $validated['title'],
-            'description' => $validated['description'] ?? null,
-            'document_type' => $validated['document_type'],
-            'file_path' => $storedFile['file_path'],
-            'file_name' => $this->sanitizeDocumentFilename($storedFile['file_name']),
-            'mime_type' => $storedFile['mime_type'],
-            'file_size' => $storedFile['file_size'],
-            'expiry_date' => $validated['expiry_date'] ?? null,
-            'status' => 'valid',
-            'visible_to_employee' => $validated['visible_to_employee'],
-        ]);
+        $document = $this->storageService->store(
+            $file,
+            $employee,
+            fn (array $storedFile): EmployeeDocument => EmployeeDocument::create([
+                'tenant_id' => $employee->tenant_id,
+                'employee_id' => $employee->id,
+                'uploaded_by' => $user->id,
+                'title' => $validated['title'],
+                'description' => $validated['description'] ?? null,
+                'document_type' => $validated['document_type'],
+                'file_path' => $storedFile['file_path'],
+                'file_name' => $this->sanitizeDocumentFilename($storedFile['file_name']),
+                'mime_type' => $storedFile['mime_type'],
+                'file_size' => $storedFile['file_size'],
+                'expiry_date' => $validated['expiry_date'] ?? null,
+                'status' => 'valid',
+                'visible_to_employee' => $validated['visible_to_employee'],
+            ]),
+        );
 
         $document->load('uploader');
 

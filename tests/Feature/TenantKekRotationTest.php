@@ -7,17 +7,26 @@ declare(strict_types=1);
 
 use App\Contracts\TenantKekRotationAuthority;
 use App\Exceptions\CorruptedEncryptedAttributeException;
+use App\Models\Employee;
+use App\Models\EmployeeDocument;
+use App\Models\OnboardingFormSubmission;
+use App\Models\OnboardingFormTemplate;
 use App\Models\Person;
 use App\Models\Tenant;
 use App\Models\TenantKey;
+use App\Services\EmployeeDocumentStorageService;
 use App\Services\RuntimeHeartbeatService;
+use App\Services\TenantFilePublication;
 use App\Services\TenantKekReference;
 use App\Services\TenantKekRegistry;
 use App\Services\TenantKekRotationPlan;
 use App\Services\TenantProvisioner;
 use Illuminate\Filesystem\Filesystem;
 use Illuminate\Foundation\Testing\DatabaseTruncation;
+use Illuminate\Http\UploadedFile;
+use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
 use Symfony\Component\Process\Process;
 use Tests\Support\ManagesGlobalIdentityFixture;
@@ -189,8 +198,35 @@ test('requires canonical decimal generation metadata at the runtime boundary', f
 });
 
 test('committed generation history rejects republishing old material and supports exact snapshot recovery', function (): void {
-    $snapshotKey = $this->first->getRawOriginal();
-    $snapshotState = (array) DB::table('tenant_kek_state')->first();
+    $sourceStore = Storage::fake('local');
+    $employee = Employee::factory()->create(['tenant_id' => $this->first->tenant_id]);
+    $template = OnboardingFormTemplate::factory()->create(['tenant_id' => $employee->tenant_id]);
+    $submission = OnboardingFormSubmission::factory()->create([
+        'employee_id' => $employee->id,
+        'form_template_id' => $template->id,
+        'form_data' => ['health' => 'Synthetic snapshot form entry'],
+    ]);
+    $storage = app(EmployeeDocumentStorageService::class);
+    $stored = $storage->store(UploadedFile::fake()->createWithContent('synthetic.pdf', 'Synthetic snapshot file entry'), $employee, static fn (array $metadata): array => $metadata);
+    $document = EmployeeDocument::factory()->create([
+        'employee_id' => $employee->id,
+        'uploaded_by' => null,
+        'file_path' => $stored['file_path'],
+        'title' => 'Synthetic snapshot title',
+    ]);
+    $tables = [
+        'tenant_kek_generations', 'tenant_kek_state', 'tenants', 'tenant_keys', 'person', 'legal_entities',
+        'establishments', 'employees', 'employee_addresses', 'onboarding_form_templates',
+        'onboarding_form_submissions', 'employee_documents',
+    ];
+    $snapshot = [];
+    foreach ($tables as $table) {
+        $snapshot[$table] = DB::table($table)->get()->map(static fn (object $row): array => (array) $row)->all();
+    }
+    $snapshotBlob = $sourceStore->get($stored['file_path']);
+    expect(json_encode([$snapshot, $snapshotBlob], JSON_THROW_ON_ERROR))
+        ->not->toContain('Synthetic snapshot');
+
     approveTenantKekPlan($this->plan);
     expect(app(TenantKekRegistry::class)->rotate($this->operation))->toBeTrue();
 
@@ -200,17 +236,95 @@ test('committed generation history rejects republishing old material and support
     expect(fn () => app(TenantKekRegistry::class)->rotate($secondOperation))->toThrow(RuntimeException::class, 'already been used')
         ->and(DB::table('tenant_kek_generations')->orderBy('generation')->pluck('generation')->all())->toBe([1, 2]);
 
-    // Restore only the pre-rotation synthetic snapshot and its exact external key.
-    DB::transaction(static function () use ($snapshotKey, $snapshotState): void {
-        DB::table('tenant_keys')->delete();
-        DB::table('tenant_kek_state')->delete();
-        DB::table('tenant_kek_generations')->where('generation', '>', 1)->delete();
-        DB::table('tenant_kek_state')->insert($snapshotState);
-        DB::table('tenant_keys')->insert($snapshotKey);
-    });
-    expect($this->person->fresh()->note_enc)->toBe('Synthetic note');
     TenantKey::setKekPath($this->targetPath);
-    expect(fn () => $this->person->fresh()->note_enc)->toThrow(RuntimeException::class, 'Exact Tenant KEK generation is unavailable');
+    app()->instance(TenantKekReference::class, $this->target);
+    expect($submission->fresh()->form_data)->toBe(['health' => 'Synthetic snapshot form entry'])
+        ->and($storage->retrieve($document))->toBe('Synthetic snapshot file entry')
+        ->and(Storage::disk('local')->get($stored['file_path']))->toBe($snapshotBlob);
+
+    $restoreSchema = 'tenant_restore_'.bin2hex(random_bytes(8));
+    $sourceSchema = config('database.connections.pgsql.search_path');
+    DB::statement('CREATE SCHEMA '.$restoreSchema);
+    try {
+        config(['database.connections.pgsql.search_path' => $restoreSchema]);
+        DB::purge();
+        expect(Artisan::call('migrate', ['--force' => true]))->toBe(0)
+            ->and(DB::scalar('SELECT current_schema()'))->toBe($restoreSchema);
+        foreach ($snapshot as $table => $rows) {
+            // The clean migration installs system onboarding templates too.
+            if ($table === 'onboarding_form_templates') {
+                DB::table($table)->delete();
+            }
+            DB::table($table)->insert($rows);
+        }
+        $restoreStore = Storage::build(['driver' => 'local', 'root' => $this->directory.'/restore']);
+        Storage::set('local', $restoreStore);
+        expect($snapshotBlob)->toBeString();
+        expect($restoreStore->put($stored['file_path'], $snapshotBlob))->toBeTrue();
+        TenantKey::setKekPath($this->sourcePath);
+        app()->instance(TenantKekReference::class, $this->source);
+
+        $restoreDocument = EmployeeDocument::query()->findOrFail($document->id);
+        expect(app(TenantKekRegistry::class)->verifyTenantInventory())->toBe(2)
+            ->and(Person::query()->findOrFail($this->person->id)->note_enc)->toBe('Synthetic note')
+            ->and(OnboardingFormSubmission::query()->findOrFail($submission->id)->form_data)->toBe(['health' => 'Synthetic snapshot form entry'])
+            ->and($restoreDocument->title)->toBe('Synthetic snapshot title')
+            ->and($storage->retrieve($restoreDocument))->toBe('Synthetic snapshot file entry');
+
+        TenantKey::setKekPath($this->targetPath);
+        expect(fn () => $storage->retrieve($restoreDocument))->toThrow(RuntimeException::class, 'Exact Tenant KEK generation is unavailable');
+    } finally {
+        Storage::set('local', $sourceStore);
+        DB::purge();
+        config(['database.connections.pgsql.search_path' => $sourceSchema]);
+        DB::statement('DROP SCHEMA '.$restoreSchema.' CASCADE');
+    }
+});
+
+test('upload cleanup waits for an independent publishing transaction to settle', function (bool $commit): void {
+    $root = $this->directory.'/objects';
+    Storage::set('local', Storage::build(['driver' => 'local', 'root' => $root]));
+    $employee = Employee::factory()->create(['tenant_id' => $this->first->tenant_id]);
+    $storage = app(EmployeeDocumentStorageService::class);
+    $stored = $storage->store(UploadedFile::fake()->createWithContent('synthetic.pdf', 'Synthetic upload'), $employee, static fn (array $metadata): array => $metadata);
+    $file = ['path' => $stored['file_path'], 'root' => $root];
+    $worker = tenantKekWorker('reconcile-file', $this->first->tenant_id, $this->source, $this->sourcePath, file: $file);
+    $rollback = new RuntimeException('Synthetic rollback before commit.');
+
+    try {
+        try {
+            app(TenantFilePublication::class)->atPath($file['path'], function () use ($employee, $file, $worker, $commit, $rollback): void {
+                EmployeeDocument::factory()->create([
+                    'employee_id' => $employee->id,
+                    'uploaded_by' => null,
+                    'file_path' => $file['path'],
+                ]);
+                assertTenantKekWorkerBlocked($worker);
+                if (! $commit) {
+                    throw $rollback;
+                }
+            });
+        } catch (RuntimeException $exception) {
+            if ($exception !== $rollback) {
+                throw $exception;
+            }
+        }
+
+        expect($worker->wait())->toBe(0)
+            ->and(Storage::disk('local')->exists($file['path']))->toBe($commit)
+            ->and(EmployeeDocument::query()->where('file_path', $file['path'])->exists())->toBe($commit);
+    } finally {
+        $worker->stop();
+    }
+})->with([true, false]);
+
+test('file reconciliation refuses a caller transaction with a stale snapshot', function (): void {
+    DB::transaction(function (): void {
+        DB::statement('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ');
+        expect(fn () => app(TenantFilePublication::class)->reconcile('synthetic-path', static function (): never {
+            throw new LogicException('Cleanup must not run.');
+        }))->toThrow(RuntimeException::class, 'File cleanup requires a fresh PostgreSQL snapshot.');
+    });
 });
 
 test('independent read and provisioning sessions wait for rewrap and use the committed generation', function (): void {
@@ -334,12 +448,14 @@ function syntheticTenantKek(string $path, string $id, int $generation): TenantKe
     }
 }
 
+/** @param array{path: string, root: string}|null $file */
 function tenantKekWorker(
     string $operation,
     int $tenant,
     TenantKekReference $reference,
     string $path,
     ?TenantKekRotationPlan $maintenance = null,
+    ?array $file = null,
 ): Process {
     $code = <<<'PHP'
         require 'vendor/autoload.php';
@@ -348,6 +464,13 @@ function tenantKekWorker(
         $db = Illuminate\Support\Facades\DB::connection();
         $db->statement("SET statement_timeout = '12s'");
         echo $db->scalar('SELECT pg_backend_pid()').PHP_EOL;
+
+        if ($argv[1] === 'reconcile-file') {
+            $storage = Illuminate\Support\Facades\Storage::class;
+            $storage::set('local', $storage::build(['driver' => 'local', 'root' => $argv[4]]));
+            $app->make(App\Services\EmployeeDocumentStorageService::class)->deleteUnreferenced($argv[3], new RuntimeException('Synthetic unknown commit.'));
+            exit(0);
+        }
 
         if ($argv[1] === 'rotate-dek') {
             exit(Illuminate\Support\Facades\Artisan::call('keys:rotate-dek', ['tenant' => $argv[2]]));
@@ -416,6 +539,9 @@ function tenantKekWorker(
     $arguments = [PHP_BINARY, '-r', $code, $operation, (string) $tenant];
     if ($maintenance !== null) {
         array_push($arguments, $maintenance->operationId, $maintenance->to->fingerprint, $maintenance->targetPath);
+    }
+    if ($file !== null) {
+        array_push($arguments, $file['path'], $file['root']);
     }
 
     return new Process($arguments, base_path(), [

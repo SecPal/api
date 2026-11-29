@@ -2379,8 +2379,9 @@ describe('POST /v1/onboarding/submissions/{submission}/files', function () {
         $this->assertDatabaseHas('onboarding_submission_files', [
             'onboarding_form_submission_id' => $submission->id,
             'document_type' => 'contract',
-            'file_name' => 'contract.pdf',
+            'id' => $response->json('data.id'),
         ]);
+        expect(OnboardingSubmissionFile::query()->findOrFail($response->json('data.id'))->file_name)->toBe('contract.pdf');
     });
 
     test('uploads a file for an employee draft submission', function (): void {
@@ -2410,8 +2411,9 @@ describe('POST /v1/onboarding/submissions/{submission}/files', function () {
         $this->assertDatabaseHas('onboarding_submission_files', [
             'onboarding_form_submission_id' => $submission->id,
             'document_type' => 'contract',
-            'file_name' => 'contract.pdf',
+            'id' => $response->json('data.id'),
         ]);
+        expect(OnboardingSubmissionFile::query()->findOrFail($response->json('data.id'))->file_name)->toBe('contract.pdf');
 
         // Verify that the encrypted blob was stored on disk with the expected JSON structure.
         $fileId = $response->json('data.id');
@@ -2759,8 +2761,9 @@ describe('POST /v1/onboarding/submissions/{submission}/files', function () {
             'onboarding_form_submission_id' => $submission->id,
             'document_type' => 'id_document',
             'document_subtype' => 'identity_document',
-            'file_name' => 'passport.pdf',
+            'id' => $response->json('data.id'),
         ]);
+        expect(OnboardingSubmissionFile::query()->findOrFail($response->json('data.id'))->file_name)->toBe('passport.pdf');
     });
 
     test('returns 403 when uploading a file to another employee submission', function (): void {

@@ -165,11 +165,13 @@ final class CustomerTransactionalEditService
         $currentRepresentation = $this->customerService
             ->loadCompleteCustomerRepresentation($customer);
         $this->identityDisplay->prepare($currentRepresentation, 'assignments.user');
-        $currentBody = [
-            'data' => (new CustomerResource($currentRepresentation))->resolve(),
-        ];
 
-        return CustomerRepresentationETag::strong($currentBody);
+        return app(TenantDekReader::class)->withinTenant(
+            $customer->tenant_id,
+            fn (): string => CustomerRepresentationETag::strong([
+                'data' => (new CustomerResource($currentRepresentation))->resolve(),
+            ]),
+        );
     }
 
     /**

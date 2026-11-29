@@ -25,7 +25,6 @@ test('person has correct columns', function (): void {
         'phone_enc',
         'phone_idx',
         'note_enc',
-        'note_tsv',
         'created_at',
         'updated_at',
     ]))->toBeTrue();
@@ -71,19 +70,6 @@ test('person note_enc column exists and has text type', function (): void {
     expect($column->data_type)->toBe('text'); // @phpstan-ignore property.nonObject
 });
 
-test('person note_tsv has tsvector type', function (): void {
-    $column = DB::selectOne("
-        SELECT data_type
-        FROM information_schema.columns
-        WHERE table_name = 'person'
-        AND table_schema = current_schema()
-        AND column_name = 'note_tsv'
-    ");
-
-    expect($column)->toBeObject();
-    expect($column->data_type)->toBe('tsvector'); // @phpstan-ignore property.nonObject
-});
-
 test('person has tenant_id email_idx composite index', function (): void {
     $index = DB::selectOne("
         SELECT indexname
@@ -108,20 +94,6 @@ test('person has tenant_id phone_idx composite index', function (): void {
     expect($index)->not->toBeNull();
 });
 
-test('person has GIN index on note_tsv', function (): void {
-    $index = DB::selectOne("
-        SELECT indexname, indexdef
-        FROM pg_indexes
-        WHERE tablename = 'person'
-        AND schemaname = current_schema()
-        AND indexname = 'person_note_tsv_idx'
-    ");
-
-    expect($index)->not->toBeNull();
-    expect($index)->toBeObject();
-    expect($index->indexdef)->toContain('USING gin'); // @phpstan-ignore property.nonObject
-});
-
 test('person has foreign key to tenants', function (): void {
     $fk = DB::selectOne("
         SELECT constraint_name
@@ -133,4 +105,8 @@ test('person has foreign key to tenants', function (): void {
     ");
 
     expect($fk)->not->toBeNull();
+});
+
+test('person notes have no searchable plaintext projection', function (): void {
+    expect(Schema::hasColumn('person', 'note_tsv'))->toBeFalse();
 });

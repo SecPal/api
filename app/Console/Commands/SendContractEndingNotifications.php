@@ -80,7 +80,7 @@ class SendContractEndingNotifications extends Command
             }
 
             try {
-                $this->line("  Notifying: {$employee->first_name} {$employee->last_name} (ID: {$employee->id})");
+                $this->line("  Notifying: employee {$employee->id}");
 
                 if (! $isDryRun) {
                     Mail::to($employee->email)->queue(new ContractEndingSoonMail($employee));
@@ -88,10 +88,10 @@ class SendContractEndingNotifications extends Command
 
                 $count++;
             } catch (\Exception $e) {
-                $this->error("  Failed to send notification to employee {$employee->id}: {$e->getMessage()}");
+                $this->error("  Failed to send notification to employee {$employee->id}");
                 Log::error('Failed to send contract ending notification', [
                     'employee_id' => $employee->id,
-                    'error' => $e->getMessage(),
+                    'exception' => $e::class,
                 ]);
             }
         }

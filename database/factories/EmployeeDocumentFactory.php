@@ -22,6 +22,7 @@ class EmployeeDocumentFactory extends Factory
     {
         return [
             'employee_id' => Employee::factory(),
+            'tenant_id' => fn (array $attributes): int => Employee::withTrashed()->whereKey($attributes['employee_id'])->firstOrFail()->tenant_id,
             'uploaded_by' => \App\Models\User::factory(),
             'title' => fake()->sentence(3),
             'document_type' => fake()->randomElement([

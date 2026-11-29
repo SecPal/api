@@ -478,6 +478,15 @@ describe('GET /v1/me/site-assignments', function () {
             'tenant_id' => $tenant2->id,
             'site_id' => $site2->id,
             'user_id' => $this->user->id,
+            'role' => 'Foreign assignment',
+        ]);
+
+        // Existing legacy rows can carry this inconsistent target reference.
+        SiteAssignment::factory()->create([
+            'tenant_id' => $this->tenant->id,
+            'site_id' => $site2->id,
+            'user_id' => $this->user->id,
+            'role' => 'Mismatched legacy assignment',
         ]);
 
         $response = $this->withToken($this->token)
@@ -518,7 +527,9 @@ describe('GET /v1/me/site-assignments', function () {
         $response->assertOk();
         expect($response->json('data'))->toHaveCount(8);
         $emailReads = array_filter($queries, static fn (array $entry): bool => str_contains($entry['query'], '"email_enc"'));
+        $tenantKeyReads = array_filter($queries, static fn (array $entry): bool => str_contains($entry['query'], 'from "tenant_keys"'));
         expect($emailReads)->toHaveCount(1)
-            ->and(count($queries))->toBeLessThanOrEqual(17);
+            ->and($tenantKeyReads)->toHaveCount(1)
+            ->and(count($queries))->toBeLessThanOrEqual(21);
     });
 });

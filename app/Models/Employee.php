@@ -27,6 +27,7 @@ use Spatie\Activitylog\Support\LogOptions;
  *
  * @property string $id UUID primary key
  * @property int $tenant_id
+ * @property array<string, mixed>|null $runtime_access_snapshot
  * @property string $employee_number
  * @property string|null $bwr_id Bewacherregister-ID
  * @property string $bwr_status not_registered|pending|active|suspended|revoked
@@ -148,6 +149,8 @@ use Spatie\Activitylog\Support\LogOptions;
  */
 class Employee extends TenantEncryptedModel
 {
+    public const CONTACT_EMAIL_MAX_LENGTH = 255;
+
     /** @use HasFactory<\Database\Factories\EmployeeFactory> */
     use EnforcesTenantRouteBinding, HasFactory, HasUuids, LogsActivity, SoftDeletes {
         EnforcesTenantRouteBinding::resolveRouteBindingQuery insteadof HasUuids;
@@ -423,13 +426,31 @@ class Employee extends TenantEncryptedModel
         'date_of_birth_idx',
         'phone_enc',
         'phone_idx',
+        'email_enc',
+        'email_idx',
         'id_document_number_enc',
         'work_permit_number_enc',
         'firearms_license_number_enc',
         'hourly_rate_enc',
         'tax_id_enc',
         'social_security_number_enc',
-        'runtime_access_snapshot',
+        'previous_names_enc',
+        'nationalities_enc',
+        'intended_activities_enc',
+        'runtime_access_snapshot_enc',
+        'health_insurance_type_enc',
+        'health_insurance_provider_enc',
+        'health_insurance_number_enc',
+        'sachkunde_certificate_enc',
+        'residence_permit_number_enc',
+        'birth_city_enc',
+        'birth_country_enc',
+        'sachkunde_ihk_number_enc',
+        'bwr_notes_enc',
+        'firearms_license_issued_by_enc',
+        'first_aid_cert_number_enc',
+        'additional_certifications_enc',
+        'emergency_contacts_enc',
     ];
 
     /**
@@ -446,19 +467,31 @@ class Employee extends TenantEncryptedModel
             'birth_name_enc' => \App\Casts\EncryptedWithDek::class,
             'date_of_birth_enc' => \App\Casts\EncryptedWithDek::class,
             'phone_enc' => \App\Casts\EncryptedWithDek::class,
+            'email' => \App\Casts\EncryptedWithDek::class.':email_enc',
             'id_document_number_enc' => \App\Casts\EncryptedWithDek::class,
             'work_permit_number_enc' => \App\Casts\EncryptedWithDek::class,
             'firearms_license_number_enc' => \App\Casts\EncryptedWithDek::class,
             'hourly_rate_enc' => \App\Casts\EncryptedWithDek::class,
             'tax_id_enc' => \App\Casts\EncryptedWithDek::class,
             'social_security_number_enc' => \App\Casts\EncryptedWithDek::class,
-            // JSON arrays
-            'previous_names' => 'array',
-            'nationalities' => 'array',
-            'emergency_contacts' => 'array',
-            'intended_activities' => 'array',
-            'additional_certifications' => 'array',
-            'runtime_access_snapshot' => 'array',
+            'health_insurance_type' => \App\Casts\EncryptedWithDek::class.':health_insurance_type_enc',
+            'health_insurance_provider' => \App\Casts\EncryptedWithDek::class.':health_insurance_provider_enc',
+            'health_insurance_number' => \App\Casts\EncryptedWithDek::class.':health_insurance_number_enc',
+            'sachkunde_certificate' => \App\Casts\EncryptedWithDek::class.':sachkunde_certificate_enc',
+            'residence_permit_number' => \App\Casts\EncryptedWithDek::class.':residence_permit_number_enc',
+            'birth_city' => \App\Casts\EncryptedWithDek::class.':birth_city_enc',
+            'birth_country' => \App\Casts\EncryptedWithDek::class.':birth_country_enc',
+            'sachkunde_ihk_number' => \App\Casts\EncryptedWithDek::class.':sachkunde_ihk_number_enc',
+            'bwr_notes' => \App\Casts\EncryptedWithDek::class.':bwr_notes_enc',
+            'firearms_license_issued_by' => \App\Casts\EncryptedWithDek::class.':firearms_license_issued_by_enc',
+            'first_aid_cert_number' => \App\Casts\EncryptedWithDek::class.':first_aid_cert_number_enc',
+            // Encrypted structured data
+            'previous_names' => \App\Casts\EncryptedWithDek::class.':previous_names_enc,array',
+            'nationalities' => \App\Casts\EncryptedWithDek::class.':nationalities_enc,array',
+            'emergency_contacts' => \App\Casts\EncryptedWithDek::class.':emergency_contacts_enc,array',
+            'intended_activities' => \App\Casts\EncryptedWithDek::class.':intended_activities_enc,array',
+            'additional_certifications' => \App\Casts\EncryptedWithDek::class.':additional_certifications_enc,array',
+            'runtime_access_snapshot' => \App\Casts\EncryptedWithDek::class.':runtime_access_snapshot_enc,array',
             // Dates
             'bwr_registered_at' => 'datetime',
             'bwr_submission_date' => 'date',
@@ -606,7 +639,7 @@ class Employee extends TenantEncryptedModel
             }
 
             // Contact information (personal data)
-            if ($employee->isDirty('email')) {
+            if ($employee->isDirty('email_enc') && $employee->hasActuallyChanged('email')) {
                 $changedFields[] = 'email';
             }
             if ($employee->isDirty('phone_enc') && $employee->hasActuallyChanged('phone')) {
@@ -674,6 +707,15 @@ class Employee extends TenantEncryptedModel
             $key = (string) spl_object_id($employee);
             unset(self::$gdprChangedFields[$key]);
         });
+    }
+
+    public static function emailBlindIndex(int $tenantId, #[\SensitiveParameter] string $email): string
+    {
+        return app(\App\Services\TenantKekRegistry::class)->withLease(
+            fn (): string => base64_encode(TenantKey::forTenant($tenantId)->generateBlindIndex(
+                'secpal/employee-contact-email/v1:'.strtolower(trim($email)),
+            )),
+        );
     }
 
     // === RELATIONSHIPS ===

@@ -124,9 +124,7 @@ class UpdateQualificationStatus extends Command
                     continue;
                 }
 
-                $qualName = $qualification->qualification->name ?? 'Unknown';
-
-                $this->line("  Expiring: {$employee->first_name} {$employee->last_name} - {$qualName}");
+                $this->line("  Expiring: qualification {$qualification->id} for employee {$employee->id}");
 
                 if (! $isDryRun) {
                     $qualification->status = EmployeeQualification::STATUS_EXPIRED;
@@ -135,10 +133,10 @@ class UpdateQualificationStatus extends Command
 
                 $count++;
             } catch (\Exception $e) {
-                $this->error("  Failed to expire qualification {$qualification->id}: {$e->getMessage()}");
+                $this->error("  Failed to expire qualification {$qualification->id}");
                 Log::error('Failed to expire qualification', [
                     'qualification_id' => $qualification->id,
-                    'error' => $e->getMessage(),
+                    'exception' => $e::class,
                 ]);
             }
         }
@@ -189,9 +187,7 @@ class UpdateQualificationStatus extends Command
                     continue;
                 }
 
-                $qualName = $qualification->qualification->name ?? 'Unknown';
-
-                $this->line("  Notifying: {$employee->first_name} {$employee->last_name} - {$qualName}");
+                $this->line("  Notifying: qualification {$qualification->id} for employee {$employee->id}");
 
                 if (! $isDryRun) {
                     // Update status to expiring
@@ -204,10 +200,10 @@ class UpdateQualificationStatus extends Command
 
                 $count++;
             } catch (\Exception $e) {
-                $this->error("  Failed to process qualification {$qualification->id}: {$e->getMessage()}");
+                $this->error("  Failed to process qualification {$qualification->id}");
                 Log::error('Failed to process expiring qualification', [
                     'qualification_id' => $qualification->id,
-                    'error' => $e->getMessage(),
+                    'exception' => $e::class,
                 ]);
             }
         }

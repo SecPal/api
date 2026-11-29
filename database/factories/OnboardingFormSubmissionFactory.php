@@ -24,6 +24,7 @@ class OnboardingFormSubmissionFactory extends Factory
     {
         return [
             'employee_id' => Employee::factory(),
+            'tenant_id' => fn (array $attributes): int => Employee::withTrashed()->whereKey($attributes['employee_id'])->firstOrFail()->tenant_id,
             'form_template_id' => OnboardingFormTemplate::factory(),
             'form_data' => [
                 'field_1' => fake()->sentence(),

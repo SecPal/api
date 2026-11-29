@@ -13,11 +13,14 @@ return new class extends Migration
     {
         Schema::create('onboarding_submission_files', function (Blueprint $table): void {
             $table->uuid('id')->primary();
-            $table->foreignUuid('onboarding_form_submission_id')->constrained('onboarding_form_submissions')->cascadeOnDelete();
+            $table->foreignId('tenant_id')->constrained()->restrictOnDelete();
+            $table->uuid('onboarding_form_submission_id');
+            $table->foreign(['tenant_id', 'onboarding_form_submission_id'], 'submission_files_tenant_submission_foreign')
+                ->references(['tenant_id', 'id'])->on('onboarding_form_submissions')->cascadeOnDelete();
             $table->foreignUuid('uploaded_by')->constrained('users');
             $table->enum('document_type', ['contract', 'id_document', 'banking_details']);
-            $table->string('file_path');
-            $table->string('file_name');
+            $table->string('file_path')->unique();
+            $table->text('file_name_enc');
             $table->string('mime_type', 255);
             $table->unsignedBigInteger('file_size');
             $table->timestamps();

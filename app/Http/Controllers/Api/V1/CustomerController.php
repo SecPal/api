@@ -18,6 +18,7 @@ use App\Models\User;
 use App\Services\CustomerService;
 use App\Services\CustomerTransactionalEditService;
 use App\Services\GlobalIdentity\IdentityDisplay;
+use App\Services\TenantDekReader;
 use App\Support\CustomerRepresentationETag;
 use App\Support\LikePattern;
 use Illuminate\Database\Eloquent\Builder;
@@ -165,7 +166,10 @@ class CustomerController extends Controller
         $this->identityDisplay->prepare($customer, 'assignments.user');
 
         /** @var array{data: array<string, mixed>} $body */
-        $body = (new CustomerResource($customer))->response(request())->getData(true);
+        $body = app(TenantDekReader::class)->withinTenant(
+            $customer->tenant_id,
+            fn () => (new CustomerResource($customer))->response(request())->getData(true),
+        );
         $response = response()->json($body);
 
         if ($hasUnrestrictedReadAccess) {
@@ -262,9 +266,9 @@ class CustomerController extends Controller
      * Returns paginated list of sites belonging to the customer.
      * User must have view access to the customer.
      *
-     * @return AnonymousResourceCollection<int, SiteResource> Paginated site list
+     * @return JsonResponse Paginated site list
      */
-    public function sites(IndexCustomerSitesRequest $request, Customer $customer)
+    public function sites(IndexCustomerSitesRequest $request, Customer $customer): JsonResponse
     {
         $this->authorize('view', $customer);
 
@@ -288,7 +292,10 @@ class CustomerController extends Controller
         $paginatedSites = $sites->paginate($perPage);
         $this->identityDisplay->prepare($paginatedSites, 'assignments.user');
 
-        return SiteResource::collection($paginatedSites);
+        return app(TenantDekReader::class)->withinTenant(
+            $customer->tenant_id,
+            fn (): JsonResponse => SiteResource::collection($paginatedSites)->response($request),
+        );
     }
 
     /**
