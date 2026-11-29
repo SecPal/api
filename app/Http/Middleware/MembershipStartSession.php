@@ -63,8 +63,13 @@ final class MembershipStartSession extends StartSession
             });
         $sessionId = $session->getId();
         $newBinding = $sessionId !== $incomingId && $this->hasCommittedBinding($sessionId);
-        $boundBootstrap = $boundBootstrap && $sessionId === $incomingId && $this->hasCommittedBinding($sessionId);
-        $keepBootstrapCsrf = $boundBootstrap || ($publishedAnonymous && $sessionId === $incomingId);
+        $previousCsrf = $request->cookies->get(self::XSRF_COOKIE);
+        $currentCsrf = $session->token();
+        $hasCurrentCsrf = is_string($previousCsrf) && is_string($currentCsrf) && hash_equals($currentCsrf, $previousCsrf);
+        $restoreCsrf = ! $hasCurrentCsrf && $sessionId === $incomingId && (
+            ($boundBootstrap && $this->hasCommittedBinding($sessionId))
+            || ($publishedAnonymous && DB::table('sessions')->where('id', $sessionId)->whereNull('user_id')->exists())
+        );
         $expireOnClose = ($this->manager->getSessionConfig()['expire_on_close'] ?? false) === true;
         foreach ($response->headers->getCookies() as $cookie) {
             $isSession = $cookie->getName() === $name && $cookie->getValue() === $sessionId;
@@ -72,11 +77,11 @@ final class MembershipStartSession extends StartSession
             if (! $isSession && ! $isXsrf) {
                 continue;
             }
-            if (! $newBinding && ! ($isXsrf && $keepBootstrapCsrf)
+            if (! $newBinding && ! ($isXsrf && $restoreCsrf)
                 && (is_string($incomingId) || $response->getStatusCode() >= 400)) {
                 // A delayed response must not overwrite either cookie from a successful rotation.
                 $response->headers->removeCookie($cookie->getName(), $cookie->getPath(), $cookie->getDomain());
-            } elseif ($newBinding || ($isXsrf && $boundBootstrap)) {
+            } elseif ($newBinding || ($isXsrf && $restoreCsrf && $boundBootstrap)) {
                 // The database enforces the sliding authentication deadline. The browser
                 // keeps both values without requiring ordinary responses to reissue them.
                 $expires = $expireOnClose ? 0 : now()->addDays(self::PERSISTENT_COOKIE_DAYS);

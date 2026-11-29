@@ -854,6 +854,24 @@ it('reissues a missing CSRF cookie for a previously published anonymous session'
     $refreshed = $this->withCookie($sessionCookie, $sessionId)->getJson('/sanctum/csrf-cookie')->assertNoContent();
     expect($refreshed->getCookie($sessionCookie))->toBeNull()
         ->and($refreshed->getCookie('XSRF-TOKEN')?->getValue())->toBe($csrf);
+
+    $observer = DB::build([...config('database.connections.pgsql'), 'name' => 'anonymous-csrf-rotation']);
+    $rotated = false;
+    DB::listen(static function (QueryExecuted $query) use ($observer, $sessionId, &$rotated): void {
+        if (! $rotated && $query->connection !== $observer && str_starts_with($query->sql, 'update "sessions"')
+            && in_array($sessionId, $query->bindings, true)) {
+            $rotated = true;
+            $observer->table('sessions')->where('id', $sessionId)->delete();
+        }
+    });
+    try {
+        $delayedBootstrap = $this->getJson('/sanctum/csrf-cookie')->assertNoContent();
+        expect($rotated)->toBeTrue()
+            ->and($delayedBootstrap->getCookie($sessionCookie))->toBeNull()
+            ->and($delayedBootstrap->getCookie('XSRF-TOKEN', false))->toBeNull();
+    } finally {
+        $observer->disconnect();
+    }
 });
 
 it('rolls back credential rotation if the audit chain is writing in another database session', function (): void {
