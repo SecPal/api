@@ -32,6 +32,12 @@ final class TenantMembershipRepository
         return TenantMembership::query()->where('tenant_id', $tenantId)->whereKey($membershipId)->first();
     }
 
+    /** @return Collection<int, TenantMembership> */
+    public function forUser(string $userId): Collection
+    {
+        return TenantMembership::query()->where('user_id', $userId)->orderBy('id')->get();
+    }
+
     public function setEmployee(int $tenantId, string $userId, ?TenantMembership $membership, ?string $employeeId): TenantMembership
     {
         $membership ??= new TenantMembership;
@@ -49,9 +55,20 @@ final class TenantMembershipRepository
         $membership->forceFill(['is_suspended' => $suspended])->save();
     }
 
-    public function project(TenantMembership $membership, TenantMembershipState $state, ?CarbonImmutable $boundary): TenantMembership
-    {
-        $membership->forceFill(['state' => $state, 'next_boundary_at' => $boundary, 'basis_dirty' => false])->save();
+    public function project(
+        TenantMembership $membership,
+        TenantMembershipState $state,
+        ?CarbonImmutable $boundary,
+        ?CarbonImmutable $authorityUntil,
+        bool $authorityLapsed,
+    ): TenantMembership {
+        $membership->forceFill([
+            'state' => $state,
+            'next_boundary_at' => $boundary,
+            'authority_until' => $authorityUntil,
+            'authority_generation' => $membership->authority_generation + (int) $authorityLapsed,
+            'basis_dirty' => false,
+        ])->save();
 
         return $membership;
     }

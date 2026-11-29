@@ -23,6 +23,7 @@ use App\Models\PasskeyCredential;
 use App\Models\User;
 use App\SecurityEvents\SecurityEventName;
 use App\Services\ActivityLogService;
+use App\Services\GlobalIdentity\AccountLifecycleFence;
 use App\Services\GlobalIdentity\GlobalIdentityAccounts;
 use App\Services\GlobalIdentity\GlobalIdentityOperationType;
 use App\Services\GlobalIdentity\IdentityLifecycle;
@@ -252,9 +253,7 @@ class AuthController extends Controller
 
         $usesSessionAuthentication = ! ($user->currentAccessToken() instanceof PersonalAccessToken);
 
-        DB::transaction(function () use ($user) {
-            $this->activityLogService->logLogoutAll($user);
-
+        app(AccountLifecycleFence::class)->run([$user->id], function () use ($user): void {
             $user->tokens()->delete();
 
             DB::table('sessions')
@@ -262,6 +261,7 @@ class AuthController extends Controller
                 ->delete();
 
             $user->forceFill(['remember_token' => null])->save();
+            $this->activityLogService->logLogoutAll($user);
         });
 
         if ($usesSessionAuthentication) {

@@ -13,6 +13,7 @@ use App\Models\Employment\EmploymentPeriodEnd;
 use App\Models\Employment\EmploymentTermsVersion;
 use DateTimeInterface;
 use Illuminate\Database\DeadlockException;
+use Illuminate\Database\Eloquent\Builder as EloquentBuilder;
 use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\ModelNotFoundException;
@@ -156,8 +157,29 @@ final class EmploymentRepository
             return ['current' => null, 'future' => null];
         }
 
+        $periods = $this->basisQuery($tenantId, $employeeId, $at)->limit(2)->get();
+        $first = $periods->first();
+        if ($first !== null && $first->valid_from <= $at) {
+            return ['current' => $first, 'future' => $periods->get(1)];
+        }
+
+        return ['current' => null, 'future' => $first];
+    }
+
+    /** @return iterable<EmploymentPeriod> */
+    public function basisPeriods(int $tenantId, string $employeeId, DateTimeInterface $at): iterable
+    {
+        if (Str::isUuid($employeeId)) {
+            yield from $this->basisQuery($tenantId, $employeeId, $at)->cursor();
+        }
+    }
+
+    /** @return EloquentBuilder<EmploymentPeriod> */
+    private function basisQuery(int $tenantId, string $employeeId, DateTimeInterface $at): EloquentBuilder
+    {
         $instant = $at->format('Y-m-d H:i:s.uP');
-        $periods = EmploymentPeriod::query()
+
+        return EmploymentPeriod::query()
             ->where('tenant_id', $tenantId)
             ->where('employee_id', $employeeId)
             ->where(static function ($query) use ($instant): void {
@@ -173,15 +195,7 @@ final class EmploymentRepository
                     ->whereColumn('employment_terms_versions.employment_period_id', 'employment_periods.id')
                     ->whereColumn('employment_terms_versions.effective_from', 'employment_periods.valid_from');
             })
-            ->orderBy('valid_from')
-            ->limit(2)
-            ->get();
-        $first = $periods->first();
-        if ($first !== null && $first->valid_from <= $at) {
-            return ['current' => $first, 'future' => $periods->get(1)];
-        }
-
-        return ['current' => null, 'future' => $first];
+            ->orderBy('valid_from');
     }
 
     /** @param class-string<Model> $model */

@@ -37,8 +37,8 @@ beforeEach(function (): void {
 
     TenantKey::setKekPath($this->sourcePath);
     app()->instance(TenantKekReference::class, $this->source);
-    $this->first = app(TenantProvisioner::class)->create();
-    $this->second = app(TenantProvisioner::class)->create();
+    $this->first = app(TenantProvisioner::class)->create('First tenant');
+    $this->second = app(TenantProvisioner::class)->create('Second tenant');
     $this->person = Person::factory()->create([
         'tenant_id' => $this->first->tenant_id,
         'email_plain' => 'synthetic@example.test',
@@ -410,7 +410,7 @@ function tenantKekWorker(
             }
             exit(1);
         }
-        exit($app->make(App\Services\TenantProvisioner::class)->create()->kek_generation === 2 ? 0 : 1);
+        exit($app->make(App\Services\TenantProvisioner::class)->create('Concurrent tenant')->kek_generation === 2 ? 0 : 1);
         PHP;
 
     $arguments = [PHP_BINARY, '-r', $code, $operation, (string) $tenant];

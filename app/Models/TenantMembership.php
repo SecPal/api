@@ -23,6 +23,8 @@ use Illuminate\Database\Eloquent\Model;
  * @property bool $is_suspended
  * @property bool $basis_dirty
  * @property CarbonImmutable|null $next_boundary_at
+ * @property CarbonImmutable|null $authority_until
+ * @property int $authority_generation
  */
 final class TenantMembership extends Model
 {
@@ -40,6 +42,8 @@ final class TenantMembership extends Model
             'is_suspended' => 'boolean',
             'basis_dirty' => 'boolean',
             'next_boundary_at' => 'immutable_datetime',
+            'authority_until' => 'immutable_datetime',
+            'authority_generation' => 'integer',
         ];
     }
 }

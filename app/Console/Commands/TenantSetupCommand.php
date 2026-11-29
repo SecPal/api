@@ -10,12 +10,13 @@ namespace App\Console\Commands;
 
 use App\Services\TenantProvisioner;
 use Illuminate\Console\Command;
+use InvalidArgumentException;
 use Throwable;
 
 class TenantSetupCommand extends Command
 {
     /** @var string */
-    protected $signature = 'tenant:setup';
+    protected $signature = 'tenant:setup {--name= : Display name for the first Tenant}';
 
     /** @var string */
     protected $description = 'Set up the first tenant with externally provisioned KEK material';
@@ -25,7 +26,8 @@ class TenantSetupCommand extends Command
         $this->info('SecPal Tenant Key Setup');
 
         try {
-            $tenantKey = $provisioner->setup();
+            $name = $this->option('name');
+            $tenantKey = $provisioner->setup(is_string($name) ? $name : null);
             if ($tenantKey === null) {
                 $this->info('Tenant key already exists.');
 
@@ -38,6 +40,10 @@ class TenantSetupCommand extends Command
             $this->comment('Verify setup with: php artisan app:validate-setup');
 
             return Command::SUCCESS;
+        } catch (InvalidArgumentException) {
+            $this->error('Specify a nonempty Tenant display name with --name for first setup.');
+
+            return Command::FAILURE;
         } catch (Throwable) {
             $this->error('Tenant setup failed. Verify the database and the externally provided Tenant KEK generation.');
 

@@ -64,7 +64,7 @@ class GenerateKekCommand extends Command
             $this->line('   TENANT_KEK_GENERATION=1');
             $this->line('   TENANT_KEK_FINGERPRINT='.hash_file('sha256', $kekPath));
             $this->comment('Next step:');
-            $this->line('   php artisan tenant:setup');
+            $this->line('   php artisan tenant:setup --name="Your tenant name"');
 
             return Command::SUCCESS;
         } catch (\RuntimeException $e) {

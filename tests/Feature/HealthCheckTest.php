@@ -111,7 +111,7 @@ describe('Health Check Endpoints', function () {
         it('rejects an incomplete or unauthenticated tenant key inventory', function (): void {
             seedTenantKeyPresence();
             app(RuntimeHeartbeatService::class)->recordSchedulerHeartbeat();
-            $incomplete = App\Models\Tenant::query()->create();
+            $incomplete = App\Models\Tenant::query()->create(['name' => 'Unprovisioned tenant']);
 
             $this->getJson('/health/ready')->assertServiceUnavailable();
             $incomplete->delete();

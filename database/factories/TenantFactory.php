@@ -17,7 +17,7 @@ final class TenantFactory extends Factory
 {
     public function definition(): array
     {
-        return [];
+        return ['name' => fake()->company()];
     }
 
     public function configure(): static

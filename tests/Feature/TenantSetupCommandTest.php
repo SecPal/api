@@ -40,6 +40,28 @@ afterEach(function (): void {
 });
 
 describe('tenant:setup Command', function () {
+    test('first setup requires a display name and persists it without making it an identifier', function (): void {
+        TenantKey::generateKek();
+
+        $this->artisan('tenant:setup')->assertFailed();
+        expect(Tenant::query()->exists())->toBeFalse();
+        expect(TenantKey::query()->exists())->toBeFalse();
+
+        $this->artisan('tenant:setup', ['--name' => '  North Security  '])->assertSuccessful();
+        $this->artisan('keys:generate-tenant', ['--name' => 'North Security'])->assertSuccessful();
+
+        $tenants = Tenant::query()->orderBy('id')->get();
+        expect($tenants->pluck('name')->all())->toBe(['North Security', 'North Security'])
+            ->and($tenants[0]->id)->not->toBe($tenants[1]->id)
+            ->and(TenantKey::query()->count())->toBe(2);
+        $this->artisan('tenant:setup')->assertSuccessful();
+    });
+
+    test('rejects a visually blank display name at the Tenant storage boundary', function (): void {
+        expect(fn () => DB::transaction(fn () => Tenant::query()->create(['name' => "\u{200B}\u{FEFF}"])))
+            ->toThrow(Illuminate\Database\QueryException::class, 'tenants_name_not_blank');
+    });
+
     test('bootstrap clears pre-existing tenant key state', function (): void {
         TenantKey::generateKek();
         TenantKey::factory()->create();
@@ -59,7 +81,7 @@ describe('tenant:setup Command', function () {
 
     test('rejects an incomplete tenant inventory during setup', function (): void {
         TenantKey::generateKek();
-        $incomplete = Tenant::query()->create();
+        $incomplete = Tenant::query()->create(['name' => 'Unprovisioned tenant']);
 
         $this->artisan('tenant:setup')->assertFailed();
         expect(Tenant::query()->sole()->id)->toBe($incomplete->id)
@@ -72,8 +94,8 @@ describe('tenant:setup Command', function () {
         TenantKey::query()->delete();
         Tenant::query()->delete();
 
-        $this->artisan('tenant:setup')->assertFailed();
-        $this->artisan('keys:generate-tenant')->assertFailed();
+        $this->artisan('tenant:setup', ['--name' => 'Test tenant'])->assertFailed();
+        $this->artisan('keys:generate-tenant', ['--name' => 'Test tenant'])->assertFailed();
 
         expect(Tenant::query()->exists())->toBeFalse()
             ->and(DB::table('tenant_kek_state')->count())->toBe(1);
@@ -86,7 +108,7 @@ describe('tenant:setup Command', function () {
         // Store count before command
         $countBefore = TenantKey::count();
 
-        $this->artisan('tenant:setup')
+        $this->artisan('tenant:setup', ['--name' => 'Test tenant'])
             ->expectsOutput('SecPal Tenant Key Setup')
             ->expectsOutput('Tenant key setup complete!')
             ->expectsOutputToContain('php artisan app:validate-setup')
@@ -107,7 +129,7 @@ describe('tenant:setup Command', function () {
 
         $countBefore = TenantKey::count();
 
-        $this->artisan('tenant:setup')
+        $this->artisan('tenant:setup', ['--name' => 'Test tenant'])
             ->expectsOutput('SecPal Tenant Key Setup')
             ->expectsOutputToContain('externally provided Tenant KEK generation')
             ->assertExitCode(1);
@@ -142,7 +164,7 @@ describe('tenant:setup Command', function () {
 
         $countBefore = TenantKey::count();
 
-        $this->artisan('tenant:setup')
+        $this->artisan('tenant:setup', ['--name' => 'Test tenant'])
             ->expectsOutputToContain('externally provided Tenant KEK generation')
             ->assertExitCode(1);
 
@@ -155,7 +177,7 @@ describe('tenant:setup Command', function () {
 
         $countBefore = TenantKey::count();
 
-        $this->artisan('tenant:setup')
+        $this->artisan('tenant:setup', ['--name' => 'Test tenant'])
             ->expectsOutputToContain('externally provided Tenant KEK generation')
             ->assertExitCode(1);
 
@@ -165,7 +187,7 @@ describe('tenant:setup Command', function () {
     test('generated keys can be unwrapped successfully', function (): void {
         TenantKey::generateKek();
 
-        $this->artisan('tenant:setup')->assertExitCode(0);
+        $this->artisan('tenant:setup', ['--name' => 'Test tenant'])->assertExitCode(0);
 
         $tenantKey = TenantKey::latest()->first();
 
@@ -185,7 +207,7 @@ describe('tenant:setup Command', function () {
 
         // Capture output
         $output = '';
-        $this->artisan('tenant:setup', [], function ($line) use (&$output) {
+        $this->artisan('tenant:setup', ['--name' => 'Test tenant'], function ($line) use (&$output) {
             $output .= $line;
         })->assertExitCode(0);
 
@@ -202,7 +224,7 @@ describe('tenant:setup Command', function () {
     test('creates valid database records', function (): void {
         TenantKey::generateKek();
 
-        $this->artisan('tenant:setup')->assertExitCode(0);
+        $this->artisan('tenant:setup', ['--name' => 'Test tenant'])->assertExitCode(0);
 
         $tenantKey = TenantKey::latest()->first();
 
@@ -235,7 +257,7 @@ describe('tenant:setup Command', function () {
         $countBefore = TenantKey::count();
 
         // Command will fail when trying to load corrupted KEK
-        $this->artisan('tenant:setup')
+        $this->artisan('tenant:setup', ['--name' => 'Test tenant'])
             ->expectsOutputToContain('externally provided Tenant KEK generation')
             ->assertExitCode(1);
 
@@ -268,7 +290,7 @@ describe('tenant:setup Command', function () {
         expect(file_exists($kekPath))->toBeTrue();
         expect(is_readable($kekPath))->toBeTrue();
 
-        $this->artisan('tenant:setup')
+        $this->artisan('tenant:setup', ['--name' => 'Test tenant'])
             ->assertExitCode(0);
     });
 

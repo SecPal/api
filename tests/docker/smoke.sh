@@ -287,7 +287,7 @@ run_api php artisan identity:bootstrap smoke 1 --force --no-interaction >/dev/nu
 operation='global-identity-root-ownership-and-access'
 run_api php -r 'exit(posix_geteuid() === 10001 && posix_getegid() === 10001 && is_readable("/run/secpal/identity/smoke.1.key") && ! is_writable("/run/secpal/identity") ? 0 : 1);'
 operation='tenant-key-setup'
-run_api php artisan tenant:setup >/dev/null
+run_api php artisan tenant:setup --name='SecPal runtime smoke tenant' >/dev/null
 # Drain scheduled work before creating audit rows. This exercises the real
 # worker without sending the synthetic audit batch to external calendars.
 settle_scheduled_work
