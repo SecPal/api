@@ -129,6 +129,33 @@ it('runs the operation through the database queue after commit with injected ada
         ->and(DB::table('jobs')->where('queue', $name)->exists())->toBeFalse();
 });
 
+it('locks the bound account before the operation row for delivery and consumption', function (): void {
+    $user = App\Models\User::factory()->create();
+    $service = app(GlobalIdentityOperationService::class);
+    $context = new GlobalIdentityOperationContext(Operation::PasswordReset, (string) Str::uuid7(), $user->id, $user->email_version);
+    $service->create($context, now()->toImmutable()->addHour());
+    $observer = DB::build([...config('database.connections.pgsql'), 'name' => 'identity-delivery-lock-order']);
+    $observedFences = [];
+    DB::listen(static function (Illuminate\Database\Events\QueryExecuted $query) use ($observer, $context, &$observedFences): void {
+        if ($query->connection === $observer || ! str_contains($query->sql, '"global_identity_operations"')
+            || ! str_contains($query->sql, 'for update') || ! in_array($context->id, $query->bindings, true)) {
+            return;
+        }
+        $observedFences[] = $observer->scalar('SELECT NOT pg_try_advisory_xact_lock(hashtextextended(?, 0))', [
+            'global-identity-operation:'.$context->userId,
+        ]);
+    });
+    try {
+        $claim = $service->claim($context->id, 'fixture');
+        expect($claim)->not->toBeNull()->and($service->commitDispatch($claim))->toBeTrue();
+        $proof = $service->openToken($claim);
+        expect($service->consume($context->id, $proof))->toBeTrue()
+            ->and($observedFences)->toBe([true, true, true]);
+    } finally {
+        $observer->disconnect();
+    }
+});
+
 it('requeues a safely retryable invitation and leaves ambiguous transport outcomes for reconciliation', function (?Outcome $outcome): void {
     app()->instance(GlobalIdentityDeliveryWorker::class, $this->worker);
     $id = (string) Str::uuid7();

@@ -365,8 +365,18 @@ it('keeps invitation HTTP responses neutral and binds acceptance to the actual a
     Auth::forgetGuards();
     $this->withToken($recipient)->postJson($path.'?token='.rawurlencode($token))->assertUnprocessable();
     Auth::forgetGuards();
+    $watchWrongAccount = true;
+    $boundAccountLocked = false;
+    $recipientFence = 'global-identity-operation:'.$this->secondUser->id;
+    DB::listen(static function (QueryExecuted $query) use ($recipientFence, &$watchWrongAccount, &$boundAccountLocked): void {
+        if ($watchWrongAccount && in_array($recipientFence, $query->bindings, true)) {
+            $boundAccountLocked = true;
+        }
+    });
     $this->withToken($issuer)->postJson($path, ['token' => $token])
         ->assertConflict()->assertExactJson(['message' => 'Invitation is unavailable.']);
+    $watchWrongAccount = false;
+    expect($boundAccountLocked)->toBeFalse();
     Auth::forgetGuards();
     $this->withToken($recipient)->postJson($path, ['token' => $token])->assertNoContent();
     Auth::forgetGuards();
@@ -527,6 +537,341 @@ it('binds a known invitee delivery attempt to the same live email version', func
         expect($fresh)->not->toBeNull()->and($operations->commitDispatch($fresh))->toBeTrue();
     }
 })->with(['before the original transport commitment' => false, 'before an idempotent replay' => true]);
+
+it('revokes the ended credential context and deletes the global User only after the last Tenant basis', function (string $ending): void {
+    app(MembershipContextSchema::class)->apply();
+    app(App\Services\MembershipContext\FunctionalUserSchema::class)->apply();
+    $memberships = app(TenantMembershipService::class);
+    $user = $this->user;
+    $first = $this->membership;
+    $later = $memberships->link($this->other->id, $user->id, null);
+    $earlierEnd = $this->at->addHour();
+    $laterEnd = $this->at->addHours(2);
+    accessFixtureAuthority($first, ['employees.read'], AccessScope::tenant(), $this->at, $earlierEnd);
+    accessFixtureAuthority($later, ['employees.read'], AccessScope::tenant(), $this->at, $laterEnd);
+    expect($memberships->reconcile($first->tenant_id, $user->id)->state->value)->toBe('active')
+        ->and($memberships->reconcile($later->tenant_id, $user->id)->state->value)->toBe('active');
+
+    $credentials = app(App\Repositories\CredentialMembershipRepository::class);
+    $firstToken = $user->issueApiToken('first-basis')->accessToken;
+    $laterToken = $user->issueApiToken('later-basis')->accessToken;
+    $credentials->bindToken($firstToken, $first->id);
+    $credentials->bindToken($laterToken, $later->id);
+    $firstSession = Str::random(40);
+    $laterSession = Str::random(40);
+    foreach ([$firstSession => $first->id, $laterSession => $later->id] as $session => $membership) {
+        DB::table('sessions')->insert([
+            'id' => $session, 'user_id' => $user->id, 'payload' => 'synthetic-session', 'last_activity' => now()->timestamp,
+        ]);
+        $credentials->bindSession($session, $user->id, $membership);
+    }
+
+    $this->travelTo($earlierEnd);
+    $memberships->reconcileDue();
+    expect($first->fresh()->state->value)->toBe('ended')
+        ->and($later->fresh()->state->value)->toBe('active')
+        ->and(User::query()->whereKey($user->id)->exists())->toBeTrue()
+        ->and(DB::table('sessions')->where('id', $firstSession)->value('membership_generation'))->toBeNull()
+        ->and($firstToken->fresh()->getAttribute('membership_generation'))->toBeNull()
+        ->and(DB::table('sessions')->where('id', $laterSession)->value('membership_id'))->toBe($later->id)
+        ->and($credentials->tokenBinding($laterToken->fresh())['membership_id'])->toBe($later->id);
+
+    if ($ending === 'revocation') {
+        $memberships->change($later->tenant_id, $user->id, static function (TenantMembership $current): void {
+            DB::table('access_assignments')->where('membership_id', $current->id)->update(['revoked_at' => now()]);
+        });
+    } else {
+        $this->travelTo($laterEnd);
+        if ($ending === 'read before timer') {
+            expect($memberships->reconcile($later->tenant_id, $user->id)->state->value)->toBe('ended');
+        }
+        $this->artisan('tenant:reconcile-memberships')->assertSuccessful();
+    }
+    expect(User::query()->whereKey($user->id)->exists())->toBeFalse()
+        ->and($first->fresh()->user_id)->toBeNull()
+        ->and($later->fresh()->user_id)->toBeNull()
+        ->and($user->tokens()->exists())->toBeFalse()
+        ->and(DB::table('sessions')->where('user_id', $user->id)->exists())->toBeFalse();
+})->with(['timer expiry', 'read before timer', 'revocation']);
+
+it('retains the personnel record and rejects a stale MFA write after account teardown', function (): void {
+    $user = $this->user;
+    $employee = $this->employee;
+    $member = $this->membership;
+    app(App\Services\MembershipContext\FunctionalUserSchema::class)->apply();
+    accessFixtureAuthority($member, ['employees.read'], AccessScope::tenant(), $this->at, null);
+    $memberships = app(TenantMembershipService::class);
+    $memberships->link($member->tenant_id, $user->id, $employee->id);
+    $memberships->change($member->tenant_id, $user->id, static function (TenantMembership $current): void {
+        DB::table('access_assignments')->where('membership_id', $current->id)->update(['revoked_at' => now()]);
+    });
+
+    expect(User::query()->whereKey($user->id)->exists())->toBeFalse()
+        ->and($member->fresh()->employee_id)->toBe($employee->id)
+        ->and(Employee::query()->whereKey($employee->id)->exists())->toBeTrue();
+    expect(fn () => $user->createTwoFactorAuth())->toThrow(QueryException::class, '23503');
+    expect($user->twoFactorAuth()->exists())->toBeFalse()
+        ->and(Schema::hasColumn('employees', 'user_id'))->toBeFalse();
+});
+
+it('rolls back all credentials and delivery state before retrying teardown with personnel history intact', function (): void {
+    app(MembershipContextSchema::class)->apply();
+    app(App\Services\Invitations\TenantInvitationSchema::class)->apply();
+    app(App\Services\MembershipContext\FunctionalUserSchema::class)->apply();
+    Illuminate\Support\Facades\Queue::fake([App\Jobs\DeliverGlobalIdentityOperation::class]);
+    $user = $this->user;
+    $member = $this->membership;
+    $employee = $this->employee;
+    $scope = AccessScope::tenant();
+    $memberships = app(TenantMembershipService::class);
+    $grant = accessFixtureAssignment($member, 'employees.read', $this->at, null);
+    accessFixtureTarget($member, $grant, $scope);
+    $memberships->link($member->tenant_id, $user->id, $employee->id);
+    $document = EmployeeDocument::factory()->contract()->create(['employee_id' => $employee->id, 'uploaded_by' => $user->id]);
+    $employment = app(EmploymentService::class);
+    $period = $employment->start($member->tenant_id, $employee->id, $this->at->subDay(), null, $document->id, ['contract_type' => 'full_time']);
+    $employment->end($member->tenant_id, $period->id, $this->at, $document->id);
+    $user->createTwoFactorAuth();
+    $passkey = App\Models\PasskeyCredential::factory()->create(['user_id' => $user->id]);
+    $token = $user->issueApiToken('rollback-identity')->accessToken;
+    foreach ([$this->tenant->id, $this->other->id] as $tenantId) {
+        App\Models\PushDeviceRegistration::query()->create([
+            'tenant_id' => $tenantId, 'user_id' => $user->id, 'installation_id' => (string) Str::uuid7(),
+            'platform' => 'android', 'provider' => 'fcm', 'device_name' => 'Synthetic personal device',
+            'push_token_plain' => 'synthetic-push-registration-'.Str::random(32), 'last_lifecycle_event' => 'registered',
+            'package_name' => 'app.secpal', 'bootstrap_version' => 'v1', 'schema_version' => 4, 'push_metadata_revision' => 3,
+        ]);
+    }
+    $devices = App\Models\PushDeviceRegistration::query()->where('user_id', $user->id);
+
+    $issuer = $this->recipient;
+    accessFixtureAuthority($issuer, ['memberships.invite', AccessPermissionCatalog::ASSIGN_PERMISSION, AccessPermissionCatalog::ASSIGN_SCOPE, 'employees.read'],
+        $scope, $this->at, null);
+    $invitation = app(App\Services\Invitations\TenantInvitationService::class)->delegate($issuer, $user->emailForDisplay(), [
+        AccessAssignmentInput::permission('employees.read', [$scope], $this->at, null),
+    ], $this->at->addHour());
+    $identity = app(App\Services\GlobalIdentity\IdentityLifecycle::class);
+    $identity->request($user, App\Services\GlobalIdentity\GlobalIdentityOperationType::PasswordReset);
+    $identity->request($user, App\Services\GlobalIdentity\GlobalIdentityOperationType::PendingEmailChange, 'future-address@example.test');
+    $operations = App\Models\GlobalIdentityOperation::query()->where('user_id', $user->id);
+    $reservations = DB::table(App\Services\GlobalIdentity\GlobalEmailSchema::RESERVATIONS)
+        ->whereIn('operation_id', $operations->pluck('id'));
+    expect($operations->count())->toBe(3)->and($reservations->exists())->toBeTrue();
+
+    $revoke = fn () => $memberships->change($member->tenant_id, $user->id, static function () use ($grant): void {
+        DB::table('access_assignments')->where('id', $grant)->update(['revoked_at' => now()]);
+    });
+    Illuminate\Support\Facades\Log::spy();
+    expect(fn () => DB::transaction(function () use ($revoke, $user): void {
+        $revoke();
+        expect(User::query()->whereKey($user->id)->exists())->toBeFalse();
+        throw new RuntimeException('Synthetic teardown rollback');
+    }))->toThrow(RuntimeException::class, 'Synthetic teardown rollback');
+    expect(User::query()->whereKey($user->id)->exists())->toBeTrue()
+        ->and($user->twoFactorAuth()->exists())->toBeTrue()
+        ->and($devices->count())->toBe(2)
+        ->and($passkey->fresh())->not->toBeNull()
+        ->and($token->fresh())->not->toBeNull()
+        ->and((clone $operations)->whereNotNull('token_hash')->count())->toBe(3)
+        ->and($reservations->exists())->toBeTrue();
+    Illuminate\Support\Facades\Log::shouldNotHaveReceived('info', ['Global identity deleted after last membership basis.', ['user_id' => $user->id]]);
+
+    $revoke();
+    $memberships->reconcileDue();
+    expect(User::query()->whereKey($user->id)->exists())->toBeFalse()
+        ->and($user->twoFactorAuth()->exists())->toBeFalse()
+        ->and($devices->exists())->toBeFalse()
+        ->and($passkey->fresh())->toBeNull()
+        ->and($token->fresh())->toBeNull()
+        ->and((clone $operations)->where('delivery_state', 'terminal')->whereNull('token_hash')->whereNull('delivery_token_enc')->whereNull('recipient_enc')->count())->toBe(3)
+        ->and($reservations->exists())->toBeFalse()
+        ->and($invitation->fresh()->intended_user_id)->toBeNull()
+        ->and($invitation->fresh()->bound_to_user)->toBeTrue()
+        ->and($document->fresh()->uploaded_by)->toBeNull()
+        ->and($member->fresh()->employee_id)->toBe($employee->id)
+        ->and($employment->endHistory($member->tenant_id, $period->id))->toHaveCount(1);
+    Illuminate\Support\Facades\Log::shouldHaveReceived('info')->with('Global identity deleted after last membership basis.', ['user_id' => $user->id])->once();
+});
+
+it('honors a basis committed by a separate session and fences recreation during teardown', function (): void {
+    app(App\Services\MembershipContext\FunctionalUserSchema::class)->apply();
+    $memberships = app(TenantMembershipService::class);
+    $access = app(AccessAssignmentService::class);
+    $user = $this->user;
+    $ended = $this->membership;
+    $otherTenant = $this->other->id;
+    $next = $memberships->link($otherTenant, $user->id, null);
+    $issuer = $memberships->link($otherTenant, $this->secondUser->id, null);
+    $scope = AccessScope::tenant();
+    $end = $this->at->addHour();
+    accessFixtureAuthority($ended, ['employees.read'], $scope, $this->at, $end);
+    accessFixtureAuthority($issuer, ['employees.read', AccessPermissionCatalog::ASSIGN_PERMISSION, AccessPermissionCatalog::ASSIGN_SCOPE, AccessPermissionCatalog::REVOKE],
+        $scope, $this->at, null);
+    $memberships->reconcile($ended->tenant_id, $user->id);
+    $this->travelTo($end);
+    $observer = DB::build([...config('database.connections.pgsql'), 'name' => 'lifecycle-competing-basis']);
+    $commitments = null;
+    $checking = false;
+    $fenceHeld = false;
+    $grant = fn () => $access->grant($issuer, $next, AccessAssignmentInput::permission('employees.read', [$scope], $end->addDay(), null));
+    DB::listen(static function (QueryExecuted $query) use ($observer, $user, $grant, &$checking, &$commitments, &$fenceHeld): void {
+        if ($query->connection === $observer) {
+            return;
+        }
+        if (! $checking && str_contains($query->sql, '"tenant_memberships"') && str_contains($query->sql, '"basis_dirty" =')
+            && str_starts_with($query->sql, 'select')) {
+            $checking = true;
+            $original = DB::getDefaultConnection();
+            DB::setDefaultConnection($observer->getName());
+            try {
+                $commitments = $grant();
+            } finally {
+                DB::setDefaultConnection($original);
+            }
+        }
+        if (str_starts_with($query->sql, 'delete from "users"') && in_array($user->id, $query->bindings, true)) {
+            $fenceHeld = $observer->scalar('SELECT NOT pg_try_advisory_xact_lock(hashtextextended(?, 0))', [
+                'global-identity-operation:'.$user->id,
+            ]) === true;
+        }
+    });
+    try {
+        $memberships->reconcileDue();
+        expect($commitments)->not->toBeNull()
+            ->and($ended->fresh()->state->value)->toBe('ended')
+            ->and($next->fresh()->state->value)->toBe('planned')
+            ->and(User::query()->whereKey($user->id)->exists())->toBeTrue();
+        expect($access->revoke($issuer, $next, $commitments->id))->toBeTrue()
+            ->and($fenceHeld)->toBeTrue()
+            ->and(User::query()->whereKey($user->id)->exists())->toBeFalse()
+            ->and($grant)->toThrow(AuthorizationException::class);
+    } finally {
+        $observer->disconnect();
+    }
+});
+
+it('retains a suspended account for agreed future rehire, then removes it after the final employment ends', function (): void {
+    app(App\Services\MembershipContext\FunctionalUserSchema::class)->apply();
+    $user = $this->user;
+    $employee = $this->employee;
+    $memberships = app(TenantMembershipService::class);
+    $membership = $memberships->link($employee->tenant_id, $user->id, $employee->id);
+    $evidence = EmployeeDocument::factory()->contract()->create(['employee_id' => $employee->id, 'uploaded_by' => null]);
+    $employment = app(EmploymentService::class);
+    $terms = ['contract_type' => 'full_time'];
+    $firstEnd = $this->at->addDay();
+    $rehire = $this->at->addWeek();
+    $rehireEnd = $rehire->addDay();
+    $first = $employment->start($employee->tenant_id, $employee->id, $this->at, null, $evidence->id, $terms);
+    $employment->end($employee->tenant_id, $first->id, $firstEnd, $evidence->id);
+    $qualifiedFuture = $employment->start($employee->tenant_id, $employee->id, $rehire, $rehireEnd, $evidence->id, $terms);
+    $this->travelTo($firstEnd);
+    expect($memberships->setSuspended($employee->tenant_id, $user->id, true)->state->value)->toBe('suspended')
+        ->and(User::query()->whereKey($user->id)->exists())->toBeTrue()
+        ->and($memberships->setSuspended($employee->tenant_id, $user->id, false)->state->value)->toBe('planned');
+    $memberships->setSuspended($employee->tenant_id, $user->id, true);
+    $this->travelTo($rehireEnd);
+    $memberships->reconcileDue();
+    expect($membership->fresh()->state->value)->toBe('ended')
+        ->and($membership->fresh()->user_id)->toBeNull()
+        ->and(User::query()->whereKey($user->id)->exists())->toBeFalse()
+        ->and($first->fresh()->valid_until?->equalTo($firstEnd))->toBeTrue()
+        ->and($qualifiedFuture->fresh()->valid_until?->equalTo($rehireEnd))->toBeTrue();
+});
+
+it('retires the account after a role loses its last effective permission despite an unscoped assignment', function (): void {
+    app(App\Services\MembershipContext\FunctionalUserSchema::class)->apply();
+    $actor = $this->membership;
+    $recipient = $this->recipient;
+    $role = (string) Str::uuid7();
+    $scope = AccessScope::tenant();
+    DB::table('access_roles')->insert(['id' => $role, 'tenant_id' => $actor->tenant_id, 'name' => 'Synthetic lifecycle role']);
+    DB::table('access_role_permissions')->insert(['role_id' => $role, 'tenant_id' => $actor->tenant_id, 'permission' => 'employees.read']);
+    accessFixtureAuthority($actor, ['employees.read', AccessPermissionCatalog::ASSIGN_ROLE, AccessPermissionCatalog::ASSIGN_SCOPE],
+        $scope, $this->at, null);
+    $unscoped = accessFixtureAssignment($recipient, 'employees.read', $this->at, null);
+    $userId = $recipient->user_id;
+    $assigned = app(AccessAssignmentService::class)->grant($actor, $recipient, AccessAssignmentInput::role($role, [$scope], $this->at, null));
+    expect($recipient->fresh()->state->value)->toBe('active');
+
+    DB::table('access_role_permissions')->where('role_id', $role)->delete();
+    app(TenantMembershipService::class)->reconcileDue();
+    expect($recipient->fresh()->state->value)->toBe('ended')
+        ->and($recipient->fresh()->user_id)->toBeNull()
+        ->and(User::query()->whereKey($userId)->exists())->toBeFalse()
+        ->and($assigned->fresh())->not->toBeNull()
+        ->and(DB::table('access_assignments')->where('id', $unscoped)->exists())->toBeTrue();
+});
+
+it('preserves the User when only staged membership links have ended before the cutover', function (): void {
+    $member = $this->membership;
+    $expires = $this->at->addHour();
+    accessFixtureAuthority($member, ['employees.read'], AccessScope::tenant(), $this->at, $expires);
+    $memberships = app(TenantMembershipService::class);
+    $memberships->reconcile($member->tenant_id, $this->user->id);
+    $this->travelTo($expires);
+    $memberships->reconcileDue();
+
+    expect($member->fresh()->state->value)->toBe('ended')
+        ->and(User::query()->whereKey($this->user->id)->exists())->toBeTrue();
+});
+
+it('audits self-revocation and keeps a repeated last-assignment revocation neutral', function (bool $self): void {
+    app(App\Services\MembershipContext\FunctionalUserSchema::class)->apply();
+    $recipient = $this->recipient;
+    $actor = $self ? $recipient : $this->membership;
+    $scope = AccessScope::tenant();
+    if (! $self) {
+        accessFixtureAuthority($actor, [AccessPermissionCatalog::REVOKE], $scope, $this->at, null);
+    }
+    $assignment = accessFixtureAssignment($recipient, AccessPermissionCatalog::REVOKE, $this->at, null);
+    accessFixtureTarget($recipient, $assignment, $scope);
+    $savedActorId = $actor->user_id;
+    $access = app(AccessAssignmentService::class);
+    expect($access->revoke($actor, $recipient, $assignment))->toBeTrue()
+        ->and($recipient->fresh()->user_id)->toBeNull();
+    if (! $self) {
+        expect($access->revoke($actor, $recipient, $assignment))->toBeFalse()
+            ->and($access->revoke($actor, $recipient->fresh(), $assignment))->toBeFalse();
+    }
+    $audit = DB::table('activity_log')->where('subject_id', $assignment)->where('event', 'access_assignment.revoked')->sole();
+    expect($audit->causer_id)->toBe($savedActorId);
+})->with(['self-revocation' => true, 'authorized repeat by another member' => false]);
+
+it('rejects stale enrollment without leaving orphaned MFA before cutover', function (): void {
+    $user = $this->user;
+    $user->deleteOrFail();
+    expect(fn () => app(App\Services\MfaService::class)->prepareEnrollment($user))->toThrow(Illuminate\Database\Eloquent\ModelNotFoundException::class);
+    expect($user->twoFactorAuth()->exists())->toBeFalse();
+});
+
+it('holds the deletion fence before writing MFA on the active baseline', function (): void {
+    $user = $this->user;
+    $observer = DB::build([...config('database.connections.pgsql'), 'name' => 'mfa-enrollment-fence']);
+    $fenceHeld = null;
+    DB::listen(static function (QueryExecuted $query) use ($observer, $user, &$fenceHeld): void {
+        if ($query->connection !== $observer && str_starts_with($query->sql, 'insert into "two_factor_authentications"')) {
+            $fenceHeld = $observer->scalar('SELECT NOT pg_try_advisory_xact_lock(hashtextextended(?, 0))', [
+                'global-identity-operation:'.$user->id,
+            ]);
+        }
+    });
+    try {
+        app(App\Services\MfaService::class)->prepareEnrollment($user);
+        expect($fenceHeld)->toBeTrue()->and($user->hasPendingTwoFactorEnrollment())->toBeTrue();
+    } finally {
+        $observer->disconnect();
+    }
+});
+
+it('denies MFA enrollment from authentication predating a committed credential change', function (): void {
+    $user = $this->user;
+    $current = User::query()->findOrFail($user->id);
+    $current->forceFill(['password' => Illuminate\Support\Facades\Hash::make('Synthetic-Changed-Password-247!')])->saveOrFail();
+
+    expect(fn () => app(App\Services\MfaService::class)->prepareEnrollment($user))->toThrow(AuthenticationException::class)
+        ->and($current->twoFactorAuth()->exists())->toBeFalse();
+});
 
 function accessFixtureAssignment(TenantMembership $membership, string $right, CarbonImmutable $from, ?CarbonImmutable $until): string
 {

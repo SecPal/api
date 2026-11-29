@@ -109,7 +109,7 @@ final readonly class IdentityLifecycle
     {
         $this->operations->forAccount($userId, fn () => $this->invalidate(
             $userId,
-            [GlobalIdentityOperationType::PasswordReset, GlobalIdentityOperationType::EmailVerification, GlobalIdentityOperationType::PendingEmailChange],
+            GlobalIdentityOperationType::cases(),
             GlobalIdentityTerminalReason::Revoked,
         ));
     }
@@ -122,7 +122,11 @@ final readonly class IdentityLifecycle
                 return;
             }
 
-            $this->revokeForDeletedAccount($user->id);
+            $this->invalidate(
+                $user->id,
+                [GlobalIdentityOperationType::PasswordReset, GlobalIdentityOperationType::EmailVerification, GlobalIdentityOperationType::PendingEmailChange],
+                GlobalIdentityTerminalReason::Revoked,
+            );
             $operationId = (string) Str::uuid();
             $this->accounts->withLookupVersions(function (GlobalEmailLookupVersions $versions) use ($user, $expected, $operationId, $address): void {
                 $this->email->reserve($operationId, $address, $versions);
