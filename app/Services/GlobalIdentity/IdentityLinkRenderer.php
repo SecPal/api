@@ -7,7 +7,6 @@ declare(strict_types=1);
 
 namespace App\Services\GlobalIdentity;
 
-use App\Exceptions\GlobalIdentityKeyException;
 use SensitiveParameter;
 
 final class IdentityLinkRenderer implements GlobalIdentityDeliveryRenderer
@@ -18,7 +17,7 @@ final class IdentityLinkRenderer implements GlobalIdentityDeliveryRenderer
             GlobalIdentityOperationType::PasswordReset => '/reset-password',
             GlobalIdentityOperationType::EmailVerification => '/verify-email',
             GlobalIdentityOperationType::PendingEmailChange => '/verify-email-change',
-            GlobalIdentityOperationType::Invitation => throw new GlobalIdentityKeyException('No invitation renderer is active.'),
+            GlobalIdentityOperationType::Invitation => '/invitations/accept',
         };
         $url = rtrim(config()->string('app.frontend_url'), '/').$path.'#'.http_build_query([
             'operationId' => $operation->id,

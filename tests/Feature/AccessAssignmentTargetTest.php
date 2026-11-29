@@ -105,6 +105,419 @@ afterEach(function (): void {
     DB::statement('DROP SCHEMA '.$this->schema.' CASCADE');
 });
 
+it('stores only tenant-bound invitation plans before an operation is accepted', function (): void {
+    app(App\Services\Invitations\TenantInvitationSchema::class)->apply();
+    $invitation = [
+        'id' => (string) Str::uuid7(),
+        'tenant_id' => $this->tenant->id,
+        'inviter_membership_id' => $this->membership->id,
+        'grants' => json_encode([['permission' => 'employees.read']], JSON_THROW_ON_ERROR),
+        'created_at' => $this->at,
+        'expires_at' => $this->at->addDay(),
+    ];
+    DB::table('tenant_invitations')->insert($invitation);
+
+    expect(DB::table('tenant_invitations')->where('id', $invitation['id'])->exists())->toBeTrue()
+        ->and(DB::table('access_assignments')->exists())->toBeFalse()
+        ->and(Schema::hasColumn('tenant_invitations', 'email'))->toBeFalse()
+        ->and(Schema::hasColumn('tenant_invitations', 'token'))->toBeFalse();
+    expect(fn () => DB::table('tenant_invitations')->where('id', $invitation['id'])->update([
+        'grants' => json_encode([['permission' => 'employees.delete']], JSON_THROW_ON_ERROR),
+    ]))->toThrow(QueryException::class, 'invitation approval is immutable');
+    expect(fn () => DB::table('tenant_invitations')->insert([
+        ...$invitation, 'id' => (string) Str::uuid7(), 'tenant_id' => $this->other->id,
+    ]))->toThrow(QueryException::class, 'tenant_invitations_inviter_foreign');
+});
+
+it('provisions a named tenant and one initial invitation only with the exact deployment approval', function (): void {
+    $this->artisan('migrate:rollback', [
+        '--force' => true,
+        '--path' => ['database/migrations/2026_11_29_041800_add_invitation_delivery_state.php'],
+    ])->assertSuccessful();
+    expect(Schema::hasColumn('global_identity_operations', 'delivery_enqueued'))->toBeFalse()
+        ->and(Schema::hasColumn('global_identity_operations', 'delivery_recipient_email_version'))->toBeFalse();
+    $this->artisan('migrate', ['--force' => true])->assertSuccessful();
+    app(App\Services\Invitations\TenantInvitationSchema::class)->apply();
+    $approval = (string) Str::uuid7();
+    $command = ['--approval' => $approval, '--name' => 'Initial Security Tenant'];
+    $initial = Tenant::query()->count();
+
+    $this->artisan('tenant:provision', $command)->assertFailed();
+    expect(Tenant::query()->count())->toBe($initial);
+
+    $plan = new App\Services\Invitations\TenantBootstrapPlan(
+        $approval,
+        'deployment-operator',
+        'Initial Security Tenant',
+        'initial@example.test',
+        $this->at->addHour(),
+        [AccessAssignmentInput::permission('memberships.invite', [AccessScope::tenant()], $this->at, null)],
+    );
+    $authority = new class($plan) implements App\Contracts\TenantBootstrapAuthority
+    {
+        public function __construct(private App\Services\Invitations\TenantBootstrapPlan $plan) {}
+
+        public function approvedPlan(string $approvalId): App\Services\Invitations\TenantBootstrapPlan
+        {
+            return $this->plan;
+        }
+    };
+    app()->instance(App\Contracts\TenantBootstrapAuthority::class, $authority);
+    $this->artisan('tenant:provision', [...$command, '--name' => 'Different name'])->assertFailed();
+    $dispatcher = app(Illuminate\Contracts\Bus\Dispatcher::class);
+    $failingPublisher = Mockery::mock($dispatcher);
+    $failingPublisher->shouldReceive('dispatch')->with(Mockery::type(App\Jobs\DeliverGlobalIdentityOperation::class))
+        ->once()->andReturnUsing(static function (App\Jobs\DeliverGlobalIdentityOperation $job) use ($dispatcher): never {
+            $dispatcher->dispatch($job->onConnection('database'));
+            throw new RuntimeException('Synthetic interruption after queue insertion');
+        });
+    app()->instance(Illuminate\Contracts\Bus\Dispatcher::class, $failingPublisher);
+    try {
+        $this->artisan('tenant:provision', $command)->assertSuccessful();
+    } finally {
+        app()->instance(Illuminate\Contracts\Bus\Dispatcher::class, $dispatcher);
+    }
+    $this->artisan('tenant:provision', $command)->assertFailed();
+
+    $tenant = Tenant::query()->where('name', $plan->name)->sole();
+    $invitation = DB::table('tenant_invitations')->where('tenant_id', $tenant->id)->sole();
+    expect(Tenant::query()->count())->toBe($initial + 1)
+        ->and($tenant->key()->exists())->toBeTrue()
+        ->and($invitation->bootstrap_approval_id)->toBe($approval)
+        ->and($invitation->inviter_membership_id)->toBeNull()
+        ->and(DB::table('tenant_memberships')->where('tenant_id', $tenant->id)->exists())->toBeFalse()
+        ->and(DB::table('access_assignments')->where('tenant_id', $tenant->id)->exists())->toBeFalse()
+        ->and(app(App\Services\GlobalIdentity\GlobalIdentityAccounts::class)->find('initial@example.test'))->toBeNull();
+    $operation = App\Models\GlobalIdentityOperation::query()->findOrFail($invitation->id);
+    expect($operation->recipient_enc)->not->toBeNull();
+    expect(DB::table('jobs')->count())->toBe(0);
+    $operations = app(App\Services\GlobalIdentity\GlobalIdentityOperationService::class);
+    for ($index = 1; $index <= 100; $index++) {
+        $id = '00000000-0000-4000-8000-'.sprintf('%012d', $index);
+        $operations->create(new App\Services\GlobalIdentity\GlobalIdentityOperationContext(
+            App\Services\GlobalIdentity\GlobalIdentityOperationType::Invitation, $id, null, null,
+            invitationId: $id, tenantId: $tenant->id,
+        ), $this->at->addHour(), 'queued@example.test');
+        App\Jobs\DeliverGlobalIdentityOperation::dispatchInvitation($id);
+    }
+    $this->travel(6)->minutes();
+    $this->artisan('identity:expire-operations', ['--dispatch-pending-invitations' => true])->assertSuccessful();
+    $this->artisan('identity:expire-operations', ['--dispatch-pending-invitations' => true])->assertSuccessful();
+    $jobs = DB::table('jobs')->pluck('payload');
+    expect($jobs)->toHaveCount(101)
+        ->and($jobs->filter(fn (string $payload): bool => str_contains($payload, $invitation->id)))->toHaveCount(1);
+});
+
+it('accepts a delegated invitation for a new external User with only the planned access', function (): void {
+    app(App\Services\Invitations\TenantInvitationSchema::class)->apply();
+    app(App\Services\MembershipContext\FunctionalUserSchema::class)->apply();
+    $this->app->bind(
+        App\Services\GlobalIdentity\GlobalIdentityOperationSubject::class,
+        App\Services\Invitations\TenantInvitationOperationSubject::class,
+    );
+    Illuminate\Support\Facades\Queue::fake();
+    $actor = $this->membership;
+    $scope = AccessScope::establishment($this->branch);
+    $ends = $this->at->addDays(2);
+    $grants = [AccessAssignmentInput::permission('employees.read', [$scope], $this->at, $ends)];
+    $recipient = 'external-invite@secpal.dev';
+    $invitations = app(App\Services\Invitations\TenantInvitationService::class);
+    accessFixtureAuthority($actor, ['memberships.invite'], AccessScope::tenant(), $this->at, null);
+
+    expect(fn () => $invitations->delegate($actor, $recipient, $grants, $this->at->addHour()))->toThrow(AuthorizationException::class);
+    accessFixtureAuthority($actor, [AccessPermissionCatalog::ASSIGN_PERMISSION, AccessPermissionCatalog::ASSIGN_SCOPE, 'employees.read'],
+        $scope, $this->at, null);
+    $invite = $invitations->delegate($actor, $recipient, $grants, $this->at->addHour());
+    $accounts = app(App\Services\GlobalIdentity\GlobalIdentityAccounts::class);
+    expect($accounts->find($recipient))->toBeNull();
+    $operation = App\Models\GlobalIdentityOperation::query()->findOrFail($invite->id);
+    $operations = app(App\Services\GlobalIdentity\GlobalIdentityOperationService::class);
+    $token = $operations->openToken($operation);
+    $claim = $operations->claim($invite->id, 'external-test-transport');
+    expect($operations->commitDispatch($claim))->toBeTrue();
+    $operations->recordResult($claim, new App\Services\GlobalIdentity\GlobalIdentityDeliveryResult(
+        App\Services\GlobalIdentity\GlobalIdentityDeliveryOutcome::Accepted,
+    ));
+    expect($operation->refresh()->delivery_token_enc)->toBeNull()
+        ->and($operation->recipient_enc)->not->toBeNull();
+    $password = Illuminate\Support\Facades\Hash::make('synthetic-weak');
+    $registration = new App\Services\Invitations\InvitationRegistration('External colleague', $password);
+    expect($invitations->accept($invite->id, str_repeat('a', 43), null, $registration))->toBeFalse();
+    Illuminate\Support\Facades\Http::assertNothingSent();
+
+    app(TenantMembershipService::class)->change($actor->tenant_id, $this->user->id, static function (TenantMembership $member): void {
+        DB::table('access_assignments')->where('membership_id', $member->id)->where('permission', 'employees.read')
+            ->update(['revoked_at' => now()]);
+    });
+    expect($invitations->accept($invite->id, $token, null, $registration))->toBeFalse()
+        ->and($accounts->find($recipient))->toBeNull()
+        ->and($operation->fresh()->token_hash)->not->toBeNull();
+    accessFixtureAuthority($actor, ['employees.read'], $scope, $this->at, null);
+    $observer = DB::build([...config('database.connections.pgsql'), 'name' => 'concurrent-invitation-acceptance']);
+    $contended = false;
+    DB::listen(static function (QueryExecuted $query) use ($observer, $invite, &$contended): void {
+        if ($contended || $query->connection === $observer || ! str_contains($query->sql, '"global_identity_operations"')
+            || ! str_contains($query->sql, 'for update') || ! in_array($invite->id, $query->bindings, true)) {
+            return;
+        }
+        $contended = true;
+        expect(fn () => $observer->table('global_identity_operations')->where('id', $invite->id)->lock('for update nowait')->first())
+            ->toThrow(QueryException::class, '55P03');
+    });
+    try {
+        expect($invitations->accept($invite->id, $token, null, $registration))->toBeTrue()
+            ->and($contended)->toBeTrue()
+            ->and($invitations->accept($invite->id, $token, null, $registration))->toBeFalse();
+    } finally {
+        $observer->disconnect();
+    }
+    $user = $accounts->find($recipient);
+    expect($user)->toBeInstanceOf(User::class)
+        ->and(array_key_exists('tenant_id', $user->getAttributes()))->toBeFalse()
+        ->and(Illuminate\Support\Facades\Hash::check($password, $user->password))->toBeTrue()
+        ->and(Illuminate\Support\Facades\Hash::check('synthetic-weak', $user->password))->toBeFalse();
+    $membership = app(TenantMembershipService::class)->reconcile($actor->tenant_id, $user->id);
+    $access = app(AccessAssignmentService::class);
+    expect($membership->employee_id)->toBeNull()
+        ->and($access->allows($membership, 'employees.read', $scope))->toBeTrue()
+        ->and($access->allows($membership, 'employees.read', AccessScope::tenant()))->toBeFalse()
+        ->and($access->allows($membership, 'employee.profile.read', AccessScope::linkedEmployee($this->employee->id)))->toBeFalse();
+    $this->travelTo($ends);
+    expect(app(TenantMembershipService::class)->reconcile($actor->tenant_id, $user->id)->state->value)->toBe('ended');
+});
+
+it('keeps invitation HTTP responses neutral and binds acceptance to the actual authenticated account', function (): void {
+    config(['app.frontend_url' => 'https://app.secpal.dev']);
+    $limiter = Illuminate\Support\Facades\RateLimiter::limiter('tenant-invitations');
+    expect($limiter)->not->toBeNull();
+    app(App\Services\Invitations\TenantInvitationSchema::class)->apply();
+    app(App\Services\MembershipContext\FunctionalUserSchema::class)->apply();
+    app(MembershipContextSchema::class)->apply();
+    $this->app->bind(
+        App\Services\GlobalIdentity\GlobalIdentityOperationSubject::class,
+        App\Services\Invitations\TenantInvitationOperationSubject::class,
+    );
+    Route::prefix('v1')->middleware('api')->withoutMiddleware(App\Http\Middleware\InjectTenantId::class)
+        ->group(App\Http\Routes\TenantInvitationRoutes::register(...));
+    Illuminate\Support\Facades\Queue::fake();
+    $actor = $this->membership;
+    $scope = AccessScope::tenant();
+    accessFixtureAuthority($actor, [
+        'memberships.invite', AccessPermissionCatalog::ASSIGN_PERMISSION, AccessPermissionCatalog::ASSIGN_SCOPE, 'employees.read',
+    ], $scope, $this->at, null);
+    $credentials = app(CredentialMembershipService::class);
+    $issuer = $credentials->issueToken($this->user, 'issuer')['token'];
+    $recipient = $credentials->issueToken($this->secondUser, 'recipient')['token'];
+    $grant = [
+        'permission' => 'employees.read',
+        'targets' => [['scope' => 'tenant']],
+        'valid_from' => $this->at->format('Y-m-d\TH:i:s.uP'),
+    ];
+    for ($attempt = 0; $attempt < 5; $attempt++) {
+        Auth::forgetGuards();
+        $this->withToken($recipient)->postJson('/v1/invitations', ['recipient' => $this->secondUser->emailForDisplay(), 'grants' => [$grant]])
+            ->assertForbidden();
+    }
+    Auth::forgetGuards();
+    $this->withToken($issuer)->postJson('/v1/invitations', ['recipient' => $this->secondUser->emailForDisplay(), 'grants' => [$grant]])
+        ->assertAccepted()->assertJsonPath('message', 'Request accepted.')->assertJsonStructure(['message', 'invitation_id']);
+    Auth::forgetGuards();
+    $unregistered = $this->withToken($issuer)->postJson('/v1/invitations', ['recipient' => 'unregistered-invitation@secpal.dev', 'grants' => [$grant]])
+        ->assertAccepted()->assertJsonPath('message', 'Request accepted.')->assertJsonStructure(['message', 'invitation_id']);
+    $revokedId = $unregistered->json('invitation_id');
+    $revokedSource = App\Models\GlobalIdentityOperation::query()->findOrFail($revokedId);
+    $revokedToken = app(App\Services\GlobalIdentity\GlobalIdentityOperationService::class)->openToken($revokedSource);
+    Auth::forgetGuards();
+    $this->withToken($issuer)->deleteJson('/v1/invitations/'.$revokedId)->assertNoContent();
+    expect(app(App\Services\Invitations\TenantInvitationService::class)->accept($revokedId, $revokedToken, null, null))->toBeFalse()
+        ->and($revokedSource->fresh()->terminal_reason)->toBe('revoked');
+
+    $operation = App\Models\GlobalIdentityOperation::query()->where('user_id', $this->secondUser->id)->sole();
+    expect($operation->recipient_enc)->toBeNull();
+    $token = app(App\Services\GlobalIdentity\GlobalIdentityOperationService::class)->openToken($operation);
+    $address = App\Services\GlobalIdentity\GlobalEmailAddress::parse($this->secondUser->emailForDisplay())->transport();
+    $transport = Mockery::mock(App\Services\GlobalIdentity\GlobalIdentityDeliveryTransport::class);
+    $transport->shouldReceive('identity')->andReturn('isolated-invitation-transport');
+    $transport->shouldReceive('acceptsV1Key')->andReturnFalse();
+    $transport->shouldReceive('send')->once()->withArgs(static function (string $recipient, string $message, ?string $key) use ($address, $operation, $token): bool {
+        expect(DB::transactionLevel())->toBe(0)
+            ->and($recipient)->toBe($address)
+            ->and($message)->toContain('https://app.secpal.dev/invitations/accept#operationId='.$operation->id.'&token='.$token)
+            ->and($key)->toBeNull();
+
+        return true;
+    })->andReturn(new App\Services\GlobalIdentity\GlobalIdentityDeliveryResult(App\Services\GlobalIdentity\GlobalIdentityDeliveryOutcome::Accepted));
+    app()->instance(App\Services\GlobalIdentity\GlobalIdentityDeliveryTransport::class, $transport);
+    (new App\Jobs\DeliverGlobalIdentityOperation($operation->id))->handle(app(App\Services\GlobalIdentity\GlobalIdentityDeliveryWorker::class));
+    expect($operation->refresh()->delivery_state->value)->toBe('delivered')->and($operation->delivery_token_enc)->toBeNull();
+
+    $path = '/v1/invitations/'.$operation->id.'/consume';
+    Auth::forgetGuards();
+    $this->withToken($recipient)->postJson($path.'?token='.rawurlencode($token))->assertUnprocessable();
+    Auth::forgetGuards();
+    $this->withToken($issuer)->postJson($path, ['token' => $token])
+        ->assertConflict()->assertExactJson(['message' => 'Invitation is unavailable.']);
+    Auth::forgetGuards();
+    $this->withToken($recipient)->postJson($path, ['token' => $token])->assertNoContent();
+    Auth::forgetGuards();
+    $this->withToken($recipient)->postJson($path, ['token' => $token])
+        ->assertConflict()->assertExactJson(['message' => 'Invitation is unavailable.']);
+    expect(DB::table('access_assignments')->where('membership_id', $this->recipient->id)->count())->toBe(1);
+
+    DB::table('global_identity_working_keys')->where('purpose',
+        App\Services\GlobalIdentity\GlobalIdentityWorkingKeyPurpose::InvitationAddressEncryption->value)
+        ->update(['state' => App\Models\GlobalIdentityWorkingKey::DECRYPT_ONLY]);
+    $invitationCount = DB::table('tenant_invitations')->count();
+    foreach ([$this->secondUser->emailForDisplay(), 'invitation-key-unavailable@secpal.dev'] as $address) {
+        Auth::forgetGuards();
+        $this->withToken($issuer)->postJson('/v1/invitations', ['recipient' => $address, 'grants' => [$grant]])
+            ->assertConflict()->assertExactJson(['message' => 'Invitation is unavailable.']);
+    }
+    expect(DB::table('tenant_invitations')->count())->toBe($invitationCount);
+});
+
+it('reissues only current invitation authority through the incident transaction', function (string $scenario): void {
+    app(App\Services\Invitations\TenantInvitationSchema::class)->apply();
+    app(App\Services\MembershipContext\FunctionalUserSchema::class)->apply();
+    $this->app->bind(
+        App\Services\GlobalIdentity\GlobalIdentityOperationSubject::class,
+        App\Services\Invitations\TenantInvitationOperationSubject::class,
+    );
+    Illuminate\Support\Facades\Queue::fake();
+    $actor = $this->membership;
+    $scope = AccessScope::tenant();
+    accessFixtureAuthority($actor, [
+        'memberships.invite', AccessPermissionCatalog::ASSIGN_PERMISSION, AccessPermissionCatalog::ASSIGN_SCOPE, 'employees.read',
+    ], $scope, $this->at, null);
+    $invitations = app(App\Services\Invitations\TenantInvitationService::class);
+    $address = 'invite-reissue@secpal.dev';
+    $invite = $invitations->delegate($actor, $address, [
+        AccessAssignmentInput::permission('employees.read', [$scope], $this->at, null),
+    ], $this->at->addHour());
+    $operations = app(App\Services\GlobalIdentity\GlobalIdentityOperationService::class);
+    $old = App\Models\GlobalIdentityOperation::query()->findOrFail($invite->id);
+    $oldToken = $operations->openToken($old);
+    $registry = app(App\Services\GlobalIdentity\GlobalIdentityWorkingKeyRegistry::class);
+    $purpose = App\Services\GlobalIdentity\GlobalIdentityWorkingKeyPurpose::OperationDeliverySecret;
+    $from = $registry->activeReference($purpose);
+    $to = new App\Services\GlobalIdentity\GlobalIdentityKeyReference($from->id, $from->version + 1);
+    $incident = (string) Str::uuid7();
+    $plan = new App\Services\GlobalIdentity\GlobalIdentityRotationPlan(
+        $incident, App\Services\GlobalIdentity\GlobalIdentityRotationKind::DeliveryCompromise, $from, $to, $purpose, [$invite->id],
+    );
+    $authority = Mockery::mock(App\Contracts\GlobalIdentityRotationAuthority::class);
+    $authority->shouldReceive('approvedPlan')->with($incident, Mockery::type('string'))->andReturn($plan);
+    app()->instance(App\Contracts\GlobalIdentityRotationAuthority::class, $authority);
+    $rotation = app(App\Services\GlobalIdentity\GlobalIdentityRotationCoordinator::class);
+
+    expect($rotation->execute($incident, 'start', 10)['phase'])->toBe('revoke');
+    if ($scenario === 'approved') {
+        expect($invitations->accept($invite->id, $oldToken, null,
+            new App\Services\Invitations\InvitationRegistration('Blocked proof', 'Synthetic-Blocked-Password-245!')))->toBeFalse();
+        Illuminate\Support\Facades\Http::assertNothingSent();
+    }
+    expect($rotation->execute($incident, 'advance', 10)['phase'])->toBe('activate')
+        ->and($old->refresh()->recipient_enc)->toBeNull();
+    $checkpoint = DB::table(App\Models\GlobalIdentityOperation::REISSUES_TABLE)->where('operation_id', $invite->id)->sole();
+    $addressPurpose = App\Services\GlobalIdentity\GlobalIdentityWorkingKeyPurpose::InvitationAddressEncryption;
+    $addressKey = new App\Services\GlobalIdentity\GlobalIdentityWorkingKeyContext($addressPurpose, $registry->activeReference($addressPurpose));
+    $references = app(App\Services\GlobalIdentity\GlobalIdentityKeyReferences::class);
+    expect($checkpoint->recipient_enc)->toBeString()->not->toContain($address)
+        ->and($references->hasLiveReference($addressKey))->toBeTrue();
+    if ($scenario === 'revoked') {
+        $invitations->revoke($actor, $invite->id);
+        expect(DB::table(App\Models\GlobalIdentityOperation::REISSUES_TABLE)->where('operation_id', $invite->id)->exists())->toBeFalse()
+            ->and($references->hasLiveReference($addressKey))->toBeFalse();
+    }
+    if ($scenario === 'expired') {
+        $this->travelTo($this->at->addHour());
+        $this->artisan('identity:expire-operations')->assertSuccessful();
+        expect(DB::table(App\Models\GlobalIdentityOperation::REISSUES_TABLE)->where('operation_id', $invite->id)->exists())->toBeFalse()
+            ->and($references->hasLiveReference($addressKey))->toBeFalse();
+    }
+    if ($scenario === 'lost delegation') {
+        app(TenantMembershipService::class)->change($actor->tenant_id, $this->user->id, static function (TenantMembership $member): void {
+            DB::table('access_assignments')->where('membership_id', $member->id)->where('permission', 'employees.read')
+                ->update(['revoked_at' => now()]);
+        });
+    }
+    expect($rotation->execute($incident, 'advance', 10)['phase'])->toBe('replace')
+        ->and($rotation->execute($incident, 'advance', 10)['phase'])->toBe('verify')
+        ->and($invitations->accept($invite->id, $oldToken, null, null))->toBeFalse();
+    $replacements = App\Models\GlobalIdentityOperation::query()->where('incident_id', $incident);
+    if (in_array($scenario, ['revoked', 'expired', 'lost delegation'], true)) {
+        expect($replacements->exists())->toBeFalse();
+
+        return;
+    }
+    $new = $replacements->sole();
+    expect($new->tenant_id)->toBe($actor->tenant_id)
+        ->and($operations->openRecipient($new)?->original())->toBe($address);
+    $newToken = $operations->openToken($new);
+    if ($scenario === 'revoked after replacement') {
+        $invitations->revoke($actor, $invite->id);
+        expect($new->fresh()->terminal_reason)->toBe('revoked')
+            ->and($invitations->accept($new->id, $newToken, null, null))->toBeFalse();
+
+        return;
+    }
+    expect($newToken)->not->toBe($oldToken)
+        ->and($invitations->accept($new->id, $newToken, null,
+            new App\Services\Invitations\InvitationRegistration('Reissued invite', 'Synthetic-Reissued-Password-283!')))->toBeTrue();
+})->with([
+    'approved replacement' => 'approved',
+    'revoked during the incident' => 'revoked',
+    'expired during the incident' => 'expired',
+    'delegation removed before replacement' => 'lost delegation',
+    'original handle revoked after replacement' => 'revoked after replacement',
+]);
+
+it('binds a known invitee delivery attempt to the same live email version', function (bool $replay): void {
+    app(App\Services\Invitations\TenantInvitationSchema::class)->apply();
+    $this->app->bind(
+        App\Services\GlobalIdentity\GlobalIdentityOperationSubject::class,
+        App\Services\Invitations\TenantInvitationOperationSubject::class,
+    );
+    Illuminate\Support\Facades\Queue::fake();
+    $scope = AccessScope::tenant();
+    accessFixtureAuthority($this->membership, [
+        'memberships.invite', AccessPermissionCatalog::ASSIGN_PERMISSION, AccessPermissionCatalog::ASSIGN_SCOPE, 'employees.read',
+    ], $scope, $this->at, null);
+    $invite = app(App\Services\Invitations\TenantInvitationService::class)->delegate($this->membership, $this->secondUser->emailForDisplay(), [
+        AccessAssignmentInput::permission('employees.read', [$scope], $this->at, null),
+    ], $this->at->addHour());
+    $operations = app(App\Services\GlobalIdentity\GlobalIdentityOperationService::class);
+    $claim = $operations->claim($invite->id, 'invitation-recipient-proof');
+    expect($claim)->not->toBeNull();
+    expect(fn () => DB::table('global_identity_operations')->where('id', $invite->id)->update([
+        'delivery_recipient_email_version' => $claim->delivery_recipient_email_version + 1,
+    ]))->toThrow(QueryException::class, 'Global identity attempt recipient is immutable');
+    if ($replay) {
+        expect($operations->commitDispatch($claim, usesIdempotencyKey: true))->toBeTrue();
+        $operations->recordResult($claim, new App\Services\GlobalIdentity\GlobalIdentityDeliveryResult(
+            App\Services\GlobalIdentity\GlobalIdentityDeliveryOutcome::Unknown,
+        ));
+    }
+    app(App\Services\GlobalIdentity\IdentityLifecycle::class)->replaceProvenAddress($this->secondUser, 'invitee-new-address@secpal.dev');
+    if ($replay) {
+        $unknown = $operations->forReconciliation($invite->id);
+        expect($unknown)->not->toBeNull()
+            ->and($operations->claimReplay($unknown, new App\Services\GlobalIdentity\GlobalIdentityDeliveryResult(
+                App\Services\GlobalIdentity\GlobalIdentityDeliveryOutcome::Absent,
+            )))->toBeNull()
+            ->and($claim->fresh()->terminal_reason)->toBe('superseded');
+    } else {
+        expect($operations->commitDispatch($claim))->toBeFalse()
+            ->and($claim->fresh()->delivery_state->value)->toBe('retryable_failed')
+            ->and($claim->fresh()->delivery_enqueued)->toBeFalse();
+        $this->travel(2)->minutes();
+        $this->artisan('identity:expire-operations', ['--dispatch-pending-invitations' => true])->assertSuccessful();
+        Illuminate\Support\Facades\Queue::assertPushed(App\Jobs\DeliverGlobalIdentityOperation::class, 2);
+        $fresh = $operations->claim($invite->id, 'invitation-recipient-proof');
+        expect($fresh)->not->toBeNull()->and($operations->commitDispatch($fresh))->toBeTrue();
+    }
+})->with(['before the original transport commitment' => false, 'before an idempotent replay' => true]);
+
 function accessFixtureAssignment(TenantMembership $membership, string $right, CarbonImmutable $from, ?CarbonImmutable $until): string
 {
     $id = (string) Str::uuid7();

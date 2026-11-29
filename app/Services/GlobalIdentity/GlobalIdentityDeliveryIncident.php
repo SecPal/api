@@ -111,7 +111,7 @@ final readonly class GlobalIdentityDeliveryIncident
                 throw new GlobalIdentityKeyException('Invitation replacement authority unavailable.');
             }
 
-            return $this->subject->isCurrent($source->context());
+            return $this->subject->permitsReplacement($source->context());
         }
         if (! $this->subject->isCurrent($source->context())) {
             return false;
@@ -149,7 +149,7 @@ final readonly class GlobalIdentityDeliveryIncident
 
     private function preserveRecipient(GlobalIdentityRotationPlan $plan, #[SensitiveParameter] GlobalIdentityOperation $source): void
     {
-        $envelope = $source->operation_type === GlobalIdentityOperationType::PendingEmailChange ? $source->recipient_enc : null;
+        $envelope = $source->operation_type->recipientPurpose() === null ? null : $source->recipient_enc;
         DB::table(GlobalIdentityOperation::REISSUES_TABLE)->insert([
             'rotation_id' => $plan->operationId,
             'operation_id' => $source->id,
@@ -174,7 +174,8 @@ final readonly class GlobalIdentityDeliveryIncident
                 throw new GlobalIdentityKeyException('Invitation replacement authority unavailable.');
             }
             $recipient = $this->subject->authorizeReplacement($old, $next);
-        } elseif ($sealedRecipient !== null) {
+        }
+        if ($recipient === null && $sealedRecipient !== null) {
             $envelope = json_decode($sealedRecipient, true, flags: JSON_THROW_ON_ERROR);
             if (! is_array($envelope)) {
                 throw new GlobalIdentityKeyException('Invalid replacement recipient envelope.');
@@ -186,7 +187,11 @@ final readonly class GlobalIdentityDeliveryIncident
                 $this->keys->withLookupVersions(fn (GlobalEmailLookupVersions $versions) => $this->email->reserve($id, $recipient, $versions));
             }
             $this->operations->create($next, $source->expires_at, $recipient, $plan->operationId, $source->id);
-            DeliverGlobalIdentityOperation::dispatch($id);
+            if ($next->type === GlobalIdentityOperationType::Invitation) {
+                DeliverGlobalIdentityOperation::dispatchInvitation($id);
+            } else {
+                DeliverGlobalIdentityOperation::dispatch($id);
+            }
         } finally {
             if ($recipient !== null) {
                 sodium_memzero($recipient);

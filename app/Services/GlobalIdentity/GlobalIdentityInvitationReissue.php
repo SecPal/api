@@ -10,15 +10,19 @@ namespace App\Services\GlobalIdentity;
 interface GlobalIdentityInvitationReissue extends GlobalIdentityOperationSubject
 {
     /**
-     * The owning domain checks tenant, invitation identity, revocation,
-     * expiration and supersession before a replacement is considered.
+     * @param  list<string>  $operations
+     * @return list<string>
      */
-    public function isCurrent(GlobalIdentityOperationContext $operation): bool;
+    public function replacementIssuerAccounts(array $operations): array;
+
+    /** Recheck the current domain authority after its account fences are acquired. */
+    public function permitsReplacement(GlobalIdentityOperationContext $operation): bool;
 
     /**
      * Revalidate and establish the replacement invitation in the owning domain
-     * using the current database transaction. Return its authorized address
-     * for a new invitee, or null for an existing user-bound invitation.
+     * using the current database transaction. Return the domain's authorized
+     * address if it owns one. Otherwise the incident service uses the exact
+     * retained recipient envelope, or the current address of a bound User.
      */
     public function authorizeReplacement(
         GlobalIdentityOperationContext $previous,

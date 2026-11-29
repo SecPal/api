@@ -34,8 +34,9 @@ final class GlobalIdentityKeyReferences
                     ->whereNotNull('token_hash')->where('expires_at', '>', now())
                     ->exists(),
             GlobalIdentityWorkingKeyPurpose::PendingEmailChangeEncryption => $this->operationRecipient(GlobalIdentityOperationType::PendingEmailChange, $key)
-                || $this->envelope(DB::table(GlobalIdentityOperation::REISSUES_TABLE), 'recipient_enc', $key),
-            GlobalIdentityWorkingKeyPurpose::InvitationAddressEncryption => $this->operationRecipient(GlobalIdentityOperationType::Invitation, $key),
+                || $this->retainedRecipient(GlobalIdentityOperationType::PendingEmailChange, $key),
+            GlobalIdentityWorkingKeyPurpose::InvitationAddressEncryption => $this->operationRecipient(GlobalIdentityOperationType::Invitation, $key)
+                || $this->retainedRecipient(GlobalIdentityOperationType::Invitation, $key),
             GlobalIdentityWorkingKeyPurpose::MfaCredentials => $this->envelope(DB::table('two_factor_authentications'), 'shared_secret', $key)
                 || $this->envelope(DB::table('two_factor_authentications'), 'recovery_codes', $key),
             GlobalIdentityWorkingKeyPurpose::AuthenticationRateLimit => false,
@@ -45,6 +46,17 @@ final class GlobalIdentityKeyReferences
     private function operationRecipient(GlobalIdentityOperationType $type, GlobalIdentityWorkingKeyContext $key): bool
     {
         return $this->envelope(DB::table('global_identity_operations')->where('operation_type', $type->value), 'recipient_enc', $key);
+    }
+
+    private function retainedRecipient(GlobalIdentityOperationType $type, GlobalIdentityWorkingKeyContext $key): bool
+    {
+        $operations = DB::table('global_identity_operations')->select('id')->where('operation_type', $type->value);
+
+        return $this->envelope(
+            DB::table(GlobalIdentityOperation::REISSUES_TABLE)->whereIn('operation_id', $operations),
+            'recipient_enc',
+            $key,
+        );
     }
 
     /** @param 'email_enc'|'recipient_enc'|'delivery_token_enc'|'shared_secret'|'recovery_codes' $column */

@@ -128,6 +128,17 @@ class AppServiceProvider extends ServiceProvider
             return Limit::perMinute(60)->by($request->user()?->id ?: $request->ip());
         });
 
+        RateLimiter::for('tenant-invitations', static function (Request $request): Limit {
+            $user = $request->user('sanctum');
+            $issuer = $user instanceof \App\Models\User ? $user->id : ($request->ip() ?? 'unknown');
+
+            return Limit::perHour(20)->by('issuer:'.$issuer);
+        });
+        RateLimiter::for('tenant-invitation-consume', static fn (Request $request): array => [
+            Limit::perMinute(20)->by('ip:'.$request->ip()),
+            Limit::perMinute(5)->by('invitation:'.(string) $request->route('invitation')),
+        ]);
+
         RateLimiter::for('address-autocomplete', function (Request $request) {
             return Limit::perMinute(120)->by($request->user()?->id ?: $request->ip());
         });

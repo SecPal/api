@@ -29,7 +29,9 @@ use Illuminate\Database\Query\Builder as QueryBuilder;
  * @property string $delivery_key_id
  * @property int $delivery_key_version
  * @property GlobalIdentityDeliveryState $delivery_state
+ * @property bool $delivery_enqueued
  * @property ?string $delivery_attempt_id
+ * @property ?int $delivery_recipient_email_version
  * @property int $delivery_fence_version
  * @property int $delivery_attempt_count
  * @property ?CarbonImmutable $lease_expires_at
@@ -64,6 +66,8 @@ final class GlobalIdentityOperation extends Model
             'recipient_enc' => 'array',
             'delivery_key_version' => 'integer',
             'delivery_state' => GlobalIdentityDeliveryState::class,
+            'delivery_enqueued' => 'boolean',
+            'delivery_recipient_email_version' => 'integer',
             'delivery_fence_version' => 'integer',
             'delivery_attempt_count' => 'integer',
             'lease_expires_at' => 'immutable_datetime',
@@ -95,5 +99,19 @@ final class GlobalIdentityOperation extends Model
                         ->whereColumn('operation_id', 'global_identity_operations.id');
                 });
         });
+    }
+
+    /** @param Builder<self> $query */
+    public function scopePendingInvitationPublication(Builder $query): void
+    {
+        $query->where('operation_type', GlobalIdentityOperationType::Invitation)
+            ->where('expires_at', '>', now())->where('quarantined', false)->where('delivery_enqueued', false)
+            ->where(static function (Builder $states): void {
+                $states->where('delivery_state', GlobalIdentityDeliveryState::Pending)
+                    ->orWhere(static function (Builder $retry): void {
+                        $retry->where('delivery_state', GlobalIdentityDeliveryState::Retryable)
+                            ->where('last_delivery_error_class', 'recipient_changed');
+                    });
+            });
     }
 }

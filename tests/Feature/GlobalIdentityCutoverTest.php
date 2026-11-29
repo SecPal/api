@@ -12,14 +12,33 @@ use App\Models\Employee;
 use App\Models\GlobalIdentityOperation;
 use App\Models\User;
 use App\Services\GlobalIdentity\GlobalIdentityAccounts;
+use App\Services\GlobalIdentity\GlobalIdentityOperationContext;
 use App\Services\GlobalIdentity\GlobalIdentityOperationService;
+use App\Services\GlobalIdentity\GlobalIdentityOperationType;
 use App\Services\GlobalIdentity\IdentityDisplay;
+use App\Services\GlobalIdentity\IdentityLinkRenderer;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Queue;
 use Illuminate\Support\Facades\Schema;
+use Illuminate\Support\Str;
 
 uses(RefreshDatabase::class);
+
+it('renders an invitation link on the configured frontend with proof only in the fragment', function (): void {
+    config(['app.frontend_url' => 'https://app.secpal.dev']);
+    $id = (string) Str::uuid7();
+    $context = new GlobalIdentityOperationContext(GlobalIdentityOperationType::Invitation, $id, null, null, $id, 1);
+    $message = app(IdentityLinkRenderer::class)->render($context, 'synthetic-invitation-proof');
+    $url = explode("\n\n", $message)[1];
+
+    expect(parse_url($url, PHP_URL_SCHEME))->toBe('https')
+        ->and(parse_url($url, PHP_URL_HOST))->toBe('app.secpal.dev')
+        ->and(parse_url($url, PHP_URL_PATH))->toBe('/invitations/accept')
+        ->and(parse_url($url, PHP_URL_QUERY))->toBeNull();
+    parse_str((string) parse_url($url, PHP_URL_FRAGMENT), $credentials);
+    expect($credentials)->toBe(['operationId' => $id, 'token' => 'synthetic-invitation-proof']);
+});
 
 it('installs the authoritative encrypted identity schema through ordinary migrations', function (): void {
     expect(Schema::hasColumns('users', [
