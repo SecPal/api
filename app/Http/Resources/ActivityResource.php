@@ -1,109 +1,109 @@
 <?php
 
-// SPDX-FileCopyrightText: 2025 SecPal Contributors
+// SPDX-FileCopyrightText: 2025-2026 SecPal Contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 namespace App\Http\Resources;
 
+use App\Models\Activity;
+use App\Models\Employee;
+use Illuminate\Database\Eloquent\Model;
 use Illuminate\Http\Resources\Json\JsonResource;
 
 /**
  * API Resource for Activity model.
  *
  * Transforms activity log data with optional verification information.
- * Supports eager loading of causer, subject, and organizational unit.
+ * Supports eager loading of causer and subject.
  *
- * @see \App\Models\Activity
+ * @see Activity
  * @see \App\Http\Controllers\Api\V1\ActivityLogController
  * @see SecPal/api#394 PR-11: ActivityLogController with scoped filtering
  * @see SecPal/api#385 Epic: Activity Logging & Audit Trail Strategy
- *
- * @phpstan-extends JsonResource<\App\Models\Activity>
  */
 class ActivityResource extends JsonResource
 {
     /**
      * Transform the resource into an array.
      *
-     * NOTE: PHPStan doesn't understand Laravel's magic property access via $this->propertyName
-     * in JsonResource classes. All property accesses are proxied to $this->resource (the Activity model).
-     *
      * @param  \Illuminate\Http\Request  $request
      * @return array<string, mixed>
      */
     public function toArray($request): array
     {
+        /** @var Activity $activity */
+        $activity = $this->resource;
+        $subject = $activity->relationLoaded('subject') ? $activity->getRelation('subject') : null;
+        $causer = $activity->relationLoaded('causer') ? $activity->getRelation('causer') : null;
+
         return [
-            'id' => $this->id,
-            'tenant_id' => $this->tenant_id,
-            'organizational_unit_id' => $this->organizational_unit_id,
+            'id' => (string) $activity->id,
+            'tenant_id' => (string) $activity->tenant_id,
 
             // Core activity data
-            'log_name' => $this->log_name,
-            'description' => $this->description,
+            'log_name' => $activity->log_name,
+            'description' => $activity->description,
+            'event' => $activity->event,
 
             // Subject (what was changed)
-            'subject_type' => $this->subject_type,
-            'subject_id' => $this->subject_id,
+            'subject_type' => $activity->subject_type,
+            'subject_id' => $activity->subject_id,
             'subject' => $this->when(
-                $this->relationLoaded('subject') && $this->subject !== null,
-                function () {
+                $subject instanceof Model,
+                static function () use ($activity, $subject): array {
                     return [
-                        'type' => class_basename($this->subject_type),
-                        'id' => $this->subject_id,
+                        'type' => class_basename($activity->subject_type ?? ''),
+                        'id' => $activity->subject_id,
                         // Include basic identification fields if available
-                        'name' => $this->subject->name ?? null,
+                        'name' => $subject instanceof Model && ! $subject instanceof Employee ? $subject->getAttribute('name') : null,
                     ];
                 }
             ),
 
             // Causer (who made the change)
-            'causer_type' => $this->causer_type,
-            'causer_id' => $this->causer_id,
+            'causer_type' => $activity->causer_type,
+            'causer_id' => $activity->causer_id,
             'causer' => $this->when(
-                $this->relationLoaded('causer') && $this->causer !== null,
-                function () {
+                $causer instanceof Model,
+                static function () use ($activity, $causer): array {
                     return [
-                        'type' => class_basename($this->causer_type),
-                        'id' => $this->causer_id,
-                        'name' => $this->causer->name ?? null,
+                        'type' => class_basename($activity->causer_type ?? ''),
+                        'id' => $activity->causer_id,
+                        'name' => $causer instanceof Model ? $causer->getAttribute('name') : null,
                     ];
                 }
             ),
 
             // Properties (change details)
-            'properties' => $this->properties,
-            'batch_uuid' => $this->batch_uuid,
+            'properties' => $activity->properties,
+            'batch_uuid' => $activity->batch_uuid,
 
             // Request metadata
-            'ip_address' => $this->ip_address,
-            'user_agent' => $this->user_agent,
+            'ip_address' => $activity->ip_address,
+            'user_agent' => $activity->user_agent,
 
             // Forensic fields (hash chain)
-            'previous_hash' => $this->previous_hash,
-            'event_hash' => $this->event_hash,
+            'previous_hash' => $activity->previous_hash,
+            'event_hash' => $activity->event_hash,
 
             // Merkle tree data
-            'merkle_root' => $this->merkle_root,
-            'merkle_batch_id' => $this->merkle_batch_id,
-            'merkle_proof' => $this->merkle_proof,
+            'merkle_root' => $activity->merkle_root,
+            'merkle_batch_id' => $activity->merkle_batch_id,
+            'merkle_proof' => $activity->merkle_proof,
 
             // OpenTimestamp data
-            'ots_submitted_at' => \App\Support\ApiTimestamp::nullable($this->ots_submitted_at),
-            'ots_confirmed_at' => \App\Support\ApiTimestamp::nullable($this->ots_confirmed_at),
-            'has_ots_proof' => $this->ots_proof !== null,
+            'ots_submitted_at' => \App\Support\ApiTimestamp::nullable($activity->ots_submitted_at),
+            'ots_confirmed_at' => \App\Support\ApiTimestamp::nullable($activity->ots_confirmed_at),
+            'has_ots_proof' => $activity->ots_proof !== null,
 
             // Orphaned genesis handling
-            'is_orphaned_genesis' => $this->is_orphaned_genesis,
-            'orphaned_reason' => $this->orphaned_reason,
-            'orphaned_at' => \App\Support\ApiTimestamp::nullable($this->orphaned_at),
+            'is_orphaned_genesis' => $activity->is_orphaned_genesis,
+            'orphaned_reason' => $activity->orphaned_reason,
+            'orphaned_at' => \App\Support\ApiTimestamp::nullable($activity->orphaned_at),
 
             // Timestamps
-            'created_at' => \App\Support\ApiTimestamp::format($this->created_at),
-            'updated_at' => \App\Support\ApiTimestamp::format($this->updated_at),
-
-            // Relationships
-            'organizational_unit' => new OrganizationalUnitResource($this->whenLoaded('organizationalUnit')),
+            'created_at' => \App\Support\ApiTimestamp::format($activity->created_at),
+            'updated_at' => \App\Support\ApiTimestamp::format($activity->updated_at),
 
             // Verification data (only included when explicitly requested)
             // WARNING: Verification methods perform cryptographic operations.
@@ -111,12 +111,12 @@ class ActivityResource extends JsonResource
             // as it calls 4 verification methods per activity (chain, chain_link, merkle, OTS).
             'verification' => $this->when(
                 $request->boolean('include_verification'),
-                function () {
+                static function () use ($activity): array {
                     return [
-                        'chain_valid' => $this->verifyChain(),
-                        'chain_link_valid' => $this->verifyChainLink(),
-                        'merkle_valid' => $this->verifyMerkleProof(),
-                        'ots_valid' => $this->verifyOpenTimestamp(),
+                        'chain_valid' => $activity->verifyChain(),
+                        'chain_link_valid' => $activity->verifyChainLink(),
+                        'merkle_valid' => $activity->verifyMerkleProof(),
+                        'ots_valid' => $activity->verifyOpenTimestamp(),
                     ];
                 }
             ),

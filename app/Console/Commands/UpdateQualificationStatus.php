@@ -8,6 +8,7 @@ declare(strict_types=1);
 
 namespace App\Console\Commands;
 
+use App\Enums\TenantMembershipState;
 use App\Mail\QualificationExpiringMail;
 use App\Models\EmployeeQualification;
 use Carbon\Carbon;
@@ -159,7 +160,7 @@ class UpdateQualificationStatus extends Command
         $qualifications = EmployeeQualification::where('status', EmployeeQualification::STATUS_ACTIVE)
             ->whereNotNull('expiry_date')
             ->whereDate('expiry_date', '=', $notificationDate)
-            ->with(['employee.user', 'qualification'])
+            ->with(['employee.tenantMembership', 'qualification'])
             ->get();
 
         if ($qualifications->isEmpty()) {
@@ -181,7 +182,7 @@ class UpdateQualificationStatus extends Command
                 }
 
                 // Skip if employee has no user account or no email
-                if (! $employee->user || ! $employee->email) {
+                if ($employee->tenantMembership?->state !== TenantMembershipState::Active || ! $employee->email) {
                     $this->warn("  Skipping: Employee {$employee->id} has no user account or email");
 
                     continue;

@@ -9,10 +9,9 @@ use App\Models\Employee;
 use App\Models\EmployeeQualification;
 use App\Models\OnboardingFormSubmission;
 use App\Models\OnboardingFormTemplate;
-use App\Models\OrganizationalUnit;
+use App\Models\Organization\Site;
 use App\Models\Person;
 use App\Models\Qualification;
-use App\Models\Site;
 use App\Models\Tenant;
 use App\Models\TenantKey;
 use App\Models\User;
@@ -20,8 +19,6 @@ use Illuminate\Database\Eloquent\ModelNotFoundException;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\Request;
 use Illuminate\Routing\Route;
-
-use function Pest\Laravel\actingAs;
 
 uses(RefreshDatabase::class);
 
@@ -35,11 +32,8 @@ function createTenantRouteBindingContext(): array
 
     $otherTenant = Tenant::factory()->create();
 
-    $authUser = User::factory()->create([
-        'tenant_id' => $tenant->id,
-    ]);
-
-    actingAs($authUser, 'sanctum');
+    $actor = User::factory()->create();
+    bindTenantTestMembership(createTenantTestMembership($tenant, $actor, ['customers.read']));
 
     return [
         'tenant' => $tenant,
@@ -58,23 +52,12 @@ afterEach(function (): void {
     TenantKey::setKekPath(null);
 });
 
-test('user route binding resolves only within the authenticated tenant', function (): void {
-    ['tenant' => $tenant, 'otherTenant' => $otherTenant] = createTenantRouteBindingContext();
-
-    $sameTenantUser = User::factory()->create([
-        'tenant_id' => $tenant->id,
-    ]);
-    $otherTenantUser = User::factory()->create([
-        'tenant_id' => $otherTenant->id,
-    ]);
-
-    /** @var User|null $resolvedSameTenantUser */
-    $resolvedSameTenantUser = (new User)->resolveRouteBindingQuery(User::query(), $sameTenantUser->id)->first();
-    /** @var User|null $resolvedOtherTenantUser */
-    $resolvedOtherTenantUser = (new User)->resolveRouteBindingQuery(User::query(), $otherTenantUser->id)->first();
-
-    expect($resolvedSameTenantUser?->id)->toBe($sameTenantUser->id)
-        ->and($resolvedOtherTenantUser)->toBeNull();
+test('global identity binding uses its UUID without granting Tenant rights', function (): void {
+    createTenantRouteBindingContext();
+    $user = User::factory()->create();
+    expect((new User)->resolveRouteBindingQuery(User::query(), $user->id)->first()?->id)->toBe($user->id);
+    expect(fn () => (new User)->resolveRouteBindingQuery(User::query(), 'invalid'))->toThrow(ModelNotFoundException::class);
+    expect($user->getAttributes())->not->toHaveKey('tenant_id');
 });
 
 test('customer route binding resolves only within the authenticated tenant', function (): void {
@@ -111,25 +94,6 @@ test('employee route binding resolves only within the authenticated tenant', fun
         ->and($resolvedOtherTenantEmployee)->toBeNull();
 });
 
-test('organizational unit route binding resolves only within the authenticated tenant', function (): void {
-    ['tenant' => $tenant, 'otherTenant' => $otherTenant] = createTenantRouteBindingContext();
-
-    $sameTenantUnit = OrganizationalUnit::factory()->create([
-        'tenant_id' => $tenant->id,
-    ]);
-    $otherTenantUnit = OrganizationalUnit::factory()->create([
-        'tenant_id' => $otherTenant->id,
-    ]);
-
-    /** @var OrganizationalUnit|null $resolvedSameTenantUnit */
-    $resolvedSameTenantUnit = (new OrganizationalUnit)->resolveRouteBindingQuery(OrganizationalUnit::query(), $sameTenantUnit->id)->first();
-    /** @var OrganizationalUnit|null $resolvedOtherTenantUnit */
-    $resolvedOtherTenantUnit = (new OrganizationalUnit)->resolveRouteBindingQuery(OrganizationalUnit::query(), $otherTenantUnit->id)->first();
-
-    expect($resolvedSameTenantUnit?->id)->toBe($sameTenantUnit->id)
-        ->and($resolvedOtherTenantUnit)->toBeNull();
-});
-
 test('site route binding resolves only within the authenticated tenant', function (): void {
     ['tenant' => $tenant, 'otherTenant' => $otherTenant] = createTenantRouteBindingContext();
 
@@ -140,7 +104,6 @@ test('site route binding resolves only within the authenticated tenant', functio
         'tenant_id' => $tenant->id,
         'customer_id' => $sameTenantCustomer->id,
     ]);
-    $otherTenantUnit = OrganizationalUnit::factory()->forTenant($otherTenant->id)->create();
     $otherTenantSite = Site::factory()->create([
         'tenant_id' => $otherTenant->id,
         'customer_id' => $otherTenantCustomer->id,

@@ -158,8 +158,6 @@ class ProcessActivityHashChain implements ShouldQueue
                     'causer_type' => $this->activityData['causer_type'] ?? null,
                     'causer_id' => $this->activityData['causer_id'] ?? null,
                     'causer_employee_id' => $this->activityData['causer_employee_id'] ?? null,
-                    'causer_employee_organizational_unit_id' => $this->activityData['causer_employee_organizational_unit_id'] ?? null,
-                    'causer_employee_management_level' => $this->activityData['causer_employee_management_level'] ?? null,
                     'event' => $this->activityData['event'] ?? null,
                     'attribute_changes' => $this->activityData['attribute_changes'] ?? null,
                     'properties' => $this->activityData['properties'] ?? null,

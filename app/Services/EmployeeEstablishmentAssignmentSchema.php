@@ -42,7 +42,6 @@ final class EmployeeEstablishmentAssignmentSchema
             // Cancelled schedules retain provenance and have no effective range.
             DB::unprepared(<<<'SQL'
                 ALTER TABLE employment_periods
-                    ADD COLUMN effective_range tstzrange GENERATED ALWAYS AS (tstzrange(valid_from, valid_until, '[)')) STORED,
                     ADD CONSTRAINT employment_periods_temporal_key
                         UNIQUE (tenant_id, employee_id, id, effective_range WITHOUT OVERLAPS);
 
@@ -65,7 +64,7 @@ final class EmployeeEstablishmentAssignmentSchema
                         REFERENCES employee_establishment_assignments (tenant_id, employee_id, employment_period_id, PERIOD effective_range)
                         DEFERRABLE INITIALLY DEFERRED;
 
-                CREATE FUNCTION enforce_establishment_assignment_history() RETURNS trigger
+                CREATE OR REPLACE FUNCTION enforce_establishment_assignment_history() RETURNS trigger
                 LANGUAGE plpgsql SET search_path TO pg_catalog, pg_temp AS $$
                 DECLARE
                     period_end timestamptz;
@@ -147,7 +146,7 @@ final class EmployeeEstablishmentAssignmentSchema
                     BEFORE TRUNCATE ON employee_establishment_assignments
                     FOR EACH STATEMENT EXECUTE FUNCTION enforce_establishment_assignment_history();
 
-                CREATE FUNCTION end_establishment_assignments() RETURNS trigger
+                CREATE OR REPLACE FUNCTION end_establishment_assignments() RETURNS trigger
                 LANGUAGE plpgsql SET search_path TO pg_catalog, pg_temp AS $$
                 BEGIN
                     EXECUTE format(
@@ -165,11 +164,11 @@ final class EmployeeEstablishmentAssignmentSchema
                 -- PostgreSQL orders same-kind triggers by name. Trim before
                 -- RI_ConstraintTrigger_a_* when constraints run immediately.
                 CREATE TRIGGER "00_employment_periods_end_assignments"
-                    AFTER UPDATE OF valid_until ON employment_periods
+                    AFTER UPDATE OF confirmed_end_at ON employment_periods
                     FOR EACH ROW WHEN (NEW.valid_until IS DISTINCT FROM OLD.valid_until)
                     EXECUTE FUNCTION end_establishment_assignments();
 
-                CREATE FUNCTION guard_establishment_closure() RETURNS trigger
+                CREATE OR REPLACE FUNCTION guard_establishment_closure() RETURNS trigger
                 LANGUAGE plpgsql SET search_path TO pg_catalog, pg_temp AS $$
                 DECLARE
                     has_assignments boolean;

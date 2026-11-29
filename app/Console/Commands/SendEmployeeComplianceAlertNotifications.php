@@ -7,6 +7,7 @@ declare(strict_types=1);
 
 namespace App\Console\Commands;
 
+use App\Enums\TenantMembershipState;
 use App\Mail\EmployeeComplianceAlertMail;
 use App\Models\Employee;
 use App\Services\EmployeeComplianceService;
@@ -58,9 +59,8 @@ class SendEmployeeComplianceAlertNotifications extends Command
         ];
 
         Employee::where('status', Employee::STATUS_ACTIVE)
-            ->whereNotNull('user_id')
+            ->whereHas('tenantMembership', static fn ($query) => $query->where('state', TenantMembershipState::Active))
             ->whereNotNull('email_enc')
-            ->with('user')
             ->chunkById(100, function ($employees) use ($complianceService, $isDryRun, &$notifications, &$errors, &$severityCounts): void {
                 foreach ($employees as $employee) {
                     $documents = $this->notificationDocuments($complianceService, $employee);

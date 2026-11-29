@@ -16,7 +16,9 @@ return [
         ],
     ],
     'contract_ending_soon' => [
-        'subject' => 'Your Contract Ends Soon',
+        'subject' => 'Employment contract reminder',
+        'message' => 'We are writing to remind you of the end date currently recorded for your employment period.',
+        'date' => 'Recorded end date',
     ],
     'qualification_expiring' => [
         'qualification_fallback' => 'Qualification',

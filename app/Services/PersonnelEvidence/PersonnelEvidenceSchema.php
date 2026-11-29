@@ -30,6 +30,7 @@ final class PersonnelEvidenceSchema
                 $table->timestampTz('metadata_minimized_at', 6)->nullable();
                 $table->string('privacy_object_version', 64);
                 $table->uuid('replaces_id')->nullable();
+                $table->unique(['tenant_id', 'id'], 'personnel_evidence_tenant_document_unique');
                 $table->unique(['tenant_id', 'employee_id', 'id'], 'personnel_evidence_owner_unique');
                 $table->foreign(['tenant_id', 'employee_id', 'replaces_id'], 'personnel_evidence_predecessor_fk')
                     ->references(['tenant_id', 'employee_id', 'id'])->on('employee_documents')->restrictOnDelete();
@@ -199,8 +200,8 @@ final class PersonnelEvidenceSchema
                 $table->uuid('document_id');
                 $table->text('canonical_decision');
                 $table->timestampTz('acknowledged_at', 6)->nullable();
-                $table->foreign('document_id', 'personnel_privacy_evidence_fk')
-                    ->references('id')->on('employee_documents')->restrictOnDelete();
+                $table->foreign(['tenant_id', 'document_id'], 'personnel_privacy_evidence_fk')
+                    ->references(['tenant_id', 'id'])->on('employee_documents')->restrictOnDelete();
                 $table->index(['tenant_id', 'document_id', 'acknowledged_at']);
             });
 
@@ -253,7 +254,7 @@ final class PersonnelEvidenceSchema
                     ADD CONSTRAINT personnel_evidence_observation_signature CHECK ((observation = 'signature') = (signature_form IS NOT NULL)),
                     ADD CONSTRAINT personnel_evidence_observation_time CHECK (observed_at <= recorded_at);
 
-                CREATE FUNCTION protect_personnel_evidence() RETURNS trigger
+                CREATE OR REPLACE FUNCTION protect_personnel_evidence() RETURNS trigger
                 LANGUAGE plpgsql SET search_path TO pg_catalog, pg_temp AS $$
                 BEGIN
                     IF TG_OP <> 'UPDATE' THEN
@@ -279,7 +280,7 @@ final class PersonnelEvidenceSchema
                 END;
                 $$;
 
-                CREATE FUNCTION bind_personnel_object_version() RETURNS trigger
+                CREATE OR REPLACE FUNCTION bind_personnel_object_version() RETURNS trigger
                 LANGUAGE plpgsql SET search_path TO pg_catalog, pg_temp AS $$
                 BEGIN
                     NEW.privacy_object_version := encode(sha256(convert_to(NEW.file_path, 'UTF8')), 'hex');
@@ -298,7 +299,7 @@ final class PersonnelEvidenceSchema
                     BEFORE TRUNCATE ON employee_documents
                     FOR EACH STATEMENT EXECUTE FUNCTION protect_personnel_evidence();
 
-                CREATE FUNCTION protect_personnel_observations() RETURNS trigger
+                CREATE OR REPLACE FUNCTION protect_personnel_observations() RETURNS trigger
                 LANGUAGE plpgsql SET search_path TO pg_catalog, pg_temp AS $$
                 BEGIN
                     RAISE EXCEPTION 'Personnel evidence observations are immutable' USING ERRCODE = '23514';
@@ -327,21 +328,7 @@ final class PersonnelEvidenceSchema
                     BEFORE TRUNCATE ON personnel_employment_end_approvals
                     FOR EACH STATEMENT EXECUTE FUNCTION protect_personnel_observations();
 
-                CREATE FUNCTION require_verified_personnel_end() RETURNS trigger
-                LANGUAGE plpgsql SET search_path TO pg_catalog, pg_temp AS $$
-                BEGIN
-                    IF NEW.valid_until IS NOT NULL AND NEW.end_verification IS NULL THEN
-                        RAISE EXCEPTION 'The employment end requires an authorized evidence decision' USING ERRCODE = '23514';
-                    END IF;
-                    RETURN NEW;
-                END;
-                $$;
-
-                CREATE TRIGGER personnel_employment_end_verified
-                    BEFORE INSERT OR UPDATE OF valid_until, end_verification ON employment_periods
-                    FOR EACH ROW EXECUTE FUNCTION require_verified_personnel_end();
-
-                CREATE FUNCTION protect_personnel_privacy_handoff() RETURNS trigger
+                CREATE OR REPLACE FUNCTION protect_personnel_privacy_handoff() RETURNS trigger
                 LANGUAGE plpgsql SET search_path TO pg_catalog, pg_temp AS $$
                 BEGIN
                     IF TG_OP <> 'UPDATE' THEN

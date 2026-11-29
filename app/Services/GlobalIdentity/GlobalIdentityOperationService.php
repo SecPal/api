@@ -402,14 +402,35 @@ final readonly class GlobalIdentityOperationService
     /** @param null|Closure(GlobalIdentityOperation): void $apply */
     public function consume(string $id, #[SensitiveParameter] string $token, ?Closure $apply = null): bool
     {
+        return $this->consumeProof($id, $token, static function (GlobalIdentityOperation $operation) use ($apply): GlobalIdentityTerminalReason {
+            $apply?->__invoke($operation);
+
+            return GlobalIdentityTerminalReason::Consumed;
+        });
+    }
+
+    /** @param Closure(GlobalIdentityOperation): GlobalIdentityTerminalReason $apply */
+    public function consumeInvitation(string $id, #[SensitiveParameter] string $token, #[SensitiveParameter] Closure $apply): bool
+    {
+        return $this->consumeProof($id, $token, $apply, GlobalIdentityOperationType::Invitation);
+    }
+
+    /** @param Closure(GlobalIdentityOperation): GlobalIdentityTerminalReason $apply */
+    private function consumeProof(
+        string $id,
+        #[SensitiveParameter] string $token,
+        #[SensitiveParameter] Closure $apply,
+        ?GlobalIdentityOperationType $expectedType = null,
+    ): bool {
         try {
             $hash = GlobalIdentityOperationCodec::hashToken($token);
         } catch (GlobalIdentityKeyException) {
             return false;
         }
 
-        return $this->lockedForAccount($id, function (GlobalIdentityOperation $operation) use ($hash, $apply): bool {
-            if (! $this->active($operation) || $operation->token_hash === null || ! hash_equals($operation->token_hash, $hash)) {
+        return $this->lockedForAccount($id, function (GlobalIdentityOperation $operation) use ($hash, $apply, $expectedType): bool {
+            if (($expectedType !== null && $operation->operation_type !== $expectedType)
+                || ! $this->active($operation) || $operation->token_hash === null || ! hash_equals($operation->token_hash, $hash)) {
                 return false;
             }
             if (! $this->subject->isCurrent($operation->context())) {
@@ -417,10 +438,10 @@ final readonly class GlobalIdentityOperationService
 
                 return false;
             }
-            $apply?->__invoke($operation);
-            $this->terminalize($operation, GlobalIdentityTerminalReason::Consumed);
+            $reason = $apply($operation);
+            $this->terminalize($operation, $reason);
 
-            return true;
+            return $reason === GlobalIdentityTerminalReason::Consumed;
         }) ?? false;
     }
 

@@ -7,7 +7,6 @@ declare(strict_types=1);
 
 namespace App\Http\Requests\Api\V1;
 
-use App\Http\Middleware\InjectTenantId;
 use Illuminate\Validation\Validator;
 
 final class UpdateServiceBookingRequest extends ServiceBookingRequest
@@ -36,9 +35,9 @@ final class UpdateServiceBookingRequest extends ServiceBookingRequest
         return [
             function (Validator $validator): void {
                 $this->rejectMutationQueryParameters($validator);
-                $originalBodyKeys = $this->attributes->get(InjectTenantId::ORIGINAL_BODY_KEYS_ATTRIBUTE, []);
+                $originalBodyKeys = $this->getInputSource()->keys();
 
-                if (is_array($originalBodyKeys) && $originalBodyKeys === []) {
+                if ($originalBodyKeys === []) {
                     $validator->errors()->add(
                         'serviceBooking',
                         'At least one Service Booking property is required.',

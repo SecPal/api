@@ -8,8 +8,9 @@ declare(strict_types=1);
 namespace App\Services;
 
 use App\Models\PushDeviceRegistration;
-use App\Models\User;
+use App\Models\TenantMembership;
 use App\Support\BootstrapContract;
+use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Support\Carbon;
 use InvalidArgumentException;
 use RuntimeException;
@@ -20,11 +21,9 @@ final class PushDeviceRegistrationService
      * @param  array<string, mixed>  $attributes
      * @return array{registration: PushDeviceRegistration, created: bool}
      */
-    public function upsert(User $user, string $installationId, array $attributes): array
+    public function upsert(TenantMembership $membership, string $installationId, array $attributes): array
     {
-        if ($user->tenant_id === null) {
-            throw new RuntimeException('Authenticated user must belong to a tenant before registering a push device.');
-        }
+        $userId = $membership->user_id ?? throw new AuthorizationException;
 
         $runtime = $this->requiredArray($attributes, 'runtime');
         $channel = $this->requiredString($attributes, 'channel');
@@ -47,8 +46,8 @@ final class PushDeviceRegistrationService
         }
 
         $registration = PushDeviceRegistration::query()->updateOrCreate([
-            'tenant_id' => $user->tenant_id,
-            'user_id' => $user->id,
+            'tenant_id' => $membership->tenant_id,
+            'user_id' => $userId,
             'installation_id' => $installationId,
         ], $registrationValues);
 
@@ -69,15 +68,13 @@ final class PushDeviceRegistrationService
     /**
      * @return array{installation_id: string, channel: string|null, revoked_at: string}|null
      */
-    public function revoke(User $user, string $installationId): ?array
+    public function revoke(TenantMembership $membership, string $installationId): ?array
     {
-        if ($user->tenant_id === null) {
-            return null;
-        }
+        $userId = $membership->user_id ?? throw new AuthorizationException;
 
         $registration = PushDeviceRegistration::query()
-            ->where('tenant_id', $user->tenant_id)
-            ->where('user_id', $user->id)
+            ->where('tenant_id', $membership->tenant_id)
+            ->where('user_id', $userId)
             ->where('installation_id', $installationId)
             ->first();
 

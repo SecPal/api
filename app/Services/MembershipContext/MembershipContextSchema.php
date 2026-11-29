@@ -35,7 +35,7 @@ final class MembershipContextSchema
                 $table->unsignedInteger('membership_expires_at')->nullable();
             });
             DB::unprepared(<<<'SQL'
-                CREATE FUNCTION invalidate_lost_membership_context() RETURNS trigger
+                CREATE OR REPLACE FUNCTION invalidate_lost_membership_context() RETURNS trigger
                 LANGUAGE plpgsql SET search_path TO pg_catalog, pg_temp AS $$
                 BEGIN
                     EXECUTE format(

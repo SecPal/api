@@ -6,12 +6,13 @@
 namespace App\Models;
 
 use App\Models\Concerns\EnforcesTenantRouteBinding;
+use App\Models\Organization\CustomerEstablishment;
+use App\Models\Organization\Site;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Concerns\HasUuids;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
-use Illuminate\Database\Eloquent\Relations\BelongsToMany;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Database\Eloquent\SoftDeletes;
 use Illuminate\Support\Facades\DB;
@@ -34,7 +35,6 @@ use Spatie\Activitylog\Support\LogOptions;
  *
  * @property string $id UUID primary key
  * @property int $tenant_id Foreign key to tenants
- * @property string $legal_entity_id Foreign key to legal_entities
  * @property string $customer_number Auto-generated unique identifier (e.g., KD-2025-0001)
  * @property string $name Company/Organization name
  * @property string|null $vat_id VAT identification number
@@ -44,7 +44,6 @@ use Spatie\Activitylog\Support\LogOptions;
  * @property \Illuminate\Support\Carbon $updated_at
  * @property \Illuminate\Support\Carbon|null $deleted_at
  * @property-read Tenant $tenant The tenant this customer belongs to
- * @property-read LegalEntity $legalEntity The legal entity this customer is assigned to
  * @property-read \Illuminate\Database\Eloquent\Collection<int, CustomerEstablishment> $customerEstablishments Local establishment assignments
  * @property-read \Illuminate\Database\Eloquent\Collection<int, Site> $sites Sites belonging to this customer
  * @property-read \Illuminate\Database\Eloquent\Collection<int, Model> $assignments User assignments to this customer
@@ -76,7 +75,6 @@ class Customer extends Model
      */
     protected $fillable = [
         'tenant_id',
-        'legal_entity_id',
         'customer_number',
         'name',
         'vat_id',
@@ -118,7 +116,6 @@ class Customer extends Model
         return LogOptions::defaults()
             ->logOnly([
                 'customer_number',
-                'legal_entity_id',
                 'name',
                 'vat_id',
                 'billing_address',
@@ -150,16 +147,6 @@ class Customer extends Model
     }
 
     /**
-     * Get the legal entity this customer belongs to.
-     *
-     * @return BelongsTo<LegalEntity, $this>
-     */
-    public function legalEntity(): BelongsTo
-    {
-        return $this->belongsTo(LegalEntity::class, 'legal_entity_id');
-    }
-
-    /**
      * @return HasMany<CustomerEstablishment, $this>
      */
     public function customerEstablishments(): HasMany
@@ -185,30 +172,6 @@ class Customer extends Model
     public function contracts(): HasMany
     {
         return $this->hasMany(Contract::class);
-    }
-
-    /**
-     * Get all assignments for this customer.
-     *
-     * @return HasMany<CustomerAssignment, $this>
-     */
-    public function assignments(): HasMany
-    {
-        return $this->hasMany(CustomerAssignment::class, 'customer_id');
-    }
-
-    /**
-     * Get all users assigned to this customer.
-     *
-     * Many-to-many relationship through customer_assignments table.
-     *
-     * @return BelongsToMany<User, $this>
-     */
-    public function assignedUsers(): BelongsToMany
-    {
-        return $this->belongsToMany(User::class, 'customer_assignments', 'customer_id', 'user_id')
-            ->withPivot(['role', 'valid_from', 'valid_until', 'notes'])
-            ->withTimestamps();
     }
 
     /**

@@ -36,12 +36,10 @@ return new class extends Migration
             // Primary key (bigint auto-increment)
             $table->id();
 
-            // 🔐 Tenant + Organizational Scope Isolation
+            // Tenant ownership
             $table->foreignId('tenant_id')
                 ->constrained('tenants')
                 ->restrictOnDelete();
-            $table->foreignUuid('organizational_unit_id')->nullable()
-                ->constrained('organizational_units')->nullOnDelete();
 
             // 📝 Spatie Activity Log Core Fields
             $table->string('log_name')->nullable();
@@ -82,7 +80,6 @@ return new class extends Migration
 
             // 📇 Performance Indexes
             $table->index(['tenant_id', 'created_at']);
-            $table->index(['organizational_unit_id', 'created_at']);
             $table->index(['log_name', 'created_at']);
             $table->index(['tenant_id', 'log_name', 'created_at']);
         });

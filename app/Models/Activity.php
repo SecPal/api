@@ -9,7 +9,11 @@ declare(strict_types=1);
 
 namespace App\Models;
 
+use App\Http\Middleware\BindActiveMembership;
 use App\Models\Concerns\EnforcesTenantRouteBinding;
+use App\Models\Organization\CustomerEstablishment as CustomerEstablishmentLink;
+use App\Models\Organization\Establishment as FlatEstablishment;
+use App\Models\Organization\Site as FlatSite;
 use App\Relations\HistoricalActivityMorphTo;
 use Illuminate\Database\DeadlockException;
 use Illuminate\Database\Eloquent\Builder;
@@ -24,7 +28,7 @@ use Spatie\Activitylog\Models\Activity as SpatieActivity;
  * Custom Activity model extending Spatie with SecPal forensic extensions.
  *
  * Features:
- * - Automatic tenant/org scope injection
+ * - Tenant attribution and persisted resource scope
  * - Hash chain building (queue-based, race-condition-free) - Issue #408
  * - Merkle tree batching (hierarchical verification)
  * - OpenTimestamp integration (blockchain anchoring)
@@ -39,7 +43,6 @@ use Spatie\Activitylog\Models\Activity as SpatieActivity;
  *
  * @property int $id
  * @property int $tenant_id
- * @property string|null $organizational_unit_id
  * @property string|null $log_name
  * @property string $description
  * @property string|null $subject_type
@@ -47,8 +50,6 @@ use Spatie\Activitylog\Models\Activity as SpatieActivity;
  * @property string|null $causer_type
  * @property string|null $causer_id
  * @property string|null $causer_employee_id
- * @property string|null $causer_employee_organizational_unit_id
- * @property int|null $causer_employee_management_level
  * @property string|null $event
  * @property \Illuminate\Support\Collection<string, mixed>|null $attribute_changes
  * @property array<string, mixed>|null $properties
@@ -75,6 +76,8 @@ use Spatie\Activitylog\Models\Activity as SpatieActivity;
  */
 class Activity extends SpatieActivity
 {
+    public const ESTABLISHMENT_SCOPE_PROPERTY = 'subject_establishment_id';
+
     /** @use HasFactory<\Database\Factories\ActivityFactory> */
     use EnforcesTenantRouteBinding, HasFactory;
 
@@ -106,14 +109,6 @@ class Activity extends SpatieActivity
      */
     protected $table = 'activity_log';
 
-    private bool $captureRequestOrganizationalUnit = true;
-
-    public function suppressRequestOrganizationalUnitCapture(): void
-    {
-        $this->captureRequestOrganizationalUnit = false;
-        $this->organizational_unit_id = null;
-    }
-
     public static function acquireHashChainLock(int $tenantId, bool $wait = true): void
     {
         if ($tenantId < 1) {
@@ -140,7 +135,6 @@ class Activity extends SpatieActivity
      */
     protected $fillable = [
         'tenant_id',
-        'organizational_unit_id',
         'log_name',
         'description',
         'subject_type',
@@ -148,8 +142,6 @@ class Activity extends SpatieActivity
         'causer_type',
         'causer_id',
         'causer_employee_id',
-        'causer_employee_organizational_unit_id',
-        'causer_employee_management_level',
         'event',
         'attribute_changes',
         'properties',
@@ -187,7 +179,6 @@ class Activity extends SpatieActivity
             'updated_at' => 'datetime',
             'causer_id' => 'string',
             'subject_id' => 'string',
-            'causer_employee_management_level' => 'integer',
         ]);
     }
 
@@ -341,31 +332,26 @@ class Activity extends SpatieActivity
                 }
             }
 
-            // Priority 2: Fall back to authenticated user if tenant_id still not set
-            /** @var \Illuminate\Contracts\Auth\Guard|\Illuminate\Contracts\Auth\StatefulGuard $guard */
-            $guard = auth();
-            if (! $activity->tenant_id && $guard->check() && $guard->user() !== null) {
-                /** @var User $user */
-                $user = $guard->user();
-                $activity->tenant_id = $user->tenant_id;
-            }
-
-            // Auto-inject organizational_unit_id from request context
-            if ($activity->captureRequestOrganizationalUnit
-                && ! $activity->organizational_unit_id
-                && request()->has('organizational_unit_id')) {
-                /** @var mixed $orgUnitId */
-                $orgUnitId = request()->input('organizational_unit_id');
-                if (is_string($orgUnitId)) {
-                    $activity->organizational_unit_id = $orgUnitId;
+            $establishmentId = match (true) {
+                $subjectModel instanceof FlatEstablishment => $subjectModel->id,
+                $subjectModel instanceof FlatSite, $subjectModel instanceof CustomerEstablishmentLink => $subjectModel->establishment_id,
+                default => null,
+            };
+            if ($establishmentId !== null || isset($activity->properties[self::ESTABLISHMENT_SCOPE_PROPERTY])) {
+                $properties = $activity->properties ?? [];
+                unset($properties[self::ESTABLISHMENT_SCOPE_PROPERTY]);
+                if ($establishmentId !== null) {
+                    $properties[self::ESTABLISHMENT_SCOPE_PROPERTY] = $establishmentId;
                 }
+                $activity->properties = $properties;
             }
 
-            $activity->captureCauserEmployeeContext();
-
-            // Validate organizational_unit_id belongs to same tenant (Issue #402)
-            if ($activity->organizational_unit_id !== null) {
-                $activity->validateOrganizationalUnit();
+            $context = BindActiveMembership::optional(request());
+            if ($context !== null) {
+                $activity->tenant_id ??= $context->tenant_id;
+                if ($activity->tenant_id === $context->tenant_id && $activity->causer_id === $context->user_id) {
+                    $activity->causer_employee_id = $context->employee_id;
+                }
             }
 
             // Capture request metadata
@@ -401,7 +387,6 @@ class Activity extends SpatieActivity
             $activityData = [
                 'id' => $activity->id,
                 'tenant_id' => $activity->tenant_id,
-                'organizational_unit_id' => $activity->organizational_unit_id,
                 'log_name' => $activity->log_name,
                 'description' => $activity->description,
                 'subject_type' => $activity->subject_type,
@@ -409,8 +394,6 @@ class Activity extends SpatieActivity
                 'causer_type' => $activity->causer_type,
                 'causer_id' => $activity->causer_id,
                 'causer_employee_id' => $activity->causer_employee_id,
-                'causer_employee_organizational_unit_id' => $activity->causer_employee_organizational_unit_id,
-                'causer_employee_management_level' => $activity->causer_employee_management_level,
                 'event' => $activity->event,
                 'attribute_changes' => $activity->attribute_changes,
                 'properties' => $activity->properties,
@@ -451,12 +434,6 @@ class Activity extends SpatieActivity
         return $connection->transaction(fn (): bool => parent::performInsert($query));
     }
 
-    private function captureCauserEmployeeContext(): void
-    {
-        // Employees no longer belong to OUs. Without an explicit entitlement
-        // mapping, no OU-scoped employee snapshot can be attributed safely.
-    }
-
     /**
      * Build the tamper-evident payload used by the activity hash chain.
      *
@@ -473,8 +450,6 @@ class Activity extends SpatieActivity
             'causer_type' => $attributes['causer_type'] ?? null,
             'causer_id' => $attributes['causer_id'] ?? null,
             'causer_employee_id' => $attributes['causer_employee_id'] ?? null,
-            'causer_employee_organizational_unit_id' => $attributes['causer_employee_organizational_unit_id'] ?? null,
-            'causer_employee_management_level' => $attributes['causer_employee_management_level'] ?? null,
             'event' => $attributes['event'] ?? null,
             'attribute_changes' => $attributes['attribute_changes'] ?? null,
             'properties' => $attributes['properties'] ?? null,
@@ -519,54 +494,6 @@ class Activity extends SpatieActivity
     }
 
     /**
-     * Validate that organizational unit belongs to same tenant.
-     *
-     * Extracted to dedicated method for better separation of concerns
-     * and testability (Copilot Review #2644220004).
-     *
-     * Caches tenant_id to avoid repeated property access (Issue #402).
-     *
-     * Provides detailed error messages with IDs for debugging.
-     *
-     * @throws \InvalidArgumentException If tenant_id is not set or OU validation fails
-     */
-    protected function validateOrganizationalUnit(): void
-    {
-        // Cache tenant_id to avoid repeated property access (Issue #402)
-        $tenantId = $this->tenant_id;
-
-        if ($tenantId === null) {
-            throw new \InvalidArgumentException(
-                'Activity tenant_id must be set before validating organizational_unit_id'
-            );
-        }
-
-        $organizationalUnit = OrganizationalUnit::withTrashed()
-            ->select(['id', 'tenant_id'])
-            ->find($this->organizational_unit_id);
-
-        if ($organizationalUnit === null) {
-            throw new \InvalidArgumentException(
-                sprintf(
-                    "Organizational unit '%s' does not exist",
-                    $this->organizational_unit_id
-                )
-            );
-        }
-
-        if ((int) $organizationalUnit->tenant_id !== (int) $tenantId) {
-            throw new \InvalidArgumentException(
-                sprintf(
-                    "Organizational unit '%s' belongs to tenant '%s' but activity log belongs to tenant '%s'",
-                    $this->organizational_unit_id,
-                    (string) $organizationalUnit->tenant_id,
-                    (string) $tenantId
-                )
-            );
-        }
-    }
-
-    /**
      * Build hash chain by linking to previous log.
      *
      * Calculates SHA256 hash of current log data concatenated with
@@ -575,7 +502,7 @@ class Activity extends SpatieActivity
      * Uses PostgreSQL row-level locking within a transaction to reduce
      * race conditions when multiple logs are created concurrently (Issue #402)
      * by applying DB::transaction() + lockForUpdate() around the lookup of
-     * the previous activity for the same tenant / organizational unit.
+     * the previous activity for the same tenant.
      *
      * Unlike Customer::generateCustomerNumber() and Site::generateSiteNumber(),
      * which are static and control when they run, this method executes from a
@@ -633,8 +560,6 @@ class Activity extends SpatieActivity
                 'causer_type' => $this->causer_type,
                 'causer_id' => $this->causer_id,
                 'causer_employee_id' => $this->causer_employee_id,
-                'causer_employee_organizational_unit_id' => $this->causer_employee_organizational_unit_id,
-                'causer_employee_management_level' => $this->causer_employee_management_level,
                 'event' => $this->event,
                 'attribute_changes' => $this->attribute_changes,
                 'properties' => $this->properties,
@@ -680,8 +605,6 @@ class Activity extends SpatieActivity
             'causer_type' => $this->causer_type,
             'causer_id' => $this->causer_id,
             'causer_employee_id' => $this->causer_employee_id,
-            'causer_employee_organizational_unit_id' => $this->causer_employee_organizational_unit_id,
-            'causer_employee_management_level' => $this->causer_employee_management_level,
             'event' => $this->event,
             'attribute_changes' => $this->attribute_changes,
             'properties' => $this->properties,
@@ -908,16 +831,6 @@ class Activity extends SpatieActivity
     public function subject(): \Illuminate\Database\Eloquent\Relations\MorphTo
     {
         return $this->morphTo();
-    }
-
-    /**
-     * Get the organizational unit this log belongs to.
-     *
-     * @return BelongsTo<OrganizationalUnit, $this>
-     */
-    public function organizationalUnit(): BelongsTo
-    {
-        return $this->belongsTo(OrganizationalUnit::class, 'organizational_unit_id');
     }
 
     /**

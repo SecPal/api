@@ -4,7 +4,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 use App\Models\Employee;
-use App\Models\OrganizationalUnit;
 use App\Models\Tenant;
 use App\Models\TenantKey;
 use Illuminate\Database\QueryException;
@@ -53,13 +52,6 @@ test('employees table allows duplicate employee numbers across tenants', functio
     $tenantOne = Tenant::factory()->create();
     $tenantTwo = Tenant::factory()->create();
 
-    $unitOne = OrganizationalUnit::factory()->create([
-        'tenant_id' => $tenantOne->id,
-    ]);
-    $unitTwo = OrganizationalUnit::factory()->create([
-        'tenant_id' => $tenantTwo->id,
-    ]);
-
     Employee::factory()->create([
         'tenant_id' => $tenantOne->id,
         'employee_number' => 'EMP-2026-0001',
@@ -79,10 +71,6 @@ test('employees table allows duplicate employee numbers across tenants', functio
 
 test('employees table rejects duplicate employee numbers within the same tenant', function (): void {
     $tenant = Tenant::factory()->create();
-
-    $unit = OrganizationalUnit::factory()->create([
-        'tenant_id' => $tenant->id,
-    ]);
 
     Employee::factory()->create([
         'tenant_id' => $tenant->id,

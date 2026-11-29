@@ -5,17 +5,12 @@
 
 use App\Models\Employee;
 use App\Models\EmployeeAddress;
-use App\Models\EmployeeDocument;
-use App\Models\Establishment;
-use App\Models\LegalEntity;
-use App\Models\Qualification;
 use App\Models\Tenant;
 use App\Models\TenantKey;
 use App\Models\User;
 use App\Observers\EmployeeObserver;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
-use Illuminate\Support\Str;
 
 uses(RefreshDatabase::class)->group('unit', 'models', 'employee');
 
@@ -194,39 +189,6 @@ test('employee status state machine methods work correctly', function () {
     expect($terminated->isActive())->toBeFalse();
 });
 
-test('employee can activate when onboarding is complete, workflow is ready, and contract has started', function () {
-    $employee = Employee::factory()->create([
-        'status' => 'pre_contract',
-        'onboarding_completed' => true,
-        'onboarding_workflow_status' => Employee::WORKFLOW_STATUS_READY_FOR_ACTIVATION,
-        'contract_start_date' => now()->subDay(),
-    ]);
-
-    expect($employee->canActivate())->toBeTrue();
-});
-
-test('employee cannot activate when onboarding incomplete', function () {
-    $employee = Employee::factory()->create([
-        'status' => 'pre_contract',
-        'onboarding_completed' => false,
-        'onboarding_workflow_status' => Employee::WORKFLOW_STATUS_READY_FOR_ACTIVATION,
-        'contract_start_date' => now()->subDay(),
-    ]);
-
-    expect($employee->canActivate())->toBeFalse();
-});
-
-test('employee cannot activate when onboarding workflow is not ready for activation', function () {
-    $employee = Employee::factory()->create([
-        'status' => 'pre_contract',
-        'onboarding_completed' => true,
-        'onboarding_workflow_status' => Employee::WORKFLOW_STATUS_CONTRACT_CONFIRMED,
-        'contract_start_date' => now()->subDay(),
-    ]);
-
-    expect($employee->canActivate())->toBeFalse();
-});
-
 test('employee onboarding workflow transitions follow the allowed state machine', function () {
     $employee = Employee::factory()->create([
         'status' => Employee::STATUS_PRE_CONTRACT,
@@ -254,10 +216,10 @@ test('employee onboarding workflow readiness sync promotes contract confirmed em
     $employee = Employee::factory()->create([
         'status' => Employee::STATUS_PRE_CONTRACT,
         'onboarding_workflow_status' => Employee::WORKFLOW_STATUS_CONTRACT_CONFIRMED,
-        'contract_start_date' => now()->subDay(),
     ]);
 
-    expect($employee->syncActivationReadinessWorkflow())->toBeTrue();
+    expect($employee->syncActivationReadinessWorkflow(false))->toBeFalse();
+    expect($employee->syncActivationReadinessWorkflow(true))->toBeTrue();
     expect($employee->fresh()->onboarding_workflow_status)->toBe(Employee::WORKFLOW_STATUS_READY_FOR_ACTIVATION);
 });
 
@@ -303,35 +265,15 @@ test('get default onboarding steps returns consistent structure with completed a
     }
 });
 
-test('employee relationships load correctly', function () {
-    $legalEntity = LegalEntity::factory()->forTenant($this->tenant->id)->create();
-    $establishment = Establishment::factory()->create([
-        'tenant_id' => $this->tenant->id,
-        'legal_entity_id' => $legalEntity->id,
-    ]);
-    $user = User::factory()->create();
+test('employee relationships preserve the actual Tenant and dedicated records', function (): void {
+    $employee = Employee::factory()->create(['tenant_id' => $this->tenant->id]);
+    $account = User::factory()->create();
+    $membership = createTenantTestMembership($this->tenant, $account, ['employees.read'], $employee);
 
-    $employee = Employee::factory()->create([
-        'legal_entity_id' => $legalEntity->id,
-        'establishment_id' => $establishment->id,
-        'user_id' => $user->id,
-    ]);
-
-    $qualification = Qualification::factory()->create(['tenant_id' => $this->tenant->id]);
-    $employee->qualifications()->attach($qualification->id, [
-        'id' => Str::uuid()->toString(),
-        'obtained_date' => now(),
-    ]);
-
-    EmployeeDocument::factory()->create(['employee_id' => $employee->id]);
-
-    $employee->load(['user', 'legalEntity', 'establishment', 'qualifications', 'documents']);
-
-    expect($employee->user)->toBeInstanceOf(User::class);
-    expect($employee->legalEntity)->toBeInstanceOf(LegalEntity::class);
-    expect($employee->establishment)->toBeInstanceOf(Establishment::class);
-    expect($employee->qualifications)->toHaveCount(1);
-    expect($employee->documents)->toHaveCount(1);
+    expect($employee->tenant->is($this->tenant))->toBeTrue()
+        ->and($employee->tenantMembership->is($membership))->toBeTrue()
+        ->and($employee->documents()->count())->toBe(0)
+        ->and($employee->employeeQualifications()->count())->toBe(0);
 });
 
 test('employee mutators trigger encryption', function () {
@@ -409,33 +351,6 @@ test('employee can terminate returns true for active and on leave', function () 
     expect($terminated->canTerminate())->toBeFalse();
 });
 
-test('onboarding invitations are only available for pre-contract employees', function () {
-    $applicant = Employee::factory()->create([
-        'tenant_id' => $this->tenant->id,
-        'status' => Employee::STATUS_APPLICANT,
-    ]);
-    $preContract = Employee::factory()->preContract()->create(['tenant_id' => $this->tenant->id]);
-    $active = Employee::factory()->active()->create(['tenant_id' => $this->tenant->id]);
-    $onLeave = Employee::factory()->onLeave()->create(['tenant_id' => $this->tenant->id]);
-    $terminated = Employee::factory()->terminated()->create(['tenant_id' => $this->tenant->id]);
-
-    expect($applicant->canReceiveOnboardingInvitation())->toBeFalse()
-        ->and($preContract->canReceiveOnboardingInvitation())->toBeTrue()
-        ->and($active->canReceiveOnboardingInvitation())->toBeFalse()
-        ->and($onLeave->canReceiveOnboardingInvitation())->toBeFalse()
-        ->and($terminated->canReceiveOnboardingInvitation())->toBeFalse()
-        ->and(Employee::VALID_STATUSES)->toBe([
-            Employee::STATUS_APPLICANT,
-            Employee::STATUS_PRE_CONTRACT,
-            Employee::STATUS_ACTIVE,
-            Employee::STATUS_ON_LEAVE,
-            Employee::STATUS_TERMINATED,
-        ])
-        ->and(Employee::INVITABLE_STATUSES)->toBe([
-            Employee::STATUS_PRE_CONTRACT,
-        ]);
-});
-
 test('employee scopes applicants and on leave work correctly', function () {
     Employee::factory()->create([
         'tenant_id' => $this->tenant->id,
@@ -454,22 +369,6 @@ test('employee scopes applicants and on leave work correctly', function () {
     expect(Employee::onLeave()->get())->toHaveCount(1);
 });
 
-test('employee scopes with and without user account', function () {
-    $user = User::factory()->create();
-
-    Employee::factory()->create([
-        'tenant_id' => $this->tenant->id,
-        'user_id' => $user->id,
-    ]);
-    Employee::factory()->create([
-        'tenant_id' => $this->tenant->id,
-        'user_id' => null,
-    ]);
-
-    expect(Employee::withUserAccount()->get())->toHaveCount(1);
-    expect(Employee::withoutUserAccount()->get())->toHaveCount(1);
-});
-
 test('employee nullable encrypted fields handle null values', function () {
     $employee = Employee::factory()->create([
         'tenant_id' => $this->tenant->id,
@@ -483,138 +382,4 @@ test('employee nullable encrypted fields handle null values', function () {
     expect($employee->hourly_rate)->toBeNull();
     expect($employee->tax_id)->toBeNull();
     expect($employee->social_security_number)->toBeNull();
-});
-
-test('scopeWithinLevelRange filters only non-management when maxLevel is null', function () {
-    // Create employees: 2 non-management, 2 management
-    Employee::factory()->create([
-        'tenant_id' => $this->tenant->id,
-        'management_level' => 0,
-    ]);
-    Employee::factory()->create([
-        'tenant_id' => $this->tenant->id,
-        'management_level' => 0,
-    ]);
-    Employee::factory()->create([
-        'tenant_id' => $this->tenant->id,
-        'management_level' => 5,
-    ]);
-    Employee::factory()->create([
-        'tenant_id' => $this->tenant->id,
-        'management_level' => 10,
-    ]);
-
-    // maxLevel = NULL should return ONLY non-management employees
-    $result = Employee::withinLevelRange(null, null)->get();
-
-    expect($result)->toHaveCount(2);
-    expect($result->every(fn ($e) => $e->management_level === 0))->toBeTrue();
-});
-
-test('scopeWithinLevelRange filters only non-management when maxLevel is 0', function () {
-    // Create employees: 1 non-management, 2 management
-    Employee::factory()->create([
-        'tenant_id' => $this->tenant->id,
-        'management_level' => 0,
-    ]);
-    Employee::factory()->create([
-        'tenant_id' => $this->tenant->id,
-        'management_level' => 3,
-    ]);
-    Employee::factory()->create([
-        'tenant_id' => $this->tenant->id,
-        'management_level' => 7,
-    ]);
-
-    // maxLevel = 0 should return ONLY non-management employees
-    $result = Employee::withinLevelRange(null, 0)->get();
-
-    expect($result)->toHaveCount(1);
-    expect($result->first()->management_level)->toBe(0);
-});
-
-test('scopeWithinLevelRange filters management within range when both min and max provided', function () {
-    // Create employees with various management levels
-    Employee::factory()->create([
-        'tenant_id' => $this->tenant->id,
-        'management_level' => 0, // Non-management
-    ]);
-    Employee::factory()->create([
-        'tenant_id' => $this->tenant->id,
-        'management_level' => 2, // Below range
-    ]);
-    Employee::factory()->create([
-        'tenant_id' => $this->tenant->id,
-        'management_level' => 5, // In range
-    ]);
-    Employee::factory()->create([
-        'tenant_id' => $this->tenant->id,
-        'management_level' => 8, // In range
-    ]);
-    Employee::factory()->create([
-        'tenant_id' => $this->tenant->id,
-        'management_level' => 12, // Above range
-    ]);
-
-    // Should return only employees with management_level between 5 and 10
-    $result = Employee::withinLevelRange(5, 10)->get();
-
-    expect($result)->toHaveCount(2);
-    expect($result->every(fn ($e) => $e->management_level >= 5 && $e->management_level <= 10))->toBeTrue();
-});
-
-test('scopeWithinLevelRange filters management up to max when only maxLevel provided', function () {
-    // Create employees with various management levels
-    Employee::factory()->create([
-        'tenant_id' => $this->tenant->id,
-        'management_level' => 0, // Non-management
-    ]);
-    Employee::factory()->create([
-        'tenant_id' => $this->tenant->id,
-        'management_level' => 3,
-    ]);
-    Employee::factory()->create([
-        'tenant_id' => $this->tenant->id,
-        'management_level' => 7,
-    ]);
-    Employee::factory()->create([
-        'tenant_id' => $this->tenant->id,
-        'management_level' => 12,
-    ]);
-
-    // minLevel = null, maxLevel = 8 → should return management employees with level <= 8
-    $result = Employee::withinLevelRange(null, 8)->get();
-
-    expect($result)->toHaveCount(2);
-    expect($result->every(fn ($e) => $e->management_level !== 0 && $e->management_level <= 8))->toBeTrue();
-});
-
-test('scopeWithinLevelRange filters management from min when minLevel provided with high maxLevel', function () {
-    // Create employees with various management levels
-    Employee::factory()->create([
-        'tenant_id' => $this->tenant->id,
-        'management_level' => 0, // Non-management
-    ]);
-    Employee::factory()->create([
-        'tenant_id' => $this->tenant->id,
-        'management_level' => 1,
-    ]);
-    Employee::factory()->create([
-        'tenant_id' => $this->tenant->id,
-        'management_level' => 5,
-    ]);
-    Employee::factory()->create([
-        'tenant_id' => $this->tenant->id,
-        'management_level' => 10,
-    ]);
-    Employee::factory()->create([
-        'tenant_id' => $this->tenant->id,
-        'management_level' => 100,
-    ]);
-
-    // minLevel = 5, maxLevel = 255 → should return management employees with level >= 5
-    $result = Employee::withinLevelRange(5, 255)->get();
-
-    expect($result)->toHaveCount(3);
-    expect($result->every(fn ($e) => $e->management_level !== 0 && $e->management_level >= 5))->toBeTrue();
 });

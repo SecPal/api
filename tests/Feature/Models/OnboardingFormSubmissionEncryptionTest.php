@@ -4,7 +4,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 use App\Exceptions\CorruptedEncryptedAttributeException;
-use App\Mail\OnboardingNameChangedMail;
 use App\Models\Employee;
 use App\Models\OnboardingFormSubmission;
 use App\Models\OnboardingFormTemplate;
@@ -12,10 +11,8 @@ use App\Models\Tenant;
 use App\Models\TenantKey;
 use Illuminate\Contracts\Encryption\DecryptException;
 use Illuminate\Foundation\Testing\RefreshDatabase;
-use Illuminate\Mail\SendQueuedMailable;
 use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\DB;
-use Illuminate\Support\Facades\Queue;
 use Illuminate\Support\Str;
 
 /**
@@ -144,24 +141,6 @@ describe('OnboardingFormSubmission Encryption', function () {
         $stored = OnboardingFormSubmission::query()->findOrFail($id);
         expect($stored->id)->toBe($id)
             ->and($stored->review_notes)->toBe('Synthetic review');
-    });
-
-    test('the stored mail job and its application-level envelope contain no tenant plaintext', function () {
-        $employee = Employee::factory()->create(['tenant_id' => $this->tenant->id]);
-        $mail = (new OnboardingNameChangedMail($employee, 'Synthetic Former Given Name', 'Synthetic Former Surname', null, null))
-            ->to('synthetic-hr@example.test')->beforeCommit();
-        $queue = 'synthetic-onboarding-encryption';
-        Queue::connection('database')->push(new SendQueuedMailable($mail), queue: $queue);
-
-        $raw = DB::table('jobs')->where('queue', $queue)->value('payload');
-        expect($raw)->toBeString()
-            ->not->toContain('Synthetic Former Surname')
-            ->not->toContain('synthetic-hr@example.test');
-
-        $payload = json_decode($raw, true, flags: JSON_THROW_ON_ERROR);
-        $serialized = Crypt::decrypt($payload['data']['command']);
-        expect($serialized)->toBeString()->not->toContain('Synthetic Former Surname');
-        expect($mail->content()->with['oldLastName'])->toBe('Synthetic Former Surname');
     });
 
     test('form_data can be null', function () {

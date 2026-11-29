@@ -212,7 +212,9 @@ final readonly class CustomerSiteService
             $data = array_intersect_key($attributes, array_flip(self::SITE_FIELDS));
             $updated = (clone $site)->fill($data);
             if ($customerId !== $site->customer_id || $establishmentId !== $site->establishment_id) {
-                $this->authorizeTarget($actor, $tenantId, 'sites.update', ['customer' => $customerId, 'establishment' => $establishmentId, 'site' => $id]);
+                if (! $this->access->allows($actor, $tenantId, 'sites.update', ['customer' => $customerId, 'establishment' => $establishmentId, 'site' => $id])) {
+                    throw new AuthorizationException;
+                }
                 $this->lockActiveRelationship($tenantId, $customerId, $establishmentId);
             } elseif (SiteCoverage::siteExpands($site, $updated)) {
                 $this->lockActiveRelationship($tenantId, $customerId, $establishmentId);
@@ -253,12 +255,12 @@ final readonly class CustomerSiteService
 
     private function lockActivePair(int $tenantId, string $customerId, string $establishmentId): void
     {
-        if (! $this->lockCustomer($tenantId, $customerId)->is_active) {
-            throw $this->unavailableRelationship();
-        }
         try {
+            if (! $this->lockCustomer($tenantId, $customerId)->is_active) {
+                throw $this->unavailableRelationship();
+            }
             $this->establishments->lockAssignable($tenantId, $establishmentId);
-        } catch (DomainException) {
+        } catch (DomainException|ModelNotFoundException) {
             throw $this->unavailableRelationship();
         }
     }

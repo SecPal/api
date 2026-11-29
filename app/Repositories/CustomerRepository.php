@@ -57,7 +57,7 @@ final class CustomerRepository
     public function lockRepresentationWriters(): void
     {
         DB::statement(<<<'SQL'
-            LOCK TABLE customers, customer_establishments, sites, customer_assignments, users
+            LOCK TABLE customers, customer_establishments, sites
             IN SHARE ROW EXCLUSIVE MODE
             SQL);
     }
@@ -65,9 +65,7 @@ final class CustomerRepository
     public function lockRepresentationAuthorizationWriters(): void
     {
         DB::statement(<<<'SQL'
-            LOCK TABLE site_assignments, model_has_permissions, model_has_roles,
-                role_has_permissions, permissions, roles,
-                user_internal_organizational_scopes
+            LOCK TABLE access_assignments, access_assignment_targets, access_roles, access_role_permissions
             IN SHARE ROW EXCLUSIVE MODE
             SQL);
     }

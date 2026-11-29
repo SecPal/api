@@ -65,6 +65,45 @@ final readonly class AccessAssignmentService
         }
     }
 
+    /** @return list<AccessScope> */
+    public function scopesFor(TenantMembership $context, string $permission): array
+    {
+        return $this->withAuthority($context, $context, function (TenantMembership $membership, CarbonImmutable $at) use ($permission): array {
+            $scopes = [];
+            foreach ($this->grants->effective($membership, $at) as $grant) {
+                foreach ($grant->targets as $target) {
+                    if ($grant->allows($permission, $target, $at)) {
+                        $scopes[$target->key()] = $target;
+                    }
+                }
+            }
+
+            return array_values($scopes);
+        });
+    }
+
+    /** @return list<AccessAssignment> */
+    public function visibleTo(TenantMembership $actor, TenantMembership $recipient): array
+    {
+        return $this->withAuthority($actor, $recipient, function (TenantMembership $current, CarbonImmutable $at) use ($recipient): array {
+            $grants = array_values(array_filter(
+                iterator_to_array($this->grants->effective($current, $at), preserve_keys: false),
+                static fn (EffectiveAccessAssignment $grant): bool => in_array(AccessPermissionCatalog::READ, $grant->permissions, true),
+            ));
+            if ($grants === []) {
+                throw new AuthorizationException;
+            }
+
+            return array_values($this->assignments->forMembership($recipient)->filter(function (AccessAssignment $assignment) use ($grants, $at): bool {
+                $targets = $this->assignments->targets($assignment);
+
+                return $targets !== [] && array_all($targets, static fn (AccessScope $target): bool => array_any(
+                    $grants, static fn (EffectiveAccessAssignment $grant): bool => $grant->allows(AccessPermissionCatalog::READ, $target, $at),
+                ));
+            })->all());
+        }, allowDetached: true);
+    }
+
     /** @param list<string>|null $approvedRolePermissions */
     public function grant(
         TenantMembership $actor,
@@ -92,20 +131,46 @@ final readonly class AccessAssignmentService
         });
     }
 
+    /** @param array{right: array{kind: string, name: string}, scopes: list<array{kind: string, target_id?: string}>, valid_from: string, valid_until: ?string} $grant */
+    public function inputFor(TenantMembership $actor, ?string $employeeId, array $grant): AccessAssignmentInput
+    {
+        $targets = array_map(static function (array $entry) use ($employeeId): AccessScope {
+            $kind = AccessScopeType::from($entry['kind']);
+            $target = $entry['target_id'] ?? null;
+            if ($kind === AccessScopeType::Tenant || $kind === AccessScopeType::LinkedEmployee) {
+                if ($target !== null) {
+                    throw new InvalidArgumentException('The scope target is derived.');
+                }
+                $target = $kind === AccessScopeType::LinkedEmployee
+                    ? ($employeeId ?? throw new AuthorizationException) : null;
+            }
+
+            return AccessScope::make($kind, $target);
+        }, $grant['scopes']);
+        $from = CarbonImmutable::parse($grant['valid_from']);
+        $until = $grant['valid_until'] === null ? null : CarbonImmutable::parse($grant['valid_until']);
+        $name = $grant['right']['name'];
+
+        return $grant['right']['kind'] === 'permission'
+            ? AccessAssignmentInput::permission($name, $targets, $from, $until)
+            : AccessAssignmentInput::role(
+                $this->assignments->roleId($actor->tenant_id, $name) ?? throw new AuthorizationException, $targets, $from, $until,
+            );
+    }
+
     /** @return list<string> The role permissions approved by the inviter. */
-    public function authorizePlannedGrant(TenantMembership $actor, AccessAssignmentInput $input): array
+    public function authorizePlannedGrant(TenantMembership $actor, AccessAssignmentInput $input, ?string $employeeId = null): array
     {
         $userId = $actor->user_id ?? throw new AuthorizationException;
 
-        return $this->memberships->forAccount($userId, function () use ($actor, $input, $userId): array {
+        return $this->memberships->forAccount($userId, function () use ($actor, $input, $userId, $employeeId): array {
             $authority = $this->memberships->reconcile($actor->tenant_id, $userId);
             if ($authority->id !== $actor->id || $authority->state !== TenantMembershipState::Active) {
                 throw new AuthorizationException;
             }
             $roleCeiling = $input->roleId === null ? [] : $this->assignments->rolePermissions($actor->tenant_id, $input->roleId);
             $ceiling = iterator_to_array($this->grants->effective($authority, now()->toImmutable()), preserve_keys: false);
-            // An invitation alone cannot establish a local Employee link.
-            $recipient = (new TenantMembership)->forceFill(['tenant_id' => $actor->tenant_id]);
+            $recipient = (new TenantMembership)->forceFill(['tenant_id' => $actor->tenant_id, 'employee_id' => $employeeId]);
             $this->confirmDelegation($recipient, $input, $roleCeiling, $ceiling, forIssue: false);
 
             return $roleCeiling;
@@ -324,7 +389,6 @@ final readonly class AccessAssignmentService
             ])->tap(function ($activity) use ($assignment): void {
                 /** @var Activity $activity */
                 $activity->tenant_id = $assignment->tenant_id;
-                $activity->suppressRequestOrganizationalUnitCapture();
             })->log('Access assignment '.$event);
         if ($logged === null) {
             throw new LogicException('Access assignment audit unavailable.');

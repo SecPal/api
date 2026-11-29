@@ -11,23 +11,21 @@ use App\Enums\InternalCostCenterStatus;
 use App\Exceptions\CostCenterAllocationConflictException;
 use App\Exceptions\CostCenterAllocationInactiveTargetException;
 use App\Exceptions\CostCenterAllocationTargetNotFoundException;
+use App\Http\Middleware\BindActiveMembership;
 use App\Models\Activity;
 use App\Models\CostCenterAllocation;
 use App\Models\ServiceBooking;
 use App\Models\User;
 use App\Repositories\CostCenterAllocationRepository;
-use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Database\Eloquent\ModelNotFoundException;
 use Illuminate\Database\QueryException;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Gate;
-use Spatie\Permission\PermissionRegistrar;
 
 final readonly class CostCenterAllocationService
 {
     public function __construct(
         private CostCenterAllocationRepository $allocations,
-        private PermissionRegistrar $permissions,
         private CostCenterAllocationAuditRecorder $audits,
     ) {}
 
@@ -87,11 +85,7 @@ final readonly class CostCenterAllocationService
     private function authorizeActor(User $actor, string $ability): int
     {
         Gate::forUser($actor)->authorize($ability, CostCenterAllocation::class);
-        $tenantId = $this->permissions->getPermissionsTeamId();
-        if (! is_int($tenantId) || $actor->tenant_id === null || $actor->tenant_id !== $tenantId) {
-            throw new AuthorizationException;
-        }
 
-        return $tenantId;
+        return BindActiveMembership::get(request())->tenant_id;
     }
 }

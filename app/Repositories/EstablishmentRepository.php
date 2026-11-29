@@ -12,6 +12,7 @@ use App\Models\Organization\EstablishmentVersion;
 use DateTimeInterface;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\ModelNotFoundException;
+use Illuminate\Database\Query\Builder as QueryBuilder;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 use LogicException;
@@ -59,6 +60,16 @@ final class EstablishmentRepository
     {
         return EstablishmentVersion::query()->where('tenant_id', $tenantId)
             ->where('establishment_id', $establishmentId)->find($versionId);
+    }
+
+    /** @return Builder<EstablishmentVersion> */
+    public function currentVersions(int $tenantId): Builder
+    {
+        return EstablishmentVersion::query()->where('tenant_id', $tenantId)
+            ->whereNotExists(static fn (QueryBuilder $later) => $later->from('establishment_versions as later')
+                ->whereColumn('later.tenant_id', 'establishment_versions.tenant_id')
+                ->whereColumn('later.establishment_id', 'establishment_versions.establishment_id')
+                ->whereColumn('later.effective_at', '>', 'establishment_versions.effective_at'));
     }
 
     /** @param array{name: string, code: ?string, address: array<string, mixed>} $details */

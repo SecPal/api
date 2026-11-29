@@ -8,17 +8,16 @@ declare(strict_types=1);
 use App\Models\Tenant;
 use App\Models\TenantKey;
 use App\Models\User;
-use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Str;
+use Tests\Support\RebuildsTestDatabase;
 
-use function Pest\Laravel\actingAs;
 use function Pest\Laravel\deleteJson;
 use function Pest\Laravel\putJson;
 
-uses(RefreshDatabase::class);
+uses(RebuildsTestDatabase::class)->group('serial');
 
 beforeEach(function (): void {
     incrementTestKekCounter();
@@ -26,6 +25,7 @@ beforeEach(function (): void {
     TenantKey::generateKek();
 
     config([
+        'session.driver' => 'database',
         'bootstrap.features.notification_channels.android_fcm' => true,
         'bootstrap.features.notification_channels.web_push' => false,
         'bootstrap.notification_channels.android_fcm.metadata_revision' => 3,
@@ -47,7 +47,8 @@ afterEach(function (): void {
 function createPushDeviceContext(): array
 {
     $tenant = Tenant::factory()->create();
-    $user = User::factory()->create(['tenant_id' => $tenant->id]);
+    $user = User::factory()->create();
+    createTenantTestMembership($tenant, $user, ['customers.read']);
 
     return [
         'tenant' => $tenant,
@@ -62,10 +63,10 @@ function createBrowserPushContext(): array
 {
     $tenant = Tenant::factory()->create();
     $user = User::factory()->create([
-        'tenant_id' => $tenant->id,
         'email' => 'browser-web-push-'.Str::uuid().'@testing.secpal.dev',
         'password' => Hash::make('password123'),
     ]);
+    createTenantTestMembership($tenant, $user, ['customers.read']);
 
     return [
         'tenant' => $tenant,
@@ -85,10 +86,15 @@ function enableWebPushNotificationChannel(): void
 
 function loginBrowserSession(Tests\TestCase $testCase, User $user): void
 {
-    $testCase->withHeaders(spaCsrfHeaders($testCase))->postJson('/v1/auth/login', [
+    $cookie = config('session.cookie');
+    $response = $testCase->withCredentials()->withHeaders(spaCsrfHeaders($testCase))->postJson('/v1/auth/login', [
         'email' => $user->emailForDisplay(),
         'password' => 'password123',
     ])->assertOk();
+    $session = $response->getCookie($cookie);
+    expect($session)->not->toBeNull();
+    $testCase->withCookie($cookie, $session->getValue());
+    Auth::forgetGuards();
 }
 
 function androidNotificationInstallationPayload(string $pushToken, string $lifecycleEvent = 'registered'): array
@@ -149,11 +155,12 @@ function webPushPayload(string $endpoint, string $lifecycleEvent = 'registered')
 }
 
 test('authenticated user can create android notification installation', function (): void {
+    Carbon::setTestNow(Carbon::parse('2026-05-30 12:34:56 UTC'));
+
     ['tenant' => $tenant, 'user' => $user] = createPushDeviceContext();
 
-    actingAs($user, 'sanctum');
-
-    Carbon::setTestNow(Carbon::parse('2026-05-30 12:34:56 UTC'));
+    Auth::forgetGuards();
+    $this->withToken(issueTenantTestToken($user));
 
     $installationId = 'a0b1c2d3-e4f5-4a67-89ab-0c1d2e3f4a5b';
 
@@ -357,7 +364,8 @@ test('session-authenticated browser user can rotate an existing web push notific
 test('android notification installation accepts integer-like numeric strings for non-schema fields', function (): void {
     ['tenant' => $tenant, 'user' => $user] = createPushDeviceContext();
 
-    actingAs($user, 'sanctum');
+    Auth::forgetGuards();
+    $this->withToken(issueTenantTestToken($user));
 
     $installationId = 'a0b1c2d3-e4f5-4a67-89ab-0c1d2e3f4a5b';
 
@@ -406,13 +414,15 @@ test('android notification installation rejects non-canonical and malformed sche
 
     $installationId = 'a0b1c2d3-e4f5-4a67-89ab-0c1d2e3f4a5b';
 
-    actingAs($otherUser, 'sanctum');
+    Auth::forgetGuards();
+    $this->withToken(issueTenantTestToken($otherUser));
 
     putJson('/v1/me/notification-installations/'.$installationId, androidNotificationInstallationPayload(
         'other-tenant-token-1234567890-abcdefghijklmnopqrstuvwxyz'
     ))->assertCreated();
 
-    actingAs($user, 'sanctum');
+    Auth::forgetGuards();
+    $this->withToken(issueTenantTestToken($user));
 
     $payload = androidNotificationInstallationPayload(
         'e6pGmJq4Yk12:APA91bH8mP7rQ6sT5uV4wX3yZ2aBcDeFgHiJkLmNoPqRsTuVwXyZ1234567890abcdef'
@@ -482,7 +492,8 @@ test('session-authenticated browser notification installation rejects schema 3 w
 test('repeating put updates the existing android notification installation', function (): void {
     ['tenant' => $tenant, 'user' => $user] = createPushDeviceContext();
 
-    actingAs($user, 'sanctum');
+    Auth::forgetGuards();
+    $this->withToken(issueTenantTestToken($user));
 
     $installationId = 'a0b1c2d3-e4f5-4a67-89ab-0c1d2e3f4a5b';
 
@@ -539,7 +550,8 @@ test('repeating put clears stale web push credentials when switching an installa
     ['tenant' => $tenant, 'user' => $user] = createPushDeviceContext();
 
     enableWebPushNotificationChannel();
-    actingAs($user, 'sanctum');
+    Auth::forgetGuards();
+    $this->withToken(issueTenantTestToken($user));
 
     $installationId = 'c2d3e4f5-a6b7-489a-8bcd-2e3f4a5b6c7d';
 
@@ -586,12 +598,14 @@ test('same installation id can be registered independently in another tenant', f
 
     $installationId = 'a0b1c2d3-e4f5-4a67-89ab-0c1d2e3f4a5b';
 
-    actingAs($firstUser, 'sanctum');
+    Auth::forgetGuards();
+    $this->withToken(issueTenantTestToken($firstUser));
     putJson('/v1/me/notification-installations/'.$installationId, androidNotificationInstallationPayload(
         'e6pGmJq4Yk12:APA91bH8mP7rQ6sT5uV4wX3yZ2aBcDeFgHiJkLmNoPqRsTuVwXyZ1234567890abcdef'
     ))->assertCreated();
 
-    actingAs($secondUser, 'sanctum');
+    Auth::forgetGuards();
+    $this->withToken(issueTenantTestToken($secondUser));
     putJson('/v1/me/notification-installations/'.$installationId, androidNotificationInstallationPayload(
         'n1m2b3v4c5x6:APA91bH0a1b2c3d4e5f6g7h8i9j0kLmNoPqRsTuVwXyZ76543210ghijkl90mnopqr'
     ))->assertCreated();
@@ -612,7 +626,8 @@ test('same installation id can be registered independently in another tenant', f
 test('authenticated user can revoke their android notification installation', function (): void {
     ['tenant' => $tenant, 'user' => $user] = createPushDeviceContext();
 
-    actingAs($user, 'sanctum');
+    Auth::forgetGuards();
+    $this->withToken(issueTenantTestToken($user));
 
     $installationId = 'a0b1c2d3-e4f5-4a67-89ab-0c1d2e3f4a5b';
 
@@ -633,12 +648,12 @@ test('authenticated user can revoke their android notification installation', fu
 });
 
 test('session-authenticated browser user can revoke their web push notification installation', function (): void {
+    Carbon::setTestNow(Carbon::parse('2026-05-30 12:34:56 UTC'));
+
     ['tenant' => $tenant, 'user' => $user] = createBrowserPushContext();
 
     enableWebPushNotificationChannel();
     loginBrowserSession($this, $user);
-
-    Carbon::setTestNow(Carbon::parse('2026-05-30 12:34:56 UTC'));
 
     $installationId = 'b1c2d3e4-f5a6-4789-8abc-1d2e3f4a5b6c';
 
@@ -669,7 +684,8 @@ test('session-authenticated browser user can revoke their web push notification 
 test('revoking a missing notification installation returns not found', function (): void {
     ['user' => $user] = createPushDeviceContext();
 
-    actingAs($user, 'sanctum');
+    Auth::forgetGuards();
+    $this->withToken(issueTenantTestToken($user));
 
     deleteJson('/v1/me/notification-installations/a0b1c2d3-e4f5-4a67-89ab-0c1d2e3f4a5b')
         ->assertNotFound();
@@ -682,7 +698,8 @@ test('android notification installation is rejected when the deployment disables
         'bootstrap.features.notification_channels.android_fcm' => false,
     ]);
 
-    actingAs($user, 'sanctum');
+    Auth::forgetGuards();
+    $this->withToken(issueTenantTestToken($user));
 
     putJson('/v1/me/notification-installations/a0b1c2d3-e4f5-4a67-89ab-0c1d2e3f4a5b', androidNotificationInstallationPayload(
         'e6pGmJq4Yk12:APA91bH8mP7rQ6sT5uV4wX3yZ2aBcDeFgHiJkLmNoPqRsTuVwXyZ1234567890abcdef'
@@ -701,7 +718,8 @@ test('android notification installation is rejected when the deployment disables
 test('web push notification installation is rejected when the deployment disables the channel', function (): void {
     ['user' => $user] = createPushDeviceContext();
 
-    actingAs($user, 'sanctum');
+    Auth::forgetGuards();
+    $this->withToken(issueTenantTestToken($user));
 
     putJson('/v1/me/notification-installations/b1c2d3e4-f5a6-4789-8abc-1d2e3f4a5b6c', webPushPayload(
         'https://fcm.googleapis.com/fcm/send/cVJmVnB1c2g6MTIzNDU2Nzg5MA:APA91bHabcdefghijklmno1234567890'
@@ -720,7 +738,8 @@ test('web push notification installation is rejected when the deployment disable
 test('android notification installation rejects stale bootstrap metadata', function (): void {
     ['user' => $user] = createPushDeviceContext();
 
-    actingAs($user, 'sanctum');
+    Auth::forgetGuards();
+    $this->withToken(issueTenantTestToken($user));
 
     putJson('/v1/me/notification-installations/a0b1c2d3-e4f5-4a67-89ab-0c1d2e3f4a5b', [
         ...androidNotificationInstallationPayload(
@@ -750,7 +769,8 @@ test('web push notification installation rejects stale bootstrap metadata', func
     ['user' => $user] = createPushDeviceContext();
 
     enableWebPushNotificationChannel();
-    actingAs($user, 'sanctum');
+    Auth::forgetGuards();
+    $this->withToken(issueTenantTestToken($user));
 
     putJson('/v1/me/notification-installations/b1c2d3e4-f5a6-4789-8abc-1d2e3f4a5b6c', [
         ...webPushPayload('https://fcm.googleapis.com/fcm/send/cVJmVnB1c2g6MTIzNDU2Nzg5MA:APA91bHabcdefghijklmno1234567890'),
@@ -781,7 +801,8 @@ test('android notification installation fails closed when android fcm runtime me
         'bootstrap.notification_channels.android_fcm.metadata_revision' => '3.5',
     ]);
 
-    actingAs($user, 'sanctum');
+    Auth::forgetGuards();
+    $this->withToken(issueTenantTestToken($user));
 
     putJson('/v1/me/notification-installations/a0b1c2d3-e4f5-4a67-89ab-0c1d2e3f4a5b', androidNotificationInstallationPayload(
         'e6pGmJq4Yk12:APA91bH8mP7rQ6sT5uV4wX3yZ2aBcDeFgHiJkLmNoPqRsTuVwXyZ1234567890abcdef'
@@ -806,7 +827,8 @@ test('web push notification installation fails closed when web push runtime meta
         'bootstrap.notification_channels.web_push.metadata_revision' => '5.5',
     ]);
 
-    actingAs($user, 'sanctum');
+    Auth::forgetGuards();
+    $this->withToken(issueTenantTestToken($user));
 
     putJson('/v1/me/notification-installations/b1c2d3e4-f5a6-4789-8abc-1d2e3f4a5b6c', webPushPayload(
         'https://fcm.googleapis.com/fcm/send/cVJmVnB1c2g6MTIzNDU2Nzg5MA:APA91bHabcdefghijklmno1234567890'
@@ -826,7 +848,8 @@ test('web push notification installation fails closed when web push runtime meta
 test('android notification installation validates malformed payloads', function (): void {
     ['user' => $user] = createPushDeviceContext();
 
-    actingAs($user, 'sanctum');
+    Auth::forgetGuards();
+    $this->withToken(issueTenantTestToken($user));
 
     putJson('/v1/me/notification-installations/a0b1c2d3-e4f5-4a67-89ab-0c1d2e3f4a5b', [
         ...androidNotificationInstallationPayload('too-short'),
@@ -856,7 +879,8 @@ test('web push notification installation validates malformed payloads', function
     ['user' => $user] = createPushDeviceContext();
 
     enableWebPushNotificationChannel();
-    actingAs($user, 'sanctum');
+    Auth::forgetGuards();
+    $this->withToken(issueTenantTestToken($user));
 
     putJson('/v1/me/notification-installations/b1c2d3e4-f5a6-4789-8abc-1d2e3f4a5b6c', [
         ...webPushPayload('not-a-valid-url'),
@@ -888,7 +912,8 @@ test('web push notification installation rejects non-https subscription endpoint
     ['user' => $user] = createPushDeviceContext();
 
     enableWebPushNotificationChannel();
-    actingAs($user, 'sanctum');
+    Auth::forgetGuards();
+    $this->withToken(issueTenantTestToken($user));
 
     putJson('/v1/me/notification-installations/b1c2d3e4-f5a6-4789-8abc-1d2e3f4a5b6c', [
         ...webPushPayload('http://preview.secpal.dev/push/mock-subscription'),

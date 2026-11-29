@@ -22,13 +22,13 @@ use App\Services\GlobalIdentity\GlobalIdentityWorkingKeyPurpose as Purpose;
 use App\Services\GlobalIdentity\GlobalIdentityWorkingKeyRegistry;
 use App\Services\GlobalIdentity\IdentityLifecycle;
 use Illuminate\Filesystem\Filesystem;
-use Illuminate\Foundation\Testing\DatabaseTruncation;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Queue;
 use Illuminate\Support\Str;
 use Symfony\Component\Process\Process;
+use Tests\Support\RebuildsTestDatabase;
 
-uses(DatabaseTruncation::class, Tests\Support\ManagesGlobalIdentityFixture::class)->group('serial');
+uses(RebuildsTestDatabase::class, Tests\Support\ManagesGlobalIdentityFixture::class)->group('serial');
 
 it('serializes competing bootstraps and delays activation until the active writer commits', function (): void {
     $directory = sys_get_temp_dir().'/secpal-key-concurrency-'.bin2hex(random_bytes(12));
@@ -173,7 +173,7 @@ it('serializes password reset and incident replacement across committed database
         }
     } finally {
         $worker?->stop();
-        $this->truncateTablesForAllConnections();
+        $this->truncateDatabaseTables();
         (new Filesystem)->deleteDirectory($directory);
     }
 })->with([false, true]);

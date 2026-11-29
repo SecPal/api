@@ -27,9 +27,7 @@ uses(RefreshDatabase::class);
 
 beforeEach(function (): void {
     $this->tenant = Tenant::factory()->create();
-    $this->user = User::factory()->create([
-        'tenant_id' => $this->tenant->id,
-    ]);
+    $this->user = User::factory()->create();
     $this->actingAs($this->user);
 });
 
@@ -169,7 +167,7 @@ test('only sensitive fields changed creates only GDPR log', function (): void {
     $employee = Employee::factory()->create([
         'tenant_id' => $this->tenant->id,
         'email' => 'old@example.com',
-        'management_level' => 5,
+        'employee_number' => 'EMP-5',
     ]);
 
     Activity::where('log_name', 'employee_changes')->delete();
@@ -191,13 +189,13 @@ test('only non-sensitive fields changed creates only Spatie log', function (): v
     $employee = Employee::factory()->create([
         'tenant_id' => $this->tenant->id,
         'email' => 'test@example.com',
-        'management_level' => 5,
+        'employee_number' => 'EMP-5',
     ]);
 
     Activity::where('log_name', 'employee_changes')->delete();
 
-    // Change ONLY management_level (non-sensitive, in Spatie's logOnly list)
-    $employee->update(['management_level' => 6]);
+    // Change ONLY employee_number (non-sensitive, in Spatie's logOnly list)
+    $employee->update(['employee_number' => 'EMP-6']);
 
     $activities = Activity::where('log_name', 'employee_changes')->get();
 
@@ -205,7 +203,7 @@ test('only non-sensitive fields changed creates only Spatie log', function (): v
     expect($activities)->toHaveCount(1)
         ->and($activities[0]->description)->toBe('updated')
         ->and($activities[0]->attribute_changes)->toHaveKey('attributes')
-        ->and($activities[0]->attribute_changes['attributes'])->toHaveKey('management_level');
+        ->and($activities[0]->attribute_changes['attributes'])->toHaveKey('employee_number');
 });
 
 test('encrypted field with same value after trim does not trigger log', function (): void {
@@ -236,7 +234,7 @@ test('hash chain remains intact with rapid successive updates', function (): voi
     $employee = Employee::factory()->create([
         'tenant_id' => $this->tenant->id,
         'email' => 'test@example.com',
-        'management_level' => 0,
+        'employee_number' => 'EMP-0',
     ]);
 
     Activity::query()->delete(); // Delete ALL logs to start fresh
@@ -245,7 +243,7 @@ test('hash chain remains intact with rapid successive updates', function (): voi
     for ($i = 1; $i <= 5; $i++) {
         $employee->update([
             'email' => "test{$i}@example.com",
-            'management_level' => $i,
+            'employee_number' => "EMP-{$i}",
         ]);
     }
 

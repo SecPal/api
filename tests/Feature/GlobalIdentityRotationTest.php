@@ -9,6 +9,7 @@ use App\Contracts\GlobalIdentityRotationAuthority;
 use App\Exceptions\GlobalIdentityKeyException;
 use App\Jobs\DeliverGlobalIdentityOperation;
 use App\Models\GlobalIdentityOperation;
+use App\Models\Tenant;
 use App\Models\User;
 use App\Services\GlobalIdentity\GlobalEmailCodec;
 use App\Services\GlobalIdentity\GlobalEmailLookupVersions;
@@ -395,7 +396,8 @@ it('rolls back replacement and dispatch on checkpoint interruption and safely re
 it('delegates current invitation replacements independently to the tenant domain', function (): void {
     Queue::fake();
     $user = User::factory()->create();
-    $other = User::factory()->create();
+    $tenant = Tenant::factory()->create();
+    $otherTenant = Tenant::factory()->create();
     $statuses = [];
     $subject = Mockery::mock(GlobalIdentityInvitationReissue::class);
     $subject->shouldReceive('replacementIssuerAccounts')->andReturn([]);
@@ -415,8 +417,8 @@ it('delegates current invitation replacements independently to the tenant domain
     });
     app()->instance(GlobalIdentityOperationSubject::class, $subject);
     $operations = app(GlobalIdentityOperationService::class);
-    foreach ([[$user->tenant_id, 'current'], [$other->tenant_id, 'current'], [$user->tenant_id, 'revoked'],
-        [$other->tenant_id, 'superseded'], [$other->tenant_id, 'expired'], [$other->tenant_id, 'proof_expired']] as [$tenantId, $status]) {
+    foreach ([[$tenant->id, 'current'], [$otherTenant->id, 'current'], [$tenant->id, 'revoked'],
+        [$otherTenant->id, 'superseded'], [$otherTenant->id, 'expired'], [$otherTenant->id, 'proof_expired']] as [$tenantId, $status]) {
         $source = (string) Str::uuid();
         $statuses[$source] = $status;
         $context = new GlobalIdentityOperationContext(GlobalIdentityOperationType::Invitation, $source, $user->id, null, $source, $tenantId);
@@ -427,7 +429,7 @@ it('delegates current invitation replacements independently to the tenant domain
     $rotation->execute($incident, 'advance', 10);
     $rotation->execute($incident, 'advance', 10);
     $replacements = GlobalIdentityOperation::query()->where('incident_id', $incident)->get();
-    expect($replacements->pluck('tenant_id')->all())->toEqualCanonicalizing([$user->tenant_id, $other->tenant_id])
+    expect($replacements->pluck('tenant_id')->all())->toEqualCanonicalizing([$tenant->id, $otherTenant->id])
         ->and($replacements->pluck('replaces_operation_id')->all())->toEqualCanonicalizing(array_keys($statuses, 'current'))
         ->and(DB::table('global_identity_rotation_reissues')->count())->toBe(0);
     Queue::assertPushed(DeliverGlobalIdentityOperation::class, 2);
@@ -435,10 +437,16 @@ it('delegates current invitation replacements independently to the tenant domain
 
 it('preserves the invitation checkpoint when the owning domain is unavailable', function (): void {
     Queue::fake();
-    $tenant = User::factory()->create()->tenant_id;
+    $tenant = Tenant::factory()->create()->id;
     $id = (string) Str::uuid();
     $context = new GlobalIdentityOperationContext(GlobalIdentityOperationType::Invitation, $id, null, null, $id, $tenant);
     app(GlobalIdentityOperationService::class)->create($context, now()->toImmutable()->addMinutes(10), 'Pending+Domain@secpal.dev');
+    $subject = Mockery::mock(GlobalIdentityInvitationReissue::class);
+    $subject->shouldReceive('replacementIssuerAccounts')->andReturn([]);
+    $subject->shouldReceive('permitsReplacement')
+        ->with(Mockery::on(static fn (GlobalIdentityOperationContext $candidate): bool => $candidate == $context))
+        ->andThrow(new GlobalIdentityKeyException('Invitation authority unavailable.'));
+    app()->instance(GlobalIdentityOperationSubject::class, $subject);
     [$rotation, $incident] = prepareIdentityIncident([$id]);
     expect(fn () => $rotation->execute($incident, 'advance', 10))->toThrow(GlobalIdentityKeyException::class)
         ->and($rotation->execute($incident, 'status', 10)['phase'])->toBe('replace')
@@ -556,7 +564,7 @@ it('allows a delivered verifier after confirmed key loss while fencing undeliver
 
 it('obtains a delivered invitation replacement from its owning domain', function (): void {
     Queue::fake();
-    $tenantId = User::factory()->create()->tenant_id;
+    $tenantId = Tenant::factory()->create()->id;
     $oldId = (string) Str::uuid();
     $oldContext = new GlobalIdentityOperationContext(GlobalIdentityOperationType::Invitation, $oldId, null, null, $oldId, $tenantId);
     $address = 'Invitation@secpal.dev';

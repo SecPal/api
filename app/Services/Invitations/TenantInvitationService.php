@@ -68,6 +68,7 @@ final readonly class TenantInvitationService
         private GlobalIdentityWorkingKeyRegistry $workingKeys,
         private TenantProvisioner $provisioner,
         private TenantKekRegistry $kek,
+        private InvitationEmployeeLink $employeeLinks,
         private ?TenantBootstrapAuthority $bootstrapAuthority = null,
     ) {}
 
@@ -104,12 +105,13 @@ final readonly class TenantInvitationService
         });
     }
 
-    /** @param list<AccessAssignmentInput> $grants */
-    public function delegateFromRequest(Request $request, #[SensitiveParameter] string $recipient, array $grants): TenantInvitation
+    /** @param list<array{right: array{kind: string, name: string}, scopes: list<array{kind: string, target_id?: string}>, valid_from: string, valid_until: ?string}> $grants */
+    public function delegateFromRequest(Request $request, #[SensitiveParameter] string $recipient, array $grants, ?string $employeeId): TenantInvitation
     {
         $inviter = $this->requestIssuer($request);
+        $inputs = array_map(fn (array $grant): AccessAssignmentInput => $this->access->inputFor($inviter, $employeeId, $grant), $grants);
 
-        return $this->delegate($inviter, $recipient, $grants, now()->toImmutable()->addDay(), $request);
+        return $this->delegate($inviter, $recipient, $inputs, now()->toImmutable()->addDay(), $request, $employeeId);
     }
 
     /** @param list<AccessAssignmentInput> $grants */
@@ -119,9 +121,10 @@ final readonly class TenantInvitationService
         array $grants,
         CarbonImmutable $expires,
         ?Request $request = null,
+        ?string $employeeId = null,
     ): TenantInvitation {
         $actorId = $inviter->user_id ?? throw new AuthorizationException;
-        if ($grants === [] || ! $expires->isFuture()) {
+        if (($grants === [] && $employeeId === null) || ! $expires->isFuture()) {
             throw new AuthorizationException;
         }
         $recipient = GlobalEmailAddress::parse($recipient)->original();
@@ -129,19 +132,22 @@ final readonly class TenantInvitationService
         $accounts = $intendedUser === null ? [$actorId] : [$actorId, $intendedUser];
 
         return $this->lifecycle->run($accounts, fn (): TenantInvitation => $this->withIssuer($request, $inviter,
-            function (TenantMembership $issuer) use ($actorId, $recipient, $intendedUser, $grants, $expires): TenantInvitation {
+            function (TenantMembership $issuer) use ($actorId, $recipient, $intendedUser, $grants, $expires, $employeeId): TenantInvitation {
                 if ($this->accounts->find($recipient)?->id !== $intendedUser) {
                     throw new AuthorizationException;
                 }
+                if ($employeeId !== null) {
+                    $this->employeeLinks->authorize($issuer, $employeeId, $intendedUser);
+                }
                 $planned = [];
                 foreach ($grants as $input) {
-                    $planned[] = new InvitationGrant($input, $this->access->authorizePlannedGrant($issuer, $input));
+                    $planned[] = new InvitationGrant($input, $this->access->authorizePlannedGrant($issuer, $input, $employeeId));
                 }
                 $bucket = 'tenant-invitation-recipient:'.$this->accounts->throttleDigest($recipient);
                 if (RateLimiter::hit($bucket, 3600) > 5) {
                     throw new ThrottleRequestsException('Invitation limit reached.');
                 }
-                $invitation = $this->issue($issuer->tenant_id, $issuer->id, null, $recipient, $intendedUser, $planned, $expires);
+                $invitation = $this->issue($issuer->tenant_id, $issuer->id, null, $recipient, $intendedUser, $planned, $expires, $employeeId);
                 $this->audit($invitation, 'tenant.invitation.issued', User::query()->findOrFail($actorId));
                 DeliverGlobalIdentityOperation::dispatchInvitation($invitation->id);
 
@@ -155,9 +161,15 @@ final readonly class TenantInvitationService
         #[SensitiveParameter] string $token,
         ?Request $request,
         #[SensitiveParameter] ?InvitationRegistration $registration,
+        #[SensitiveParameter] ?EmployeeLinkProof $employeeProof = null,
     ): bool {
         $observed = $this->invitations->find($id);
         if ($observed === null) {
+            return false;
+        }
+        // An eligible failed proof must commit its terminal outcome before the
+        // caller can respond or roll back unrelated work.
+        if ($observed->intended_employee_id !== null && DB::transactionLevel() !== 0) {
             return false;
         }
         $authenticated = $request?->user('sanctum');
@@ -185,13 +197,10 @@ final readonly class TenantInvitationService
         $accountId = $authenticated->id ?? (string) Str::uuid7();
         $accounts = $inviter?->user_id === null ? [$accountId] : [$inviter->user_id, $accountId];
         try {
-            return $this->lifecycle->run($accounts, fn (): bool => $this->operations->consume(
+            return $this->lifecycle->run($accounts, fn (): bool => $this->operations->consumeInvitation(
                 $id,
                 $token,
-                function (GlobalIdentityOperation $operation) use ($inviter, $request, $authenticated, $registration, $accountId): void {
-                    if ($operation->operation_type !== GlobalIdentityOperationType::Invitation) {
-                        throw new AuthorizationException;
-                    }
+                function (GlobalIdentityOperation $operation) use ($inviter, $request, $authenticated, $registration, $accountId, $employeeProof): GlobalIdentityTerminalReason {
                     $invitation = $this->invitations->current($operation->context(), lock: true) ?? throw new AuthorizationException;
                     if ($invitation->inviter_membership_id !== null) {
                         if ($inviter === null || $inviter->id !== $invitation->inviter_membership_id
@@ -202,13 +211,55 @@ final readonly class TenantInvitationService
                     if ($authenticated !== null && $request !== null) {
                         $this->credentials->assertRequestCredential($request, $authenticated, 'sanctum');
                     }
-                    $account = $this->accountForAcceptance($invitation, $operation, $authenticated, $registration, $accountId);
-                    $membership = $this->membershipRecords->find($invitation->tenant_id, $account->id)
-                        ?? $this->memberships->link($invitation->tenant_id, $account->id, null);
+                    $recipient = $invitation->bound_to_user ? null : $this->operations->openRecipient($operation);
+                    $account = $this->assertIntendedAccount($invitation, $recipient, $authenticated, $registration);
+                    if ($account === null) {
+                        $this->accounts->assertRegistrationAvailable(($recipient ?? throw new AuthorizationException)->original());
+                    }
+                    $membership = $account === null ? null : $this->membershipRecords->find($invitation->tenant_id, $accountId);
+                    $employeeId = $invitation->intended_employee_id;
+                    $employee = $employeeId === null ? null : $this->employeeLinks->authorize(
+                        $inviter ?? throw new AuthorizationException, $employeeId, $account?->id,
+                    );
                     $grants = array_map(InvitationGrant::fromStorage(...), $invitation->grants);
+                    foreach ($grants as $grant) {
+                        if ($inviter === null) {
+                            $this->assertBootstrapGrant($grant->input);
+                        } elseif ($this->access->authorizePlannedGrant($inviter, $grant->input, $employeeId) !== $grant->rolePermissions) {
+                            throw new AuthorizationException;
+                        }
+                    }
+                    if ($grants === []
+                        && ($employee === null || ! $this->employeeLinks->hasEmploymentBasis($employee))
+                        && ($membership === null || ! $this->memberships->hasBasis($membership))) {
+                        throw new AuthorizationException;
+                    }
+                    $needsProof = $employee !== null
+                        && ($membership?->employee_id !== $employeeId || $membership->employee_link_verified_at === null);
+                    if ($needsProof) {
+                        $matches = $employeeProof?->matches($employee);
+                        if ($matches === null) {
+                            throw new AuthorizationException;
+                        }
+                        if (! $matches) {
+                            $this->invitations->revoke($invitation, now()->toImmutable());
+                            $this->audit($invitation, 'tenant.invitation.proof_rejected', $account);
+
+                            return GlobalIdentityTerminalReason::Revoked;
+                        }
+                    }
+
+                    $account ??= $this->register(
+                        $accountId, $recipient ?? throw new AuthorizationException, $registration ?? throw new AuthorizationException,
+                    );
+                    if ($needsProof || $membership === null) {
+                        $membership = $this->memberships->link($invitation->tenant_id, $account->id, $employeeId, $needsProof);
+                    }
                     $ids = $this->applyGrants($membership, $inviter, $grants);
                     $this->invitations->accept($invitation, now()->toImmutable());
                     $this->audit($invitation, 'tenant.invitation.accepted', $account, ['membership_id' => $membership->id, 'assignments' => $ids]);
+
+                    return GlobalIdentityTerminalReason::Consumed;
                 },
             ), wait: DB::transactionLevel() === 0);
         } catch (AuthenticationException|AuthorizationException|GlobalIdentityKeyException) {
@@ -281,13 +332,12 @@ final readonly class TenantInvitationService
         );
     }
 
-    private function accountForAcceptance(
+    private function assertIntendedAccount(
         TenantInvitation $invitation,
-        #[SensitiveParameter] GlobalIdentityOperation $operation,
+        #[SensitiveParameter] ?GlobalEmailAddress $recipient,
         ?User $authenticated,
         #[SensitiveParameter] ?InvitationRegistration $registration,
-        string $accountId,
-    ): User {
+    ): ?User {
         $account = $authenticated === null ? null : User::query()->find($authenticated->id);
         if ($authenticated !== null && ($account === null || $account->email_version !== $authenticated->email_version
             || ! hash_equals($account->password, $authenticated->password) || $registration !== null)) {
@@ -296,14 +346,22 @@ final readonly class TenantInvitationService
         if ($invitation->bound_to_user) {
             return $account !== null && $account->id === $invitation->intended_user_id ? $account : throw new AuthorizationException;
         }
-        $recipient = $this->operations->openRecipient($operation) ?? throw new AuthorizationException;
-        $known = $this->accounts->find($recipient->original());
+        $known = $this->accounts->find(($recipient ?? throw new AuthorizationException)->original());
         if ($known !== null || $account !== null) {
             return $known !== null && $account !== null && $known->id === $account->id ? $account : throw new AuthorizationException;
         }
         if ($registration === null) {
             throw new AuthorizationException;
         }
+
+        return null;
+    }
+
+    private function register(
+        string $accountId,
+        #[SensitiveParameter] GlobalEmailAddress $recipient,
+        #[SensitiveParameter] InvitationRegistration $registration,
+    ): User {
         $new = (new User)->forceFill([
             'id' => $accountId,
             'name' => Str::trim($registration->name),
@@ -357,13 +415,12 @@ final readonly class TenantInvitationService
         $actor === null ? $logger->causedByAnonymous() : $logger->causedBy($actor);
         if ($logger->tap(static function (Activity $activity) use ($invitation): void {
             $activity->tenant_id = $invitation->tenant_id;
-            $activity->suppressRequestOrganizationalUnitCapture();
         })->log($event) === null) {
             throw new LogicException('Invitation audit is unavailable.');
         }
     }
 
-    /** @param non-empty-list<InvitationGrant> $grants */
+    /** @param list<InvitationGrant> $grants */
     private function issue(
         int $tenantId,
         ?string $inviter,
@@ -372,11 +429,12 @@ final readonly class TenantInvitationService
         ?string $intendedUser,
         array $grants,
         CarbonImmutable $expires,
+        ?string $employeeId = null,
     ): TenantInvitation {
         // Both recipient forms require working invitation address custody.
         $this->workingKeys->withActiveKey(GlobalIdentityWorkingKeyPurpose::InvitationAddressEncryption, static fn (): bool => true);
         $id = (string) Str::uuid7();
-        $invitation = $this->invitations->insert($id, $tenantId, $inviter, $approval, $intendedUser, $grants, $expires);
+        $invitation = $this->invitations->insert($id, $tenantId, $inviter, $approval, $intendedUser, $grants, $expires, $employeeId);
         $context = new GlobalIdentityOperationContext(GlobalIdentityOperationType::Invitation, $id, $intendedUser, null, $id, $tenantId);
         $this->operations->create($context, $expires, $intendedUser === null ? $recipient : null);
 

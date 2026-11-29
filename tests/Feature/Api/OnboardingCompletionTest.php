@@ -9,12 +9,8 @@ use App\Models\OnboardingFormTemplate;
 use App\Models\Tenant;
 use App\Models\TenantKey;
 use App\Models\User;
+use App\Services\Access\AccessScope;
 use Illuminate\Foundation\Testing\RefreshDatabase;
-use Spatie\Permission\Models\Permission;
-use Spatie\Permission\Models\Role;
-use Spatie\Permission\PermissionRegistrar;
-
-use function Pest\Laravel\actingAs;
 
 uses(RefreshDatabase::class);
 
@@ -26,34 +22,19 @@ beforeEach(function () {
 
     $this->tenant = Tenant::factory()->create();
 
-    // Set tenant context for permission system
-    $registrar = app(PermissionRegistrar::class);
-    $registrar->setPermissionsTeamId($this->tenant->id);
-
-    // Create pre-contract employee with user account
     $this->user = User::factory()->create();
     $this->employee = Employee::factory()->preContract()->create([
-        'user_id' => $this->user->id,
+        'tenant_id' => $this->tenant->id,
         'status' => Employee::STATUS_PRE_CONTRACT,
         'onboarding_completed' => false,
         'onboarding_workflow_status' => Employee::WORKFLOW_STATUS_ACCOUNT_INITIALIZED,
     ]);
 
-    // Grant onboarding.write permission for submission tests
-    Permission::firstOrCreate([
-        'name' => 'onboarding.write',
-        'guard_name' => 'sanctum',
-    ]);
-    $this->user->givePermissionTo('onboarding.write');
-
-    // Helper method to make authenticated requests with tenant header
-    $this->authGet = fn ($uri) => $this->actingAs($this->user, 'sanctum')
-        ->withHeaders(['X-Tenant-ID' => (string) $this->tenant->id])
-        ->getJson($uri);
-
-    $this->authPost = fn ($uri, $data = []) => $this->actingAs($this->user, 'sanctum')
-        ->withHeaders(['X-Tenant-ID' => (string) $this->tenant->id])
-        ->postJson($uri, $data);
+    $membership = createTenantTestMembership($this->tenant, $this->user, ['qualification.read'], $this->employee);
+    $scope = AccessScope::linkedEmployee($this->employee->id);
+    grantTenantTestPermission($membership, 'onboarding.self.read', $scope);
+    grantTenantTestPermission($membership, 'onboarding.self.update', $scope);
+    $this->token = issueTenantTestToken($this->user);
 
     // Isolate completion assertions from migration-created default templates.
     OnboardingFormTemplate::query()->forceDelete();
@@ -61,7 +42,6 @@ beforeEach(function () {
 
 afterEach(function () {
     // Reset tenant context
-    app(PermissionRegistrar::class)->setPermissionsTeamId(null);
     cleanupTestKekFile();
     TenantKey::setKekPath(null);
 });
@@ -73,16 +53,14 @@ describe('GET /api/v1/onboarding/completion-status', function () {
             ->assertStatus(401);
     });
 
-    it('returns 404 when user has no employee record', function () {
+    it('forbids onboarding reads without a linked Employee grant', function () {
         $userWithoutEmployee = User::factory()->create();
 
-        actingAs($userWithoutEmployee, 'sanctum')
+        createTenantTestMembership($this->tenant, $userWithoutEmployee, ['qualification.read']);
+        $this->withToken(issueTenantTestToken($userWithoutEmployee))
             ->withHeaders(['X-Tenant-ID' => (string) $this->tenant->id])
             ->getJson('/v1/onboarding/completion-status')
-            ->assertStatus(404)
-            ->assertJson([
-                'message' => 'No employee record found for user',
-            ]);
+            ->assertForbidden();
     });
 
     it('returns accurate completion status with no submissions', function () {
@@ -104,7 +82,7 @@ describe('GET /api/v1/onboarding/completion-status', function () {
             'sort_order' => 2,
         ]);
 
-        actingAs($this->user, 'sanctum')
+        $this->withToken($this->token)
             ->withHeaders(['X-Tenant-ID' => (string) $this->tenant->id])
             ->getJson('/v1/onboarding/completion-status')
             ->assertOk()
@@ -151,7 +129,7 @@ describe('GET /api/v1/onboarding/completion-status', function () {
             'status' => 'approved',
         ]);
 
-        actingAs($this->user, 'sanctum')
+        $this->withToken($this->token)
             ->withHeaders(['X-Tenant-ID' => (string) $this->tenant->id])
             ->getJson('/v1/onboarding/completion-status')
             ->assertOk()
@@ -192,7 +170,7 @@ describe('GET /api/v1/onboarding/completion-status', function () {
             'status' => 'approved',
         ]);
 
-        actingAs($this->user, 'sanctum')
+        $this->withToken($this->token)
             ->withHeaders(['X-Tenant-ID' => (string) $this->tenant->id])
             ->getJson('/v1/onboarding/completion-status')
             ->assertOk()
@@ -226,7 +204,7 @@ describe('GET /api/v1/onboarding/completion-status', function () {
             'status' => 'approved',
         ]);
 
-        actingAs($this->user, 'sanctum')
+        $this->withToken($this->token)
             ->withHeaders(['X-Tenant-ID' => (string) $this->tenant->id])
             ->getJson('/v1/onboarding/completion-status')
             ->assertOk()
@@ -254,7 +232,7 @@ describe('GET /api/v1/onboarding/completion-status', function () {
             'status' => 'submitted', // Pending
         ]);
 
-        actingAs($this->user, 'sanctum')
+        $this->withToken($this->token)
             ->withHeaders(['X-Tenant-ID' => (string) $this->tenant->id])
             ->getJson('/v1/onboarding/completion-status')
             ->assertOk()
@@ -282,7 +260,7 @@ describe('GET /api/v1/onboarding/completion-status', function () {
             'status' => 'rejected',
         ]);
 
-        actingAs($this->user, 'sanctum')
+        $this->withToken($this->token)
             ->withHeaders(['X-Tenant-ID' => (string) $this->tenant->id])
             ->getJson('/v1/onboarding/completion-status')
             ->assertOk()
@@ -303,7 +281,7 @@ describe('GET /api/v1/onboarding/completion-status', function () {
             'is_system_template' => true,
         ]);
 
-        actingAs($this->user, 'sanctum')
+        $this->withToken($this->token)
             ->withHeaders(['X-Tenant-ID' => (string) $this->tenant->id])
             ->getJson('/v1/onboarding/completion-status')
             ->assertOk()
@@ -332,7 +310,7 @@ describe('OnboardingController::submitForm completion integration', function () 
             ],
         ]);
 
-        actingAs($this->user, 'sanctum')
+        $this->withToken($this->token)
             ->withHeaders(['X-Tenant-ID' => (string) $this->tenant->id])
             ->postJson('/v1/onboarding/submissions', [
                 'form_template_id' => $template->id,
@@ -358,7 +336,7 @@ describe('OnboardingController::submitForm completion integration', function () 
             ],
         ]);
 
-        actingAs($this->user, 'sanctum')
+        $this->withToken($this->token)
             ->withHeaders(['X-Tenant-ID' => (string) $this->tenant->id])
             ->postJson('/v1/onboarding/submissions', [
                 'form_template_id' => $template->id,
@@ -375,11 +353,9 @@ describe('OnboardingController::submitForm completion integration', function () 
 describe('OnboardingController::approveSubmission completion integration', function () {
     it('triggers completion check when approving last required form', function () {
         // Create HR user with approval permissions
-        Permission::firstOrCreate(['name' => 'onboarding.approve', 'guard_name' => 'sanctum']);
-        Role::firstOrCreate(['name' => 'hr_admin', 'guard_name' => 'sanctum']);
         $hrUser = User::factory()->create();
-        $hrUser->assignRole('hr_admin');
-        $hrUser->givePermissionTo('onboarding.approve');
+        createTenantTestMembership($this->tenant, $hrUser, ['onboarding.approve']);
+        $reviewToken = issueTenantTestToken($hrUser);
 
         $template = OnboardingFormTemplate::factory()->create([
             'tenant_id' => null,
@@ -397,7 +373,7 @@ describe('OnboardingController::approveSubmission completion integration', funct
         expect($this->employee->onboarding_completed)->toBeFalse();
 
         // Approve submission
-        actingAs($hrUser, 'sanctum')
+        $this->withToken($reviewToken)
             ->withHeaders(['X-Tenant-ID' => (string) $this->tenant->id])
             ->postJson("/v1/onboarding-review/submissions/{$submission->id}/approve")
             ->assertOk();
@@ -408,11 +384,9 @@ describe('OnboardingController::approveSubmission completion integration', funct
     });
 
     it('marks completion when all required forms are approved', function () {
-        Permission::firstOrCreate(['name' => 'onboarding.approve', 'guard_name' => 'sanctum']);
-        Role::firstOrCreate(['name' => 'hr_admin', 'guard_name' => 'sanctum']);
         $hrUser = User::factory()->create();
-        $hrUser->assignRole('hr_admin');
-        $hrUser->givePermissionTo('onboarding.approve');
+        createTenantTestMembership($this->tenant, $hrUser, ['onboarding.approve']);
+        $reviewToken = issueTenantTestToken($hrUser);
 
         $template1 = OnboardingFormTemplate::factory()->create([
             'tenant_id' => null,
@@ -439,7 +413,7 @@ describe('OnboardingController::approveSubmission completion integration', funct
         ]);
 
         // Approve first submission
-        actingAs($hrUser, 'sanctum')
+        $this->withToken($reviewToken)
             ->withHeaders(['X-Tenant-ID' => (string) $this->tenant->id])
             ->postJson("/v1/onboarding-review/submissions/{$submission1->id}/approve")
             ->assertOk();
@@ -448,7 +422,7 @@ describe('OnboardingController::approveSubmission completion integration', funct
         expect($this->employee->fresh()->onboarding_completed)->toBeFalse();
 
         // Approve second submission
-        actingAs($hrUser, 'sanctum')
+        $this->withToken($reviewToken)
             ->withHeaders(['X-Tenant-ID' => (string) $this->tenant->id])
             ->postJson("/v1/onboarding-review/submissions/{$submission2->id}/approve")
             ->assertOk();

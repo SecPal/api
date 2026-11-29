@@ -5,191 +5,48 @@
 
 declare(strict_types=1);
 
-use App\Models\Activity;
 use App\Models\Customer;
 use App\Models\Employee;
-use App\Models\OrganizationalUnit;
-use App\Models\Site;
+use App\Models\Organization\CustomerEstablishment;
+use App\Models\Organization\Site;
 use App\Models\Tenant;
-use App\Models\TenantKey;
 use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
-use Illuminate\Http\UploadedFile;
-use Illuminate\Support\Facades\Artisan;
-use Spatie\Permission\PermissionRegistrar;
 
 uses(RefreshDatabase::class);
 
-beforeEach(function (): void {
-    incrementTestKekCounter();
-    TenantKey::setKekPath(getTestKekPath());
-    TenantKey::generateKek();
+test('active membership without resource rights is denied before request validation', function (string $action): void {
+    $tenant = Tenant::factory()->create();
+    $other = Tenant::factory()->create();
+    $user = User::factory()->create();
+    createTenantTestMembership($tenant, $user, ['qualification.read']);
+    $this->withToken(issueTenantTestToken($user));
 
-    $this->tenant = Tenant::factory()->create();
+    $site = Site::factory()->forTenant($tenant->id)->create();
+    $customer = Customer::query()->findOrFail($site->customer_id);
+    $employee = Employee::factory()->create(['tenant_id' => $tenant->id]);
+    $link = CustomerEstablishment::query()->where('customer_id', $customer->id)->sole();
+    $foreignCustomer = Customer::factory()->forTenant($other->id)->create();
+    $foreignEstablishment = createTestEstablishment($other);
+    $foreignSiteTarget = ['customer_id' => $foreignCustomer->id, 'establishment_id' => $foreignEstablishment->id];
 
-    $registrar = app(PermissionRegistrar::class);
-    $registrar->setPermissionsTeamId($this->tenant->id);
+    $response = match ($action) {
+        'site.index' => $this->getJson('/v1/sites?establishment_id=invalid'),
+        'site.create' => $this->postJson('/v1/sites', $foreignSiteTarget),
+        'site.update' => $this->patchJson("/v1/sites/{$site->id}", [...$foreignSiteTarget, 'valid_until' => 'invalid']),
+        'customer.index' => $this->getJson('/v1/customers?per_page=invalid'),
+        'customer.create' => $this->postJson('/v1/customers', ['tenant_id' => $other->id]),
+        'customer.update' => $this->patchJson("/v1/customers/{$customer->id}", ['billing_address' => ['street' => false]]),
+        'customer.sites' => $this->getJson("/v1/customers/{$customer->id}/sites?type=invalid"),
+        'link.create' => $this->postJson('/v1/customer-establishments', ['customer_id' => 'invalid']),
+        'link.update' => $this->patchJson("/v1/customer-establishments/{$link->id}", ['phone' => ['invalid']]),
+        'employee.create' => $this->postJson('/v1/employees', ['tenant_id' => $other->id]),
+        'employee.update' => $this->patchJson("/v1/employees/{$employee->id}", ['date_of_birth' => 'invalid']),
+        'activity.index' => $this->getJson('/v1/activity-logs?from_date=invalid'),
+    };
 
-    Artisan::call('db:seed', ['--class' => 'RolesAndPermissionsSeeder']);
-
-    $this->user = User::factory()->create([
-        'tenant_id' => $this->tenant->id,
-    ]);
-    $this->token = $this->user->createToken('test-device')->plainTextToken;
-
-    $this->organizationalUnit = OrganizationalUnit::factory()->create([
-        'tenant_id' => $this->tenant->id,
-    ]);
-
-    $this->customer = Customer::factory()->create([
-        'tenant_id' => $this->tenant->id,
-    ]);
-
-    $this->site = Site::factory()->create([
-        'tenant_id' => $this->tenant->id,
-        'customer_id' => $this->customer->id,
-    ]);
-
-    $this->employee = Employee::factory()->create([
-        'tenant_id' => $this->tenant->id,
-    ]);
-});
-
-afterEach(function (): void {
-    app(PermissionRegistrar::class)->setPermissionsTeamId(null);
-    cleanupTestKekFile();
-    TenantKey::setKekPath(null);
-});
-
-test('site creation returns 403 before validating foreign tenant references', function (): void {
-    $otherTenant = Tenant::factory()->create();
-    $foreignCustomer = Customer::factory()->create(['tenant_id' => $otherTenant->id]);
-    $foreignUnit = OrganizationalUnit::factory()->create(['tenant_id' => $otherTenant->id]);
-
-    $response = $this->withToken($this->token)->postJson('/v1/sites', [
-        'name' => 'Unauthorized Site',
-        'type' => 'permanent',
-        'customer_id' => $foreignCustomer->id,
-        'organizational_unit_id' => $foreignUnit->id,
-        'address' => [
-            'street' => 'Test Street 1',
-            'city' => 'Berlin',
-            'postal_code' => '10115',
-            'country' => 'DE',
-        ],
-    ]);
-
-    $response->assertForbidden();
-});
-
-test('site update returns 403 before validating foreign tenant references', function (): void {
-    $otherTenant = Tenant::factory()->create();
-    $foreignCustomer = Customer::factory()->create(['tenant_id' => $otherTenant->id]);
-    $foreignUnit = OrganizationalUnit::factory()->create(['tenant_id' => $otherTenant->id]);
-
-    $response = $this->withToken($this->token)->patchJson("/v1/sites/{$this->site->id}", [
-        'customer_id' => $foreignCustomer->id,
-        'organizational_unit_id' => $foreignUnit->id,
-        'valid_until' => now()->subDay()->toDateString(),
-    ]);
-
-    $response->assertForbidden();
-});
-
-test('customer assignment creation returns 403 before validating target user', function (): void {
-    $otherTenant = Tenant::factory()->create();
-    $foreignUser = User::factory()->create(['tenant_id' => $otherTenant->id]);
-
-    $response = $this->withToken($this->token)
-        ->postJson("/v1/customers/{$this->customer->id}/assignments", [
-            'user_id' => $foreignUser->id,
-            'role' => 'Key Account Manager',
-            'valid_from' => now()->toDateString(),
-            'valid_until' => now()->subDay()->toDateString(),
-        ]);
-
-    $response->assertForbidden();
-});
-
-test('site assignment creation returns 403 before validating target user', function (): void {
-    $otherTenant = Tenant::factory()->create();
-    $foreignUser = User::factory()->create(['tenant_id' => $otherTenant->id]);
-
-    $response = $this->withToken($this->token)
-        ->postJson("/v1/sites/{$this->site->id}/assignments", [
-            'user_id' => $foreignUser->id,
-            'role' => 'Site Manager',
-            'valid_from' => now()->toDateString(),
-            'valid_until' => now()->subDay()->toDateString(),
-        ]);
-
-    $response->assertForbidden();
-});
-
-test('employee creation returns 403 before validating organizational unit access', function (): void {
-    $otherTenant = Tenant::factory()->create();
-    $foreignUnit = OrganizationalUnit::factory()->create(['tenant_id' => $otherTenant->id]);
-
-    $response = $this->withToken($this->token)->postJson('/v1/employees', [
-        'first_name' => 'John',
-        'last_name' => 'Doe',
-        'email' => 'john.doe@example.com',
-        'date_of_birth' => '1990-01-15',
-        'position' => 'Security Guard',
-        'status' => Employee::STATUS_PRE_CONTRACT,
-        'contract_type' => 'full_time',
-        'contract_start_date' => now()->toDateString(),
-        'management_level' => 0,
-        'organizational_unit_id' => $foreignUnit->id,
-    ]);
-
-    $response->assertForbidden();
-});
-
-test('employee update returns 403 before validating organizational unit access', function (): void {
-    $otherTenant = Tenant::factory()->create();
-    $foreignUnit = OrganizationalUnit::factory()->create(['tenant_id' => $otherTenant->id]);
-
-    $response = $this->withToken($this->token)->patchJson("/v1/employees/{$this->employee->id}", [
-        'organizational_unit_id' => $foreignUnit->id,
-    ]);
-
-    $response->assertForbidden();
-});
-
-test('activity log index returns 403 before validating filters for unauthorized users', function (): void {
-    Activity::factory()->create([
-        'tenant_id' => $this->tenant->id,
-        'organizational_unit_id' => $this->organizationalUnit->id,
-    ]);
-
-    $response = $this->withToken($this->token)
-        ->getJson("/v1/activity-logs?organizational_unit_id={$this->organizationalUnit->id}");
-
-    $response->assertForbidden();
-});
-
-test('employee document upload returns 403 before payload validation for unauthorized users', function (): void {
-    $file = UploadedFile::fake()->create('contract.pdf', 11000);
-
-    $response = $this->withToken($this->token)
-        ->postJson("/v1/employees/{$this->employee->id}/documents", [
-            'file' => $file,
-            'document_type' => 'contract',
-            'visible_to_employee' => true,
-        ]);
-
-    $response->assertForbidden();
-});
-
-test('organizational unit creation returns 403 before validating parent hierarchy for unauthorized users', function (): void {
-    $this->user->organizationalScopes()->delete();
-
-    $response = $this->withToken($this->token)->postJson('/v1/organizational-units', [
-        'name' => 'Unauthorized Child Unit',
-        'type' => 'department',
-        'parent_id' => $this->organizationalUnit->id,
-    ]);
-
-    $response->assertForbidden();
-});
+    $response->assertForbidden()->assertJsonMissingPath('errors');
+})->with([
+    'site.index', 'site.create', 'site.update', 'customer.index', 'customer.create', 'customer.update', 'customer.sites',
+    'link.create', 'link.update', 'employee.create', 'employee.update', 'activity.index',
+]);

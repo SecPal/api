@@ -1,158 +1,70 @@
 <?php
 
 // SPDX-FileCopyrightText: 2025-2026 SecPal Contributors
-//
 // SPDX-License-Identifier: AGPL-3.0-or-later
-
 declare(strict_types=1);
 
 use App\Mail\ContractEndingSoonMail;
 use App\Models\Employee;
-use App\Models\OrganizationalUnit;
+use App\Models\EmployeeDocument;
+use App\Models\Organization\EstablishmentVersion;
 use App\Models\Tenant;
-use App\Models\TenantKey;
+use App\Models\User;
+use App\Services\EmployeeEstablishmentAssignmentService;
+use App\Services\EmploymentService;
+use App\Services\EstablishmentService;
+use App\Services\TenantMembershipService;
+use Carbon\CarbonImmutable;
 use Illuminate\Foundation\Testing\RefreshDatabase;
-use Illuminate\Support\Facades\Artisan;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Mail;
 
 uses(RefreshDatabase::class);
 
-/**
- * @property Tenant $tenant
- * @property OrganizationalUnit $orgUnit
- */
-beforeEach(function () {
+beforeEach(function (): void {
     Mail::fake();
-
-    incrementTestKekCounter();
-    TenantKey::setKekPath(getTestKekPath());
-    TenantKey::generateKek();
-
     $this->tenant = Tenant::factory()->create();
-
-    $this->orgUnit = OrganizationalUnit::create([
-        'tenant_id' => $this->tenant->id,
-        'name' => 'Test Department',
-        'code' => 'TEST',
-        'type' => 'department',
-        'is_active' => true,
+    $this->site = app(EstablishmentService::class)->create($this->tenant->id, 'Training', null, [
+        'street' => 'Hafenstraße', 'house_number' => '12', 'city' => 'Bremen', 'postal_code' => '28217', 'country' => 'DE',
     ]);
 });
 
-afterEach(function () {
-    cleanupTestKekFile();
-    TenantKey::setKekPath(null);
-});
-
-test('send contract ending notifications command sends emails 7 days before termination', function () {
-    // Create active employee with contract ending in exactly 7 days
-    // Start with pre_contract to let observer create user account
-    $employee = Employee::factory()->create([
-        'employee_number' => 'EMP-400',
-        'tenant_id' => $this->tenant->id,
-        'first_name' => 'John',
-        'last_name' => 'Doe',
-        'email' => 'john.doe@example.com',
-        'date_of_birth' => '1990-01-01',
-        'contract_start_date' => now()->subMonths(6),
-        'termination_date' => now()->addDays(7),
-        'status' => Employee::STATUS_PRE_CONTRACT,
-    ]);
-
-    // Activate employee
-    $employee->status = Employee::STATUS_ACTIVE;
-    $employee->save();
-
-    // Clear any emails from observer (onboarding, welcome)
-    Mail::fake();
-
-    // Run command
-    Artisan::call('employees:send-contract-ending-notifications');
-
-    // Only ContractEndingSoonMail should be queued
-    Mail::assertQueued(ContractEndingSoonMail::class, function ($mail) use ($employee) {
-        return $mail->employee->id === $employee->id;
-    });
-});
-
-test('send contract ending notifications command skips employees without termination date', function () {
-    // Create active employee without termination date
-    $employee = Employee::factory()->create([
-        'tenant_id' => $this->tenant->id,
-        'contract_start_date' => now()->subMonths(6),
-        'termination_date' => null,
-        'status' => Employee::STATUS_PRE_CONTRACT,
-    ]);
-
-    $employee->status = Employee::STATUS_ACTIVE;
-    $employee->save();
-
-    // Clear any emails from observer
-    Mail::fake();
-
-    // Run command
-    Artisan::call('employees:send-contract-ending-notifications');
-
-    // No email should be queued
-    Mail::assertNothingQueued();
-});
-
-test('send contract ending notifications command dry run does not send emails', function () {
-    // Create active employee with contract ending in exactly 7 days
-    $employee = Employee::factory()->create([
-        'employee_number' => 'EMP-401',
-        'tenant_id' => $this->tenant->id,
-        'first_name' => 'Jane',
-        'last_name' => 'Smith',
-        'email' => 'jane.smith@example.com',
-        'date_of_birth' => '1992-03-15',
-        'contract_start_date' => now()->subMonths(6),
-        'termination_date' => now()->addDays(7),
-        'status' => Employee::STATUS_PRE_CONTRACT,
-    ]);
-
-    $employee->status = Employee::STATUS_ACTIVE;
-    $employee->save();
-
-    // Clear any emails from observer
-    Mail::fake();
-
-    // Run command with dry-run
-    Artisan::call('employees:send-contract-ending-notifications', ['--dry-run' => true]);
-
-    // No email should be queued
-    Mail::assertNothingQueued();
-});
-
-test('send contract ending notifications command handles multiple employees', function () {
-    // Create multiple employees with contracts ending in 7 days
-    $employees = collect([
-        Employee::factory()->create([
-            'tenant_id' => $this->tenant->id,
-            'contract_start_date' => now()->subMonths(6),
-            'termination_date' => now()->addDays(7),
-            'status' => Employee::STATUS_PRE_CONTRACT,
-        ]),
-        Employee::factory()->create([
-            'tenant_id' => $this->tenant->id,
-            'contract_start_date' => now()->subMonths(6),
-            'termination_date' => now()->addDays(7),
-            'status' => Employee::STATUS_PRE_CONTRACT,
-        ]),
-    ]);
-
-    // Activate employees
-    $employees->each(function ($employee) {
-        $employee->status = Employee::STATUS_ACTIVE;
-        $employee->save();
+function noticeEmployment(EstablishmentVersion $site, ?CarbonImmutable $until, bool $linked = true): Employee
+{
+    $employee = Employee::factory()->preContract()->create(['tenant_id' => $site->tenant_id]);
+    if ($linked) {
+        app(TenantMembershipService::class)->link($site->tenant_id, User::factory()->create()->id, $employee->id);
+    }
+    $agreement = EmployeeDocument::factory()->contract()->create(['employee_id' => $employee->id]);
+    DB::transaction(function () use ($site, $employee, $agreement, $until): void {
+        app(EmploymentService::class)->start($site->tenant_id, $employee->id, $site->effective_at, $until, $agreement->id, [
+            'contract_type' => 'full_time',
+        ]);
+        app(EmployeeEstablishmentAssignmentService::class)->schedule(
+            $site->tenant_id, $employee->id, $site->establishment_id, $site->effective_at, $until,
+        );
     });
 
-    // Clear any emails from observer
-    Mail::fake();
+    return $employee;
+}
 
-    // Run command
-    Artisan::call('employees:send-contract-ending-notifications');
+it('sends reminders for the recorded employment boundary seven days ahead', function (): void {
+    $expiry = now()->toImmutable()->addDays(7)->startOfDay();
+    $first = noticeEmployment($this->site, $expiry);
+    noticeEmployment($this->site, $expiry);
+    noticeEmployment($this->site, $expiry->addDay());
+    noticeEmployment($this->site, null);
+    noticeEmployment($this->site, $expiry, linked: false);
 
-    // Emails should be queued
+    $this->artisan('employees:send-contract-ending-notifications')->assertSuccessful();
+
     Mail::assertQueued(ContractEndingSoonMail::class, 2);
+    Mail::assertQueued(ContractEndingSoonMail::class, static fn (ContractEndingSoonMail $mail): bool => $mail->employee->id === $first->id
+        && $mail->end->equalTo($expiry));
+});
+
+it('leaves the queue empty in dry-run mode', function (): void {
+    noticeEmployment($this->site, now()->toImmutable()->addDays(7)->startOfDay());
+    $this->artisan('employees:send-contract-ending-notifications', ['--dry-run' => true])->assertSuccessful();
+    Mail::assertNothingQueued();
 });

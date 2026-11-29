@@ -5,6 +5,8 @@
 
 namespace App\Http\Requests;
 
+use App\Http\Middleware\BindActiveMembership;
+use App\Models\Employee;
 use App\Models\OnboardingFormSubmission;
 use Illuminate\Foundation\Http\FormRequest;
 use Illuminate\Validation\Validator;
@@ -13,11 +15,15 @@ class UpdateOnboardingSubmissionRequest extends FormRequest
 {
     public function authorize(): bool
     {
-        /** @var OnboardingFormSubmission|null $submission */
         $submission = $this->route('submission');
 
-        return $submission !== null
-            && ($this->user()?->can('update', $submission) ?? false);
+        $actor = BindActiveMembership::get($this);
+        if (! $submission instanceof OnboardingFormSubmission
+            || $submission->tenant_id !== $actor->tenant_id || $submission->employee_id !== $actor->employee_id) {
+            abort(404);
+        }
+
+        return $submission->employee?->status === Employee::STATUS_PRE_CONTRACT;
     }
 
     /**

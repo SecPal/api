@@ -28,6 +28,7 @@ final class TenantInvitationSchema
                 $table->uuid('bootstrap_approval_id')->nullable();
                 $table->boolean('bound_to_user')->default(false);
                 $table->foreignUuid('intended_user_id')->nullable()->constrained('users')->nullOnDelete();
+                $table->uuid('intended_employee_id')->nullable();
                 $table->jsonb('grants');
                 $table->timestampTz('created_at', 6);
                 $table->timestampTz('expires_at', 6);
@@ -37,6 +38,8 @@ final class TenantInvitationSchema
                 $table->unique(['tenant_id', 'id']);
                 $table->foreign(['tenant_id', 'inviter_membership_id'], 'tenant_invitations_inviter_foreign')
                     ->references(['tenant_id', 'id'])->on('tenant_memberships')->restrictOnDelete();
+                $table->foreign(['tenant_id', 'intended_employee_id'], 'tenant_invitations_employee_foreign')
+                    ->references(['tenant_id', 'id'])->on('employees')->restrictOnDelete();
             });
             DB::unprepared(<<<'SQL'
                 ALTER TABLE tenant_invitations
@@ -48,7 +51,11 @@ final class TenantInvitationSchema
                     ),
                     ADD CONSTRAINT tenant_invitations_user_binding CHECK (bound_to_user OR intended_user_id IS NULL),
                     ADD CONSTRAINT tenant_invitations_grant_plan CHECK (
-                        CASE jsonb_typeof(grants) WHEN 'array' THEN jsonb_array_length(grants) > 0 ELSE false END
+                        CASE jsonb_typeof(grants) WHEN 'array'
+                            THEN jsonb_array_length(grants) > 0 OR intended_employee_id IS NOT NULL ELSE false END
+                    ),
+                    ADD CONSTRAINT tenant_invitations_employee_issuer CHECK (
+                        intended_employee_id IS NULL OR inviter_membership_id IS NOT NULL
                     ),
                     ADD CONSTRAINT tenant_invitations_lifetime CHECK (
                         isfinite(created_at) AND isfinite(expires_at) AND created_at < expires_at
@@ -62,17 +69,17 @@ final class TenantInvitationSchema
                     ON tenant_invitations (bootstrap_approval_id)
                     WHERE bootstrap_approval_id IS NOT NULL AND replaces_invitation_id IS NULL;
 
-                CREATE FUNCTION verify_tenant_invitation_approval() RETURNS trigger
+                CREATE OR REPLACE FUNCTION verify_tenant_invitation_approval() RETURNS trigger
                 LANGUAGE plpgsql SET search_path TO pg_catalog, pg_temp AS $$
                 DECLARE
                     inherited boolean;
                 BEGIN
                     IF TG_OP = 'UPDATE' THEN
                         IF ROW(NEW.id, NEW.tenant_id, NEW.inviter_membership_id, NEW.bootstrap_approval_id,
-                               NEW.bound_to_user, NEW.grants, NEW.created_at, NEW.expires_at, NEW.replaces_invitation_id)
+                               NEW.bound_to_user, NEW.intended_employee_id, NEW.grants, NEW.created_at, NEW.expires_at, NEW.replaces_invitation_id)
                            IS DISTINCT FROM
                            ROW(OLD.id, OLD.tenant_id, OLD.inviter_membership_id, OLD.bootstrap_approval_id,
-                               OLD.bound_to_user, OLD.grants, OLD.created_at, OLD.expires_at, OLD.replaces_invitation_id)
+                               OLD.bound_to_user, OLD.intended_employee_id, OLD.grants, OLD.created_at, OLD.expires_at, OLD.replaces_invitation_id)
                            OR (NEW.intended_user_id IS NOT NULL AND NEW.intended_user_id IS DISTINCT FROM OLD.intended_user_id)
                            OR (OLD.accepted_at IS NOT NULL AND NEW.accepted_at IS DISTINCT FROM OLD.accepted_at)
                            OR (OLD.revoked_at IS NOT NULL AND NEW.revoked_at IS DISTINCT FROM OLD.revoked_at)
@@ -85,11 +92,12 @@ final class TenantInvitationSchema
                                 SELECT 1 FROM %I.tenant_invitations
                                 WHERE tenant_id = $1 AND id = $2 AND accepted_at IS NULL AND revoked_at IS NULL
                                   AND ROW(inviter_membership_id, bootstrap_approval_id, bound_to_user,
-                                          intended_user_id, grants, expires_at)
-                                      IS NOT DISTINCT FROM ROW($3, $4, $5, $6, $7, $8)
+                                          intended_user_id, intended_employee_id, grants, expires_at)
+                                      IS NOT DISTINCT FROM ROW($3, $4, $5, $6, $7, $8, $9)
                              )', TG_TABLE_SCHEMA
                         ) INTO inherited USING NEW.tenant_id, NEW.replaces_invitation_id, NEW.inviter_membership_id,
-                            NEW.bootstrap_approval_id, NEW.bound_to_user, NEW.intended_user_id, NEW.grants, NEW.expires_at;
+                            NEW.bootstrap_approval_id, NEW.bound_to_user, NEW.intended_user_id,
+                            NEW.intended_employee_id, NEW.grants, NEW.expires_at;
                         IF NOT inherited THEN
                             RAISE EXCEPTION 'Replacement must inherit the Tenant invitation approval' USING ERRCODE = '23514';
                         END IF;

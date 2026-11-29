@@ -7,13 +7,15 @@ declare(strict_types=1);
 
 namespace App\Policies;
 
+use App\Http\Middleware\BindActiveMembership;
 use App\Models\InternalCostCenter;
 use App\Models\User;
-use Spatie\Permission\PermissionRegistrar;
+use App\Services\Access\AccessAssignmentService;
+use App\Services\Access\AccessScope;
 
 final readonly class InternalCostCenterPolicy
 {
-    public function __construct(private PermissionRegistrar $permissions) {}
+    public function __construct(private AccessAssignmentService $access) {}
 
     public function viewAny(User $user): bool
     {
@@ -45,17 +47,15 @@ final readonly class InternalCostCenterPolicy
         ?InternalCostCenter $internalCostCenter,
         string $permission,
     ): bool {
-        return $this->hasCapability($user, $permission)
-            && ($internalCostCenter === null || $user->tenant_id === $internalCostCenter->tenant_id);
+        return $this->hasCapability($user, $permission, $internalCostCenter?->tenant_id);
     }
 
-    private function hasCapability(User $user, string $permission): bool
+    private function hasCapability(User $user, string $permission, ?int $tenantId = null): bool
     {
-        $tenantId = $this->permissions->getPermissionsTeamId();
+        $membership = BindActiveMembership::optional(request());
 
-        return is_int($tenantId)
-            && $user->tenant_id !== null
-            && $user->tenant_id === $tenantId
-            && $user->can($permission);
+        return $membership !== null && $membership->user_id === $user->id
+            && ($tenantId === null || $tenantId === $membership->tenant_id)
+            && $this->access->allows($membership, $permission, AccessScope::tenant());
     }
 }

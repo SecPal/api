@@ -8,7 +8,6 @@ declare(strict_types=1);
 
 use App\Mail\EmployeeComplianceAlertMail;
 use App\Models\Employee;
-use App\Models\OrganizationalUnit;
 use App\Models\Tenant;
 use App\Models\TenantKey;
 use App\Models\User;
@@ -20,7 +19,6 @@ uses(RefreshDatabase::class);
 
 /**
  * @property Tenant $tenant
- * @property OrganizationalUnit $orgUnit
  */
 beforeEach(function (): void {
     Mail::fake();
@@ -31,13 +29,6 @@ beforeEach(function (): void {
 
     $this->tenant = Tenant::factory()->create();
 
-    $this->orgUnit = OrganizationalUnit::create([
-        'tenant_id' => $this->tenant->id,
-        'name' => 'Test Department',
-        'code' => 'TEST',
-        'type' => 'department',
-        'is_active' => true,
-    ]);
 });
 
 afterEach(function (): void {
@@ -47,13 +38,11 @@ afterEach(function (): void {
 
 test('employee compliance alert command sends warning notifications 30 days before expiry', function (): void {
     $user = User::factory()->create([
-        'tenant_id' => $this->tenant->id,
         'email' => 'warning.employee@example.com',
     ]);
 
     $employee = Employee::factory()->withComplianceCertifications()->create([
         'tenant_id' => $this->tenant->id,
-        'user_id' => $user->id,
         'email' => 'warning.employee@example.com',
         'status' => Employee::STATUS_ACTIVE,
         'firearms_license_expiry' => now()->addDays(30)->toDateString(),
@@ -61,6 +50,8 @@ test('employee compliance alert command sends warning notifications 30 days befo
         'evacuation_cert_expiry' => now()->addDays(60)->toDateString(),
         'additional_certifications' => null,
     ]);
+
+    createTenantTestMembership($this->tenant, $user, ['employees.read'], $employee);
 
     Artisan::call('employees:send-compliance-alert-notifications');
 
@@ -73,13 +64,11 @@ test('employee compliance alert command sends warning notifications 30 days befo
 
 test('employee compliance alert command sends critical notifications 7 days before expiry', function (): void {
     $user = User::factory()->create([
-        'tenant_id' => $this->tenant->id,
         'email' => 'critical.employee@example.com',
     ]);
 
     $employee = Employee::factory()->withComplianceCertifications()->create([
         'tenant_id' => $this->tenant->id,
-        'user_id' => $user->id,
         'email' => 'critical.employee@example.com',
         'status' => Employee::STATUS_ACTIVE,
         'firearms_license_expiry' => now()->addDays(7)->toDateString(),
@@ -87,6 +76,8 @@ test('employee compliance alert command sends critical notifications 7 days befo
         'evacuation_cert_expiry' => now()->addDays(60)->toDateString(),
         'additional_certifications' => null,
     ]);
+
+    createTenantTestMembership($this->tenant, $user, ['employees.read'], $employee);
 
     Artisan::call('employees:send-compliance-alert-notifications');
 
@@ -98,13 +89,11 @@ test('employee compliance alert command sends critical notifications 7 days befo
 
 test('employee compliance alert command sends expired notifications on first day after expiry', function (): void {
     $user = User::factory()->create([
-        'tenant_id' => $this->tenant->id,
         'email' => 'expired.employee@example.com',
     ]);
 
     $employee = Employee::factory()->withComplianceCertifications()->create([
         'tenant_id' => $this->tenant->id,
-        'user_id' => $user->id,
         'email' => 'expired.employee@example.com',
         'status' => Employee::STATUS_ACTIVE,
         'firearms_license_expiry' => now()->subDay()->toDateString(),
@@ -112,6 +101,8 @@ test('employee compliance alert command sends expired notifications on first day
         'evacuation_cert_expiry' => now()->addDays(60)->toDateString(),
         'additional_certifications' => null,
     ]);
+
+    createTenantTestMembership($this->tenant, $user, ['employees.read'], $employee);
 
     Artisan::call('employees:send-compliance-alert-notifications');
 
@@ -123,18 +114,18 @@ test('employee compliance alert command sends expired notifications on first day
 
 test('employee compliance alert command dry run does not send mails', function (): void {
     $user = User::factory()->create([
-        'tenant_id' => $this->tenant->id,
         'email' => 'dry-run.employee@example.com',
     ]);
 
-    Employee::factory()->withComplianceCertifications()->create([
+    $employee = Employee::factory()->withComplianceCertifications()->create([
         'tenant_id' => $this->tenant->id,
-        'user_id' => $user->id,
         'email' => 'dry-run.employee@example.com',
         'status' => Employee::STATUS_ACTIVE,
         'firearms_license_expiry' => now()->addDays(7)->toDateString(),
         'additional_certifications' => null,
     ]);
+
+    createTenantTestMembership($this->tenant, $user, ['employees.read'], $employee);
 
     Artisan::call('employees:send-compliance-alert-notifications', ['--dry-run' => true]);
 
@@ -144,7 +135,6 @@ test('employee compliance alert command dry run does not send mails', function (
 test('employee compliance alert command skips employees without user accounts or email', function (): void {
     Employee::factory()->withComplianceCertifications()->create([
         'tenant_id' => $this->tenant->id,
-        'user_id' => null,
         'email' => null,
         'status' => Employee::STATUS_ACTIVE,
         'firearms_license_expiry' => now()->addDays(7)->toDateString(),

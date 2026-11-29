@@ -5,25 +5,12 @@
 
 namespace App\Http\Requests\Api\V1;
 
-use App\Models\Customer;
-use Illuminate\Foundation\Http\FormRequest;
-
 /**
  * IndexCustomerSitesRequest validates customer site list filters.
  */
-class IndexCustomerSitesRequest extends FormRequest
+class IndexCustomerSitesRequest extends ResourcePermissionRequest
 {
-    /**
-     * Determine if the user is authorized to make this request.
-     */
-    public function authorize(): bool
-    {
-        /** @var Customer|null $customer */
-        $customer = $this->route('customer');
-
-        return $customer !== null
-            && ($this->user()?->can('view', $customer) ?? false);
-    }
+    protected const string PERMISSION = 'customers.read';
 
     /**
      * Get the validation rules that apply to the request.

@@ -7,21 +7,18 @@
  */
 
 use App\Models\Employee;
+use App\Models\EmployeeDocument;
 use App\Models\OnboardingFormSubmission;
 use App\Models\OnboardingFormTemplate;
-use App\Models\OnboardingSubmissionFile;
-use App\Models\OrganizationalUnit;
-use App\Models\Permission;
 use App\Models\Tenant;
 use App\Models\TenantKey;
 use App\Models\User;
+use App\Services\Access\AccessScope;
+use App\Services\EmploymentService;
 use App\Services\OnboardingCompletionService;
+use Carbon\CarbonImmutable;
 use Illuminate\Foundation\Testing\RefreshDatabase;
-use Illuminate\Http\UploadedFile;
-use Illuminate\Support\Facades\DB;
-use Illuminate\Support\Facades\Storage;
 use Spatie\Activitylog\Models\Activity;
-use Symfony\Component\HttpFoundation\File\UploadedFile as SymfonyUploadedFile;
 
 /**
  * @property Tenant $tenant
@@ -40,20 +37,8 @@ beforeEach(function (): void {
     $this->tenant = Tenant::factory()->create();
 
     $this->user = User::factory()->create();
-    $this->token = $this->user->createToken('test-device')->plainTextToken;
-
-    Permission::firstOrCreate(['name' => 'onboarding.read', 'guard_name' => 'sanctum']);
-    Permission::firstOrCreate(['name' => 'onboarding.write', 'guard_name' => 'sanctum']);
-    Permission::firstOrCreate(['name' => 'onboarding.approve', 'guard_name' => 'sanctum']);
-    Permission::firstOrCreate(['name' => 'onboarding.confirm', 'guard_name' => 'sanctum']);
-
-    $organizationalUnit = OrganizationalUnit::factory()->create([
-        'tenant_id' => $this->tenant->id,
-    ]);
-
     $this->employee = Employee::factory()->create([
         'tenant_id' => $this->tenant->id,
-        'user_id' => $this->user->id,
         'status' => Employee::STATUS_PRE_CONTRACT,
         'onboarding_workflow_status' => Employee::WORKFLOW_STATUS_ACCOUNT_INITIALIZED,
         'onboarding_steps' => [
@@ -61,6 +46,12 @@ beforeEach(function (): void {
             ['step' => 'documents', 'completed' => false],
         ],
     ]);
+
+    $this->membership = createTenantTestMembership($this->tenant, $this->user, ['qualification.read'], $this->employee);
+    $scope = AccessScope::linkedEmployee($this->employee->id);
+    grantTenantTestPermission($this->membership, 'onboarding.self.read', $scope);
+    grantTenantTestPermission($this->membership, 'onboarding.self.update', $scope);
+    $this->token = issueTenantTestToken($this->user);
 
     $this->template = OnboardingFormTemplate::factory()->create([
         'tenant_id' => $this->tenant->id,
@@ -72,13 +63,22 @@ afterEach(function (): void {
     TenantKey::setKekPath(null);
 });
 
+function agreeOnboardingEmployment(Employee $employee, CarbonImmutable $starts): void
+{
+    $document = EmployeeDocument::factory()->contract()->for($employee)->create();
+    app(EmploymentService::class)->start(
+        $employee->tenant_id, $employee->id, $starts, null, $document->id,
+        ['contract_type' => 'full_time', 'position' => 'Synthetic onboarding role', 'weekly_hours' => 38],
+    );
+}
+
 describe('GET /v1/onboarding/steps', function () {
     test('returns 401 when not authenticated', function (): void {
         $response = $this->getJson('/v1/onboarding/steps');
         $response->assertStatus(401);
     });
 
-    test('allows pre-contract employees to fetch onboarding steps without onboarding.read permission', function (): void {
+    test('allows pre-contract employees to fetch onboarding steps with a linked Employee read grant', function (): void {
         $response = $this->withToken($this->token)
             ->getJson('/v1/onboarding/steps');
 
@@ -86,8 +86,6 @@ describe('GET /v1/onboarding/steps', function () {
     });
 
     test('returns onboarding steps for pre-contract employee', function (): void {
-        givePermissionWithTenant($this->user, $this->tenant->id, 'onboarding.read');
-
         $response = $this->withToken($this->token)
             ->getJson('/v1/onboarding/steps');
 
@@ -106,8 +104,6 @@ describe('GET /v1/onboarding/steps', function () {
     });
 
     test('does not promote invited employees when fetching onboarding steps', function (): void {
-        givePermissionWithTenant($this->user, $this->tenant->id, 'onboarding.read');
-
         $this->employee->update([
             'onboarding_workflow_status' => Employee::WORKFLOW_STATUS_INVITED,
         ]);
@@ -121,8 +117,6 @@ describe('GET /v1/onboarding/steps', function () {
     });
 
     test('returns 403 when employee is not pre-contract', function (): void {
-        givePermissionWithTenant($this->user, $this->tenant->id, 'onboarding.read');
-
         $this->employee->update(['status' => Employee::STATUS_ACTIVE]);
 
         $response = $this->withToken($this->token)
@@ -132,10 +126,7 @@ describe('GET /v1/onboarding/steps', function () {
     });
 
     test('returns 403 when user has no employee record', function (): void {
-        givePermissionWithTenant($this->user, $this->tenant->id, 'onboarding.read');
-
-        $otherUser = User::factory()->create();
-        $otherToken = $otherUser->createToken('test-device')->plainTextToken;
+        $otherToken = issueTenantTestToken(User::factory()->create());
 
         $response = $this->withToken($otherToken)
             ->getJson('/v1/onboarding/steps');
@@ -150,7 +141,7 @@ describe('GET /v1/onboarding/templates', function () {
         $response->assertStatus(401);
     });
 
-    test('allows pre-contract employees to list templates without onboarding.read permission', function (): void {
+    test('allows pre-contract employees to list templates with a linked Employee read grant', function (): void {
         $response = $this->withToken($this->token)
             ->getJson('/v1/onboarding/templates');
 
@@ -158,8 +149,6 @@ describe('GET /v1/onboarding/templates', function () {
     });
 
     test('returns system and tenant templates', function (): void {
-        givePermissionWithTenant($this->user, $this->tenant->id, 'onboarding.read');
-
         OnboardingFormTemplate::factory()->create([
             'tenant_id' => null,
             'is_system_template' => true,
@@ -186,8 +175,6 @@ describe('GET /v1/onboarding/templates', function () {
     });
 
     test('localizes template list metadata using request locale', function (): void {
-        givePermissionWithTenant($this->user, $this->tenant->id, 'onboarding.read');
-
         $this->artisan('db:seed', ['--class' => Database\Seeders\OnboardingFormTemplatesSeeder::class])
             ->assertSuccessful();
 
@@ -211,7 +198,7 @@ describe('GET /v1/onboarding/nationalities', function () {
         $response->assertStatus(401);
     });
 
-    test('allows pre-contract employees to list nationalities without onboarding.read permission', function (): void {
+    test('allows pre-contract employees to list nationalities with a linked Employee read grant', function (): void {
         $response = $this->withToken($this->token)
             ->getJson('/v1/onboarding/nationalities');
 
@@ -219,8 +206,6 @@ describe('GET /v1/onboarding/nationalities', function () {
     });
 
     test('returns a file-based ISO country list with localized names', function (): void {
-        givePermissionWithTenant($this->user, $this->tenant->id, 'onboarding.read');
-
         $response = $this->withToken($this->token)
             ->withHeader('Accept-Language', 'en-US,en;q=0.9')
             ->getJson('/v1/onboarding/nationalities');
@@ -247,7 +232,7 @@ describe('GET /v1/onboarding/nationalities', function () {
     });
 
     test('prefers user locale over accept language for nationality names', function (): void {
-        givePermissionWithTenant($this->user, $this->tenant->id, 'onboarding.read');
+        grantTenantTestPermission($this->membership, 'onboarding.read');
         $this->user->forceFill(['preferred_locale' => 'de'])->save();
 
         $response = $this->withToken($this->token)
@@ -266,7 +251,7 @@ describe('GET /v1/onboarding/nationalities', function () {
     });
 
     test('sorts localized nationality names with locale-aware collation', function (): void {
-        givePermissionWithTenant($this->user, $this->tenant->id, 'onboarding.read');
+        grantTenantTestPermission($this->membership, 'onboarding.read');
         $this->user->forceFill(['preferred_locale' => 'de'])->save();
 
         $response = $this->withToken($this->token)
@@ -298,7 +283,7 @@ describe('GET /v1/onboarding/templates/{template}', function () {
         $response->assertStatus(401);
     });
 
-    test('allows pre-contract employees to view a template without onboarding.read permission', function (): void {
+    test('allows pre-contract employees to view a template with a linked Employee read grant', function (): void {
         $response = $this->withToken($this->token)
             ->getJson("/v1/onboarding/templates/{$this->template->id}");
 
@@ -306,8 +291,6 @@ describe('GET /v1/onboarding/templates/{template}', function () {
     });
 
     test('returns template details with form_schema', function (): void {
-        givePermissionWithTenant($this->user, $this->tenant->id, 'onboarding.read');
-
         $response = $this->withToken($this->token)
             ->getJson("/v1/onboarding/templates/{$this->template->id}");
 
@@ -324,8 +307,6 @@ describe('GET /v1/onboarding/templates/{template}', function () {
     });
 
     test('localizes system template schema using accept language header', function (): void {
-        givePermissionWithTenant($this->user, $this->tenant->id, 'onboarding.read');
-
         $this->artisan('db:seed', ['--class' => Database\Seeders\OnboardingFormTemplatesSeeder::class])
             ->assertSuccessful();
 
@@ -348,8 +329,6 @@ describe('GET /v1/onboarding/templates/{template}', function () {
     });
 
     test('prefers user locale over accept language header when localizing templates', function (): void {
-        givePermissionWithTenant($this->user, $this->tenant->id, 'onboarding.read');
-
         $this->user->forceFill(['preferred_locale' => 'de'])->save();
 
         $this->artisan('db:seed', ['--class' => Database\Seeders\OnboardingFormTemplatesSeeder::class])
@@ -377,7 +356,7 @@ describe('GET /v1/onboarding/submissions', function () {
         $response->assertStatus(401);
     });
 
-    test('allows pre-contract employees to list submissions without onboarding.read permission', function (): void {
+    test('allows pre-contract employees to list submissions with a linked Employee read grant', function (): void {
         $response = $this->withToken($this->token)
             ->getJson('/v1/onboarding/submissions');
 
@@ -385,8 +364,6 @@ describe('GET /v1/onboarding/submissions', function () {
     });
 
     test('returns employee own submissions', function (): void {
-        givePermissionWithTenant($this->user, $this->tenant->id, 'onboarding.read');
-
         OnboardingFormSubmission::factory()->create([
             'employee_id' => $this->employee->id,
             'form_template_id' => $this->template->id,
@@ -417,8 +394,6 @@ describe('GET /v1/onboarding/submissions', function () {
     });
 
     test('does not promote invited employees when listing submissions', function (): void {
-        givePermissionWithTenant($this->user, $this->tenant->id, 'onboarding.read');
-
         $this->employee->update([
             'onboarding_workflow_status' => Employee::WORKFLOW_STATUS_INVITED,
         ]);
@@ -432,8 +407,6 @@ describe('GET /v1/onboarding/submissions', function () {
     });
 
     test('localizes nested submission form template metadata using request locale', function (): void {
-        givePermissionWithTenant($this->user, $this->tenant->id, 'onboarding.read');
-
         $this->artisan('db:seed', ['--class' => Database\Seeders\OnboardingFormTemplatesSeeder::class])
             ->assertSuccessful();
 
@@ -468,7 +441,7 @@ describe('POST /v1/onboarding/submissions', function () {
         $response->assertStatus(401);
     });
 
-    test('allows pre-contract employees to create submissions without onboarding.write permission', function (): void {
+    test('allows pre-contract employees to create submissions with a linked Employee update grant', function (): void {
         $response = $this->withToken($this->token)
             ->postJson('/v1/onboarding/submissions', [
                 'form_template_id' => $this->template->id,
@@ -489,8 +462,6 @@ describe('POST /v1/onboarding/submissions', function () {
     });
 
     test('creates new submission with draft status', function (): void {
-        givePermissionWithTenant($this->user, $this->tenant->id, 'onboarding.write');
-
         $response = $this->withToken($this->token)
             ->postJson('/v1/onboarding/submissions', [
                 'form_template_id' => $this->template->id,
@@ -515,8 +486,6 @@ describe('POST /v1/onboarding/submissions', function () {
     });
 
     test('promotes invited authenticated employees before creating a draft submission', function (): void {
-        givePermissionWithTenant($this->user, $this->tenant->id, 'onboarding.write');
-
         $this->employee->update([
             'onboarding_workflow_status' => Employee::WORKFLOW_STATUS_INVITED,
         ]);
@@ -536,8 +505,6 @@ describe('POST /v1/onboarding/submissions', function () {
     });
 
     test('creates submission with submitted status and timestamp', function (): void {
-        givePermissionWithTenant($this->user, $this->tenant->id, 'onboarding.write');
-
         $response = $this->withToken($this->token)
             ->postJson('/v1/onboarding/submissions', [
                 'form_template_id' => $this->template->id,
@@ -552,8 +519,6 @@ describe('POST /v1/onboarding/submissions', function () {
     });
 
     test('updates existing draft submission', function (): void {
-        givePermissionWithTenant($this->user, $this->tenant->id, 'onboarding.write');
-
         $submission = OnboardingFormSubmission::factory()->create([
             'employee_id' => $this->employee->id,
             'form_template_id' => $this->template->id,
@@ -574,8 +539,6 @@ describe('POST /v1/onboarding/submissions', function () {
     });
 
     test('allows rejected submission to be resubmitted', function (): void {
-        givePermissionWithTenant($this->user, $this->tenant->id, 'onboarding.write');
-
         $submission = OnboardingFormSubmission::factory()->create([
             'employee_id' => $this->employee->id,
             'form_template_id' => $this->template->id,
@@ -602,8 +565,6 @@ describe('POST /v1/onboarding/submissions', function () {
     });
 
     test('does not update already submitted submission', function (): void {
-        givePermissionWithTenant($this->user, $this->tenant->id, 'onboarding.write');
-
         OnboardingFormSubmission::factory()->create([
             'employee_id' => $this->employee->id,
             'form_template_id' => $this->template->id,
@@ -623,8 +584,6 @@ describe('POST /v1/onboarding/submissions', function () {
     });
 
     test('returns 422 with field errors when submitted data does not match the template JSON schema', function (): void {
-        givePermissionWithTenant($this->user, $this->tenant->id, 'onboarding.write');
-
         $template = OnboardingFormTemplate::factory()->create([
             'tenant_id' => $this->tenant->id,
             'is_required' => true,
@@ -652,8 +611,6 @@ describe('POST /v1/onboarding/submissions', function () {
     });
 
     test('rejects submitted onboarding data when residence permit expiry date is in the past', function (): void {
-        givePermissionWithTenant($this->user, $this->tenant->id, 'onboarding.write');
-
         $template = OnboardingFormTemplate::factory()->create([
             'tenant_id' => $this->tenant->id,
             'is_required' => true,
@@ -683,8 +640,6 @@ describe('POST /v1/onboarding/submissions', function () {
     });
 
     test('accepts unlimited residence permits even when a stale expiry date is still present', function (): void {
-        givePermissionWithTenant($this->user, $this->tenant->id, 'onboarding.write');
-
         $template = OnboardingFormTemplate::factory()->create([
             'tenant_id' => $this->tenant->id,
             'is_required' => true,
@@ -739,8 +694,6 @@ describe('POST /v1/onboarding/submissions', function () {
     });
 
     test('rejects submitted onboarding data when employment is not permitted for residence title', function (): void {
-        givePermissionWithTenant($this->user, $this->tenant->id, 'onboarding.write');
-
         $template = OnboardingFormTemplate::factory()->create([
             'tenant_id' => $this->tenant->id,
             'is_required' => true,
@@ -772,8 +725,6 @@ describe('POST /v1/onboarding/submissions', function () {
     });
 
     test('rejects submitted onboarding data when employment authorization value is invalid', function (): void {
-        givePermissionWithTenant($this->user, $this->tenant->id, 'onboarding.write');
-
         $template = OnboardingFormTemplate::factory()->create([
             'tenant_id' => $this->tenant->id,
             'is_required' => true,
@@ -802,8 +753,6 @@ describe('POST /v1/onboarding/submissions', function () {
     });
 
     test('rejects submitted onboarding data for non-exempt nationality when residence permit fields are missing', function (): void {
-        givePermissionWithTenant($this->user, $this->tenant->id, 'onboarding.write');
-
         $template = OnboardingFormTemplate::factory()->create([
             'tenant_id' => $this->tenant->id,
             'is_required' => true,
@@ -847,8 +796,7 @@ describe('POST /v1/onboarding/submissions', function () {
     });
 
     test('rejects submitted onboarding data when a limited residence permit expires on or before contract start date', function (): void {
-        givePermissionWithTenant($this->user, $this->tenant->id, 'onboarding.write');
-        $this->employee->update(['contract_start_date' => '2026-06-01']);
+        agreeOnboardingEmployment($this->employee, now()->toImmutable()->addWeeks(2));
 
         $template = OnboardingFormTemplate::factory()->create([
             'tenant_id' => $this->tenant->id,
@@ -879,10 +827,11 @@ describe('POST /v1/onboarding/submissions', function () {
                 'form_template_id' => $template->id,
                 'form_data' => [
                     'nationalities' => ['IN'],
+                    'contract_start_date' => now()->toDateString(),
                     'id_document_upload_now' => 'no',
                     'residence_permit_title' => 'Aufenthaltserlaubnis',
                     'residence_permit_unlimited' => false,
-                    'residence_permit_expiry' => '2026-06-01',
+                    'residence_permit_expiry' => now()->addWeeks(2)->toDateString(),
                 ],
                 'status' => 'submitted',
             ]);
@@ -892,8 +841,6 @@ describe('POST /v1/onboarding/submissions', function () {
     });
 
     test('does not require identity upload decisions on templates that do not define that field', function (): void {
-        givePermissionWithTenant($this->user, $this->tenant->id, 'onboarding.write');
-
         $template = OnboardingFormTemplate::factory()->create([
             'tenant_id' => $this->tenant->id,
             'is_required' => true,
@@ -925,9 +872,7 @@ describe('POST /v1/onboarding/submissions', function () {
             ->assertJsonPath('data.status', 'submitted');
     });
 
-    test('allows first submitted onboarding data to choose identity upload before a draft submission exists', function (): void {
-        givePermissionWithTenant($this->user, $this->tenant->id, 'onboarding.write');
-
+    test('rejects retired identity upload intent on an initial submission', function (): void {
         $template = OnboardingFormTemplate::factory()->create([
             'tenant_id' => $this->tenant->id,
             'is_required' => true,
@@ -957,13 +902,10 @@ describe('POST /v1/onboarding/submissions', function () {
                 'status' => 'submitted',
             ]);
 
-        $response->assertCreated()
-            ->assertJsonPath('data.status', 'submitted');
+        $response->assertUnprocessable()->assertJsonValidationErrors(['id_document_upload_now']);
     });
 
     test('rejects submitted onboarding data when identity upload is set to yes but no identity file exists on an existing draft submission', function (): void {
-        givePermissionWithTenant($this->user, $this->tenant->id, 'onboarding.write');
-
         $template = OnboardingFormTemplate::factory()->create([
             'tenant_id' => $this->tenant->id,
             'is_required' => true,
@@ -1004,8 +946,6 @@ describe('POST /v1/onboarding/submissions', function () {
     });
 
     test('rejects submitted onboarding data when residence upload is set to yes but no residence file exists on an existing draft submission', function (): void {
-        givePermissionWithTenant($this->user, $this->tenant->id, 'onboarding.write');
-
         $template = OnboardingFormTemplate::factory()->create([
             'tenant_id' => $this->tenant->id,
             'is_required' => true,
@@ -1052,8 +992,7 @@ describe('POST /v1/onboarding/submissions', function () {
     });
 
     test('does not require residence upload decisions on templates that do not define that field', function (): void {
-        givePermissionWithTenant($this->user, $this->tenant->id, 'onboarding.write');
-        $this->employee->update(['contract_start_date' => '2026-06-01']);
+        agreeOnboardingEmployment($this->employee, now()->toImmutable()->addWeeks(2));
 
         $template = OnboardingFormTemplate::factory()->create([
             'tenant_id' => $this->tenant->id,
@@ -1097,63 +1036,7 @@ describe('POST /v1/onboarding/submissions', function () {
             ->assertJsonPath('data.status', 'submitted');
     });
 
-    test('rejects legacy identity uploads without a document_subtype when resubmitting an existing draft', function (): void {
-        givePermissionWithTenant($this->user, $this->tenant->id, 'onboarding.write');
-
-        $template = OnboardingFormTemplate::factory()->create([
-            'tenant_id' => $this->tenant->id,
-            'is_required' => true,
-            'form_schema' => [
-                'type' => 'object',
-                'properties' => [
-                    'nationalities' => [
-                        'type' => 'array',
-                        'items' => ['type' => 'string', 'pattern' => '^[A-Z]{2}$'],
-                        'minItems' => 1,
-                    ],
-                    'id_document_upload_now' => ['type' => 'string'],
-                    'id_document_kind' => ['type' => 'string'],
-                ],
-                'required' => ['nationalities'],
-            ],
-        ]);
-
-        $submission = OnboardingFormSubmission::factory()->create([
-            'employee_id' => $this->employee->id,
-            'form_template_id' => $template->id,
-            'status' => 'draft',
-        ]);
-
-        OnboardingSubmissionFile::create([
-            'tenant_id' => $this->tenant->id,
-            'onboarding_form_submission_id' => $submission->id,
-            'uploaded_by' => $this->user->id,
-            'document_type' => 'id_document',
-            'document_subtype' => null,
-            'file_path' => "employees/{$this->employee->id}/onboarding-submissions/{$submission->id}/legacy-id.enc",
-            'file_name' => 'legacy-passport.pdf',
-            'mime_type' => 'application/pdf',
-            'file_size' => 1024,
-        ]);
-
-        $response = $this->withToken($this->token)
-            ->postJson('/v1/onboarding/submissions', [
-                'form_template_id' => $template->id,
-                'form_data' => [
-                    'nationalities' => ['DE'],
-                    'id_document_upload_now' => 'yes',
-                    'id_document_kind' => 'passport',
-                ],
-                'status' => 'submitted',
-            ]);
-
-        $response->assertStatus(422)
-            ->assertJsonValidationErrors(['id_document_upload_now']);
-    });
-
     test('does not require residence permit fields on templates that only keep copied nationalities', function (): void {
-        givePermissionWithTenant($this->user, $this->tenant->id, 'onboarding.write');
-
         $template = OnboardingFormTemplate::factory()->create([
             'tenant_id' => $this->tenant->id,
             'is_required' => true,
@@ -1184,8 +1067,6 @@ describe('POST /v1/onboarding/submissions', function () {
     });
 
     test('allows draft saves even when data would fail JSON schema on submit', function (): void {
-        givePermissionWithTenant($this->user, $this->tenant->id, 'onboarding.write');
-
         $template = OnboardingFormTemplate::factory()->create([
             'tenant_id' => $this->tenant->id,
             'form_schema' => [
@@ -1212,8 +1093,6 @@ describe('POST /v1/onboarding/submissions', function () {
     });
 
     test('skips full schema enforcement for optional templates with semantically empty payloads on submit', function (): void {
-        givePermissionWithTenant($this->user, $this->tenant->id, 'onboarding.write');
-
         $template = OnboardingFormTemplate::factory()->optional()->create([
             'tenant_id' => $this->tenant->id,
             'form_schema' => [
@@ -1240,8 +1119,6 @@ describe('POST /v1/onboarding/submissions', function () {
     });
 
     test('skips full schema enforcement for optional templates with missing array fields on submit', function (): void {
-        givePermissionWithTenant($this->user, $this->tenant->id, 'onboarding.write');
-
         $template = OnboardingFormTemplate::factory()->optional()->create([
             'tenant_id' => $this->tenant->id,
             'form_schema' => [
@@ -1269,8 +1146,6 @@ describe('POST /v1/onboarding/submissions', function () {
     });
 
     test('returns 422 when employee submits a template from a different tenant', function (): void {
-        givePermissionWithTenant($this->user, $this->tenant->id, 'onboarding.write');
-
         // Create a template belonging to a different tenant
         $otherTenant = Tenant::factory()->create();
         $otherTemplate = OnboardingFormTemplate::factory()->create([
@@ -1294,8 +1169,6 @@ describe('POST /v1/onboarding/submissions', function () {
     });
 
     test('returns 422 when employee submits a deleted template', function (): void {
-        givePermissionWithTenant($this->user, $this->tenant->id, 'onboarding.write');
-
         $deletedTemplate = OnboardingFormTemplate::factory()->create([
             'tenant_id' => $this->tenant->id,
             'form_schema' => [
@@ -1318,8 +1191,6 @@ describe('POST /v1/onboarding/submissions', function () {
     });
 
     test('returns 422 when employee submits a nonexistent template identifier', function (): void {
-        givePermissionWithTenant($this->user, $this->tenant->id, 'onboarding.write');
-
         $response = $this->withToken($this->token)
             ->postJson('/v1/onboarding/submissions', [
                 'form_template_id' => (string) Illuminate\Support\Str::uuid(),
@@ -1332,8 +1203,6 @@ describe('POST /v1/onboarding/submissions', function () {
     });
 
     test('does not skip schema validation for undeclared keys when additional properties are forbidden on optional templates', function (): void {
-        givePermissionWithTenant($this->user, $this->tenant->id, 'onboarding.write');
-
         $template = OnboardingFormTemplate::factory()->optional()->create([
             'tenant_id' => $this->tenant->id,
             'form_schema' => [
@@ -1356,8 +1225,6 @@ describe('POST /v1/onboarding/submissions', function () {
     });
 
     test('does not treat undeclared keys as semantically empty when additional properties define their schema on optional templates', function (): void {
-        givePermissionWithTenant($this->user, $this->tenant->id, 'onboarding.write');
-
         $template = OnboardingFormTemplate::factory()->optional()->create([
             'tenant_id' => $this->tenant->id,
             'form_schema' => [
@@ -1377,8 +1244,6 @@ describe('POST /v1/onboarding/submissions', function () {
     });
 
     test('rejects partial optional-template payload when required schema fields are missing on submit', function (): void {
-        givePermissionWithTenant($this->user, $this->tenant->id, 'onboarding.write');
-
         $template = OnboardingFormTemplate::factory()->optional()->create([
             'tenant_id' => $this->tenant->id,
             'form_schema' => [
@@ -1403,8 +1268,6 @@ describe('POST /v1/onboarding/submissions', function () {
     });
 
     test('does not treat false boolean values as semantically empty for optional templates', function (): void {
-        givePermissionWithTenant($this->user, $this->tenant->id, 'onboarding.write');
-
         $template = OnboardingFormTemplate::factory()->optional()->create([
             'tenant_id' => $this->tenant->id,
             'form_schema' => [
@@ -1431,8 +1294,6 @@ describe('POST /v1/onboarding/submissions', function () {
     });
 
     test('does not treat non-string values for string fields as semantically empty on submit', function (): void {
-        givePermissionWithTenant($this->user, $this->tenant->id, 'onboarding.write');
-
         $template = OnboardingFormTemplate::factory()->optional()->create([
             'tenant_id' => $this->tenant->id,
             'form_schema' => [
@@ -1460,8 +1321,6 @@ describe('POST /v1/onboarding/submissions', function () {
     });
 
     test('does not treat invalid string input for integer fields as semantically empty on submit', function (): void {
-        givePermissionWithTenant($this->user, $this->tenant->id, 'onboarding.write');
-
         $template = OnboardingFormTemplate::factory()->optional()->create([
             'tenant_id' => $this->tenant->id,
             'form_schema' => [
@@ -1489,8 +1348,6 @@ describe('POST /v1/onboarding/submissions', function () {
     });
 
     test('does not treat a non-array value for an array-type field as semantically empty on submit', function (): void {
-        givePermissionWithTenant($this->user, $this->tenant->id, 'onboarding.write');
-
         $template = OnboardingFormTemplate::factory()->optional()->create([
             'tenant_id' => $this->tenant->id,
             'form_schema' => [
@@ -1534,7 +1391,7 @@ describe('PATCH /v1/onboarding/submissions/{submission}', function () {
         $response->assertStatus(401);
     });
 
-    test('allows pre-contract employees to update submissions without onboarding.write permission', function (): void {
+    test('allows pre-contract employees to update submissions with a linked Employee update grant', function (): void {
         $submission = OnboardingFormSubmission::factory()->create([
             'employee_id' => $this->employee->id,
             'form_template_id' => $this->template->id,
@@ -1565,8 +1422,6 @@ describe('PATCH /v1/onboarding/submissions/{submission}', function () {
     });
 
     test('updates an existing draft submission without requiring form template id', function (): void {
-        givePermissionWithTenant($this->user, $this->tenant->id, 'onboarding.write');
-
         $submission = OnboardingFormSubmission::factory()->create([
             'employee_id' => $this->employee->id,
             'form_template_id' => $this->template->id,
@@ -1587,8 +1442,6 @@ describe('PATCH /v1/onboarding/submissions/{submission}', function () {
     });
 
     test('merges patch form data with the existing draft payload before validating a submitted update', function (): void {
-        givePermissionWithTenant($this->user, $this->tenant->id, 'onboarding.write');
-
         $template = OnboardingFormTemplate::factory()->create([
             'tenant_id' => $this->tenant->id,
             'is_required' => true,
@@ -1632,8 +1485,6 @@ describe('PATCH /v1/onboarding/submissions/{submission}', function () {
     });
 
     test('rejects patch submit when merged form data becomes invalid', function (): void {
-        givePermissionWithTenant($this->user, $this->tenant->id, 'onboarding.write');
-
         $template = OnboardingFormTemplate::factory()->create([
             'tenant_id' => $this->tenant->id,
             'is_required' => true,
@@ -1676,8 +1527,6 @@ describe('PATCH /v1/onboarding/submissions/{submission}', function () {
     });
 
     test('deep-merges nested associative objects on patch without dropping stored sibling keys', function (): void {
-        givePermissionWithTenant($this->user, $this->tenant->id, 'onboarding.write');
-
         $template = OnboardingFormTemplate::factory()->create([
             'tenant_id' => $this->tenant->id,
             'is_required' => true,
@@ -1716,8 +1565,6 @@ describe('PATCH /v1/onboarding/submissions/{submission}', function () {
     });
 
     test('removes a stored top-level key when patch form data sets it to null', function (): void {
-        givePermissionWithTenant($this->user, $this->tenant->id, 'onboarding.write');
-
         $template = OnboardingFormTemplate::factory()->create([
             'tenant_id' => $this->tenant->id,
             'is_required' => false,
@@ -1759,8 +1606,6 @@ describe('PATCH /v1/onboarding/submissions/{submission}', function () {
     });
 
     test('removes a stored nested key when patch form data sets it to null', function (): void {
-        givePermissionWithTenant($this->user, $this->tenant->id, 'onboarding.write');
-
         $template = OnboardingFormTemplate::factory()->create([
             'tenant_id' => $this->tenant->id,
             'is_required' => false,
@@ -1819,8 +1664,6 @@ describe('PATCH /v1/onboarding/submissions/{submission}', function () {
     });
 
     test('rejects patch submit when null sentinel removes a required field from the effective payload', function (): void {
-        givePermissionWithTenant($this->user, $this->tenant->id, 'onboarding.write');
-
         $template = OnboardingFormTemplate::factory()->create([
             'tenant_id' => $this->tenant->id,
             'is_required' => true,
@@ -1863,8 +1706,6 @@ describe('PATCH /v1/onboarding/submissions/{submission}', function () {
     });
 
     test('replaces a list-type nested value on patch without deep-merging it', function (): void {
-        givePermissionWithTenant($this->user, $this->tenant->id, 'onboarding.write');
-
         $template = OnboardingFormTemplate::factory()->create([
             'tenant_id' => $this->tenant->id,
             'is_required' => true,
@@ -1900,8 +1741,6 @@ describe('PATCH /v1/onboarding/submissions/{submission}', function () {
     });
 
     test('ignores a root list-type form_data payload and preserves the stored object without numeric key corruption', function (): void {
-        givePermissionWithTenant($this->user, $this->tenant->id, 'onboarding.write');
-
         $template = OnboardingFormTemplate::factory()->create([
             'tenant_id' => $this->tenant->id,
             'is_required' => true,
@@ -1937,8 +1776,6 @@ describe('PATCH /v1/onboarding/submissions/{submission}', function () {
     });
 
     test('returns 422 when patch submit provides form data that violates the template schema', function (): void {
-        givePermissionWithTenant($this->user, $this->tenant->id, 'onboarding.write');
-
         $template = OnboardingFormTemplate::factory()->create([
             'tenant_id' => $this->tenant->id,
             'is_required' => true,
@@ -1971,8 +1808,6 @@ describe('PATCH /v1/onboarding/submissions/{submission}', function () {
     });
 
     test('returns 422 when a rejected submission is resubmitted with schema-invalid form data', function (): void {
-        givePermissionWithTenant($this->user, $this->tenant->id, 'onboarding.write');
-
         $template = OnboardingFormTemplate::factory()->create([
             'tenant_id' => $this->tenant->id,
             'is_required' => true,
@@ -2008,8 +1843,6 @@ describe('PATCH /v1/onboarding/submissions/{submission}', function () {
     });
 
     test('allows a rejected submission to be corrected and resubmitted', function (): void {
-        givePermissionWithTenant($this->user, $this->tenant->id, 'onboarding.write');
-
         $submission = OnboardingFormSubmission::factory()->create([
             'employee_id' => $this->employee->id,
             'form_template_id' => $this->template->id,
@@ -2036,8 +1869,6 @@ describe('PATCH /v1/onboarding/submissions/{submission}', function () {
     });
 
     test('persists the same empty array payload that gets schema validated during submit', function (): void {
-        givePermissionWithTenant($this->user, $this->tenant->id, 'onboarding.write');
-
         $template = OnboardingFormTemplate::factory()->optional()->create([
             'tenant_id' => $this->tenant->id,
             'form_schema' => [
@@ -2072,8 +1903,6 @@ describe('PATCH /v1/onboarding/submissions/{submission}', function () {
     });
 
     test('rejects patch submit when existing residence permit expiry date is in the past', function (): void {
-        givePermissionWithTenant($this->user, $this->tenant->id, 'onboarding.write');
-
         $template = OnboardingFormTemplate::factory()->create([
             'tenant_id' => $this->tenant->id,
             'is_required' => true,
@@ -2108,8 +1937,6 @@ describe('PATCH /v1/onboarding/submissions/{submission}', function () {
     });
 
     test('rejects patch submit when existing residence title has employment not permitted', function (): void {
-        givePermissionWithTenant($this->user, $this->tenant->id, 'onboarding.write');
-
         $template = OnboardingFormTemplate::factory()->create([
             'tenant_id' => $this->tenant->id,
             'is_required' => true,
@@ -2146,8 +1973,6 @@ describe('PATCH /v1/onboarding/submissions/{submission}', function () {
     });
 
     test('accepts patch submit for exempt nationalities even when stale residence permit fields remain', function (): void {
-        givePermissionWithTenant($this->user, $this->tenant->id, 'onboarding.write');
-
         $template = OnboardingFormTemplate::factory()->create([
             'tenant_id' => $this->tenant->id,
             'is_required' => true,
@@ -2199,8 +2024,6 @@ describe('PATCH /v1/onboarding/submissions/{submission}', function () {
     });
 
     test('rejects patch submit when existing employment authorization value is invalid', function (): void {
-        givePermissionWithTenant($this->user, $this->tenant->id, 'onboarding.write');
-
         $template = OnboardingFormTemplate::factory()->create([
             'tenant_id' => $this->tenant->id,
             'is_required' => true,
@@ -2234,12 +2057,8 @@ describe('PATCH /v1/onboarding/submissions/{submission}', function () {
     });
 
     test('does not allow patching another employees submission', function (): void {
-        givePermissionWithTenant($this->user, $this->tenant->id, 'onboarding.write');
-
-        $otherUser = User::factory()->create();
         $otherEmployee = Employee::factory()->create([
             'tenant_id' => $this->tenant->id,
-            'user_id' => $otherUser->id,
             'status' => Employee::STATUS_PRE_CONTRACT,
         ]);
 
@@ -2254,12 +2073,10 @@ describe('PATCH /v1/onboarding/submissions/{submission}', function () {
                 'form_data' => ['name' => 'Attempted update'],
             ]);
 
-        $response->assertStatus(403);
+        $response->assertNotFound();
     });
 
     test('does not update already submitted submission', function (): void {
-        givePermissionWithTenant($this->user, $this->tenant->id, 'onboarding.write');
-
         $submission = OnboardingFormSubmission::factory()->create([
             'employee_id' => $this->employee->id,
             'form_template_id' => $this->template->id,
@@ -2276,8 +2093,6 @@ describe('PATCH /v1/onboarding/submissions/{submission}', function () {
     });
 
     test('returns 409 with approved message for approved submission', function (): void {
-        givePermissionWithTenant($this->user, $this->tenant->id, 'onboarding.write');
-
         $submission = OnboardingFormSubmission::factory()->create([
             'employee_id' => $this->employee->id,
             'form_template_id' => $this->template->id,
@@ -2294,8 +2109,6 @@ describe('PATCH /v1/onboarding/submissions/{submission}', function () {
     });
 
     test('defaults rejected status to draft when status is not provided', function (): void {
-        givePermissionWithTenant($this->user, $this->tenant->id, 'onboarding.write');
-
         $submission = OnboardingFormSubmission::factory()->create([
             'employee_id' => $this->employee->id,
             'form_template_id' => $this->template->id,
@@ -2318,8 +2131,6 @@ describe('PATCH /v1/onboarding/submissions/{submission}', function () {
     });
 
     test('returns 403 for non-pre-contract employee', function (): void {
-        givePermissionWithTenant($this->user, $this->tenant->id, 'onboarding.write');
-
         $this->employee->update(['status' => Employee::STATUS_ACTIVE]);
 
         $submission = OnboardingFormSubmission::factory()->create([
@@ -2337,590 +2148,6 @@ describe('PATCH /v1/onboarding/submissions/{submission}', function () {
     });
 });
 
-describe('POST /v1/onboarding/submissions/{submission}/files', function () {
-    test('returns 401 when not authenticated', function (): void {
-        $submission = OnboardingFormSubmission::factory()->create([
-            'employee_id' => $this->employee->id,
-            'form_template_id' => $this->template->id,
-            'status' => 'draft',
-        ]);
-
-        $response = $this->post("/v1/onboarding/submissions/{$submission->id}/files", [
-            'file' => UploadedFile::fake()->create('contract.pdf', 100, 'application/pdf'),
-            'document_type' => 'contract',
-        ]);
-
-        $response->assertStatus(401);
-    });
-
-    test('allows self-service upload for an own draft submission without onboarding.write permission', function (): void {
-        Storage::fake('local');
-
-        $submission = OnboardingFormSubmission::factory()->create([
-            'employee_id' => $this->employee->id,
-            'form_template_id' => $this->template->id,
-            'status' => 'draft',
-        ]);
-
-        $response = $this->withToken($this->token)
-            ->withHeaders(['Accept' => 'application/json'])
-            ->post("/v1/onboarding/submissions/{$submission->id}/files", [
-                'file' => UploadedFile::fake()->create('contract.pdf', 100, 'application/pdf'),
-                'document_type' => 'contract',
-            ]);
-
-        $response->assertStatus(201)
-            ->assertJsonStructure([
-                'data' => ['id', 'filename'],
-            ]);
-
-        expect($response->json('data.filename'))->toBe('contract.pdf');
-
-        $this->assertDatabaseHas('onboarding_submission_files', [
-            'onboarding_form_submission_id' => $submission->id,
-            'document_type' => 'contract',
-            'id' => $response->json('data.id'),
-        ]);
-        expect(OnboardingSubmissionFile::query()->findOrFail($response->json('data.id'))->file_name)->toBe('contract.pdf');
-    });
-
-    test('uploads a file for an employee draft submission', function (): void {
-        Storage::fake('local');
-        givePermissionWithTenant($this->user, $this->tenant->id, 'onboarding.write');
-
-        $submission = OnboardingFormSubmission::factory()->create([
-            'employee_id' => $this->employee->id,
-            'form_template_id' => $this->template->id,
-            'status' => 'draft',
-        ]);
-
-        $response = $this->withToken($this->token)
-            ->withHeaders(['Accept' => 'application/json'])
-            ->post("/v1/onboarding/submissions/{$submission->id}/files", [
-                'file' => UploadedFile::fake()->create('contract.pdf', 100, 'application/pdf'),
-                'document_type' => 'contract',
-            ]);
-
-        $response->assertStatus(201)
-            ->assertJsonStructure([
-                'data' => ['id', 'filename'],
-            ]);
-
-        expect($response->json('data.filename'))->toBe('contract.pdf');
-
-        $this->assertDatabaseHas('onboarding_submission_files', [
-            'onboarding_form_submission_id' => $submission->id,
-            'document_type' => 'contract',
-            'id' => $response->json('data.id'),
-        ]);
-        expect(OnboardingSubmissionFile::query()->findOrFail($response->json('data.id'))->file_name)->toBe('contract.pdf');
-
-        // Verify that the encrypted blob was stored on disk with the expected JSON structure.
-        $fileId = $response->json('data.id');
-        $record = DB::table('onboarding_submission_files')->where('id', $fileId)->first();
-        $this->assertNotNull($record);
-        $this->assertNotNull($record->file_path ?? null);
-
-        Storage::disk('local')->assertExists($record->file_path);
-
-        $raw = Storage::disk('local')->get($record->file_path);
-        $decoded = json_decode($raw, true);
-
-        $this->assertIsArray($decoded);
-        $this->assertArrayHasKey('ciphertext', $decoded);
-        $this->assertArrayHasKey('nonce', $decoded);
-        $this->assertNotEmpty($decoded['ciphertext']);
-        $this->assertNotEmpty($decoded['nonce']);
-    });
-
-    test('returns the original upload when an idempotency key is retried', function (): void {
-        Storage::fake('local');
-        givePermissionWithTenant($this->user, $this->tenant->id, 'onboarding.write');
-
-        $submission = OnboardingFormSubmission::factory()->create([
-            'employee_id' => $this->employee->id,
-            'form_template_id' => $this->template->id,
-            'status' => 'draft',
-        ]);
-        $idempotencyKey = str_repeat('a', 32);
-        $payload = [
-            'file' => UploadedFile::fake()->createWithContent('contract.pdf', 'same-contract'),
-            'document_type' => 'contract',
-            'idempotency_key' => $idempotencyKey,
-        ];
-
-        $first = $this->withToken($this->token)
-            ->withHeaders(['Accept' => 'application/json'])
-            ->post("/v1/onboarding/submissions/{$submission->id}/files", $payload);
-        $retry = $this->withToken($this->token)
-            ->withHeaders(['Accept' => 'application/json'])
-            ->post("/v1/onboarding/submissions/{$submission->id}/files", [
-                ...$payload,
-                'file' => UploadedFile::fake()->createWithContent('contract.pdf', 'same-contract'),
-            ]);
-
-        $first->assertCreated();
-        $retry->assertOk()->assertJsonPath('data.id', $first->json('data.id'));
-        expect(OnboardingSubmissionFile::query()->count())->toBe(1);
-        expect(Storage::disk('local')->allFiles())->toHaveCount(1);
-        $storedFile = OnboardingSubmissionFile::query()->sole();
-        expect($storedFile->content_fingerprint)
-            ->toBeString()
-            ->toHaveLength(64)
-            ->not->toBe(hash('sha256', 'same-contract'));
-    });
-
-    test('does not expose equal content fingerprints across distinct upload operations', function (): void {
-        Storage::fake('local');
-        givePermissionWithTenant($this->user, $this->tenant->id, 'onboarding.write');
-
-        $submission = OnboardingFormSubmission::factory()->create([
-            'employee_id' => $this->employee->id,
-            'form_template_id' => $this->template->id,
-            'status' => 'draft',
-        ]);
-
-        foreach ([str_repeat('f', 32), str_repeat('g', 32)] as $idempotencyKey) {
-            $this->withToken($this->token)
-                ->withHeaders(['Accept' => 'application/json'])
-                ->post("/v1/onboarding/submissions/{$submission->id}/files", [
-                    'file' => UploadedFile::fake()->createWithContent('contract.pdf', 'same-contract'),
-                    'document_type' => 'contract',
-                    'idempotency_key' => $idempotencyKey,
-                ])
-                ->assertCreated();
-        }
-
-        $fingerprints = OnboardingSubmissionFile::query()
-            ->orderBy('created_at')
-            ->pluck('content_fingerprint');
-
-        expect($fingerprints)->toHaveCount(2)
-            ->and($fingerprints->unique())->toHaveCount(2);
-    });
-
-    test('returns the original upload when a retry arrives after the submission is no longer editable', function (): void {
-        Storage::fake('local');
-        givePermissionWithTenant($this->user, $this->tenant->id, 'onboarding.write');
-
-        $submission = OnboardingFormSubmission::factory()->create([
-            'employee_id' => $this->employee->id,
-            'form_template_id' => $this->template->id,
-            'status' => 'draft',
-        ]);
-        $idempotencyKey = str_repeat('b', 32);
-
-        $first = $this->withToken($this->token)
-            ->withHeaders(['Accept' => 'application/json'])
-            ->post("/v1/onboarding/submissions/{$submission->id}/files", [
-                'file' => UploadedFile::fake()->createWithContent('contract.pdf', 'same-contract'),
-                'document_type' => 'contract',
-                'idempotency_key' => $idempotencyKey,
-            ]);
-
-        $submission->update(['status' => 'submitted']);
-
-        $this->withToken($this->token)
-            ->withHeaders(['Accept' => 'application/json'])
-            ->post("/v1/onboarding/submissions/{$submission->id}/files", [
-                'file' => UploadedFile::fake()->createWithContent('contract.pdf', 'same-contract'),
-                'document_type' => 'contract',
-                'idempotency_key' => $idempotencyKey,
-            ])
-            ->assertOk()
-            ->assertJsonPath('data.id', $first->json('data.id'));
-
-        expect(OnboardingSubmissionFile::query()->count())->toBe(1);
-        expect(Storage::disk('local')->allFiles())->toHaveCount(1);
-    });
-
-    test('rejects reuse of an idempotency key after the original upload is deleted', function (): void {
-        Storage::fake('local');
-        givePermissionWithTenant($this->user, $this->tenant->id, 'onboarding.write');
-
-        $submission = OnboardingFormSubmission::factory()->create([
-            'employee_id' => $this->employee->id,
-            'form_template_id' => $this->template->id,
-            'status' => 'draft',
-        ]);
-        $idempotencyKey = str_repeat('e', 32);
-        $payload = [
-            'file' => UploadedFile::fake()->createWithContent('contract.pdf', 'same-contract'),
-            'document_type' => 'contract',
-            'idempotency_key' => $idempotencyKey,
-        ];
-
-        $first = $this->withToken($this->token)
-            ->withHeaders(['Accept' => 'application/json'])
-            ->post("/v1/onboarding/submissions/{$submission->id}/files", $payload)
-            ->assertCreated();
-
-        $this->withToken($this->token)
-            ->delete("/v1/onboarding/submissions/{$submission->id}/files/{$first->json('data.id')}")
-            ->assertNoContent();
-
-        $this->withToken($this->token)
-            ->withHeaders(['Accept' => 'application/json'])
-            ->post("/v1/onboarding/submissions/{$submission->id}/files", [
-                ...$payload,
-                'file' => UploadedFile::fake()->createWithContent('contract.pdf', 'same-contract'),
-            ])
-            ->assertStatus(409)
-            ->assertJsonPath('message', 'The upload idempotency key was already used for a different upload.');
-
-        expect(OnboardingSubmissionFile::query()->count())->toBe(0)
-            ->and(OnboardingSubmissionFile::withTrashed()->count())->toBe(1)
-            ->and(Storage::disk('local')->allFiles())->toHaveCount(0);
-    });
-
-    test('rejects reuse of an idempotency key for a different upload', function (): void {
-        Storage::fake('local');
-        givePermissionWithTenant($this->user, $this->tenant->id, 'onboarding.write');
-
-        $submission = OnboardingFormSubmission::factory()->create([
-            'employee_id' => $this->employee->id,
-            'form_template_id' => $this->template->id,
-            'status' => 'draft',
-        ]);
-        $idempotencyKey = (string) Str::uuid();
-
-        $this->withToken($this->token)
-            ->withHeaders(['Accept' => 'application/json'])
-            ->post("/v1/onboarding/submissions/{$submission->id}/files", [
-                'file' => UploadedFile::fake()->createWithContent('contract.pdf', 'first-contract'),
-                'document_type' => 'contract',
-                'idempotency_key' => $idempotencyKey,
-            ])
-            ->assertCreated();
-
-        $this->withToken($this->token)
-            ->withHeaders(['Accept' => 'application/json'])
-            ->post("/v1/onboarding/submissions/{$submission->id}/files", [
-                'file' => UploadedFile::fake()->createWithContent('contract.pdf', 'different-contract'),
-                'document_type' => 'contract',
-                'idempotency_key' => $idempotencyKey,
-            ])
-            ->assertStatus(409)
-            ->assertJsonPath('message', 'The upload idempotency key was already used for a different upload.');
-
-        expect(OnboardingSubmissionFile::query()->count())->toBe(1);
-        expect(Storage::disk('local')->allFiles())->toHaveCount(1);
-    });
-
-    test('rejects reuse of an idempotency key for a differently named upload', function (): void {
-        Storage::fake('local');
-        givePermissionWithTenant($this->user, $this->tenant->id, 'onboarding.write');
-
-        $submission = OnboardingFormSubmission::factory()->create([
-            'employee_id' => $this->employee->id,
-            'form_template_id' => $this->template->id,
-            'status' => 'draft',
-        ]);
-        $idempotencyKey = str_repeat('c', 32);
-
-        $this->withToken($this->token)
-            ->withHeaders(['Accept' => 'application/json'])
-            ->post("/v1/onboarding/submissions/{$submission->id}/files", [
-                'file' => UploadedFile::fake()->createWithContent('contract.pdf', 'same-contract'),
-                'document_type' => 'contract',
-                'idempotency_key' => $idempotencyKey,
-            ])
-            ->assertCreated();
-
-        $this->withToken($this->token)
-            ->withHeaders(['Accept' => 'application/json'])
-            ->post("/v1/onboarding/submissions/{$submission->id}/files", [
-                'file' => UploadedFile::fake()->createWithContent('renamed.pdf', 'same-contract'),
-                'document_type' => 'contract',
-                'idempotency_key' => $idempotencyKey,
-            ])
-            ->assertStatus(409);
-
-        expect(OnboardingSubmissionFile::query()->count())->toBe(1);
-        expect(Storage::disk('local')->allFiles())->toHaveCount(1);
-    });
-
-    test('rejects reuse of an idempotency key when distinct original filenames sanitize identically', function (): void {
-        Storage::fake('local');
-        givePermissionWithTenant($this->user, $this->tenant->id, 'onboarding.write');
-
-        $submission = OnboardingFormSubmission::factory()->create([
-            'employee_id' => $this->employee->id,
-            'form_template_id' => $this->template->id,
-            'status' => 'draft',
-        ]);
-        $idempotencyKey = str_repeat('h', 32);
-        $sharedPrefix = str_repeat('a', 251);
-
-        $this->withToken($this->token)
-            ->withHeaders(['Accept' => 'application/json'])
-            ->post("/v1/onboarding/submissions/{$submission->id}/files", [
-                'file' => UploadedFile::fake()->createWithContent($sharedPrefix.'first.pdf', 'same-contract'),
-                'document_type' => 'contract',
-                'idempotency_key' => $idempotencyKey,
-            ])
-            ->assertCreated();
-
-        $this->withToken($this->token)
-            ->withHeaders(['Accept' => 'application/json'])
-            ->post("/v1/onboarding/submissions/{$submission->id}/files", [
-                'file' => UploadedFile::fake()->createWithContent($sharedPrefix.'second.pdf', 'same-contract'),
-                'document_type' => 'contract',
-                'idempotency_key' => $idempotencyKey,
-            ])
-            ->assertStatus(409)
-            ->assertJsonPath('message', 'The upload idempotency key was already used for a different upload.');
-
-        expect(OnboardingSubmissionFile::query()->count())->toBe(1);
-        expect(Storage::disk('local')->allFiles())->toHaveCount(1);
-    });
-
-    test('rejects reuse of an idempotency key for a different submission in the same tenant', function (): void {
-        Storage::fake('local');
-        givePermissionWithTenant($this->user, $this->tenant->id, 'onboarding.write');
-
-        $firstSubmission = OnboardingFormSubmission::factory()->create([
-            'employee_id' => $this->employee->id,
-            'form_template_id' => $this->template->id,
-            'status' => 'draft',
-        ]);
-        $secondTemplate = OnboardingFormTemplate::factory()->create([
-            'tenant_id' => $this->tenant->id,
-        ]);
-        $secondSubmission = OnboardingFormSubmission::factory()->create([
-            'employee_id' => $this->employee->id,
-            'form_template_id' => $secondTemplate->id,
-            'status' => 'draft',
-        ]);
-        $idempotencyKey = str_repeat('d', 32);
-
-        $this->withToken($this->token)
-            ->withHeaders(['Accept' => 'application/json'])
-            ->post("/v1/onboarding/submissions/{$firstSubmission->id}/files", [
-                'file' => UploadedFile::fake()->createWithContent('contract.pdf', 'same-contract'),
-                'document_type' => 'contract',
-                'idempotency_key' => $idempotencyKey,
-            ])
-            ->assertCreated();
-
-        $this->withToken($this->token)
-            ->withHeaders(['Accept' => 'application/json'])
-            ->post("/v1/onboarding/submissions/{$secondSubmission->id}/files", [
-                'file' => UploadedFile::fake()->createWithContent('contract.pdf', 'same-contract'),
-                'document_type' => 'contract',
-                'idempotency_key' => $idempotencyKey,
-            ])
-            ->assertStatus(409);
-
-        expect(OnboardingSubmissionFile::query()->count())->toBe(1);
-        expect(Storage::disk('local')->allFiles())->toHaveCount(1);
-    });
-
-    test('requires a document_subtype when uploading id_document files', function (): void {
-        Storage::fake('local');
-        givePermissionWithTenant($this->user, $this->tenant->id, 'onboarding.write');
-
-        $submission = OnboardingFormSubmission::factory()->create([
-            'employee_id' => $this->employee->id,
-            'form_template_id' => $this->template->id,
-            'status' => 'draft',
-        ]);
-
-        $response = $this->withToken($this->token)
-            ->withHeaders(['Accept' => 'application/json'])
-            ->post("/v1/onboarding/submissions/{$submission->id}/files", [
-                'file' => UploadedFile::fake()->create('id.pdf', 100, 'application/pdf'),
-                'document_type' => 'id_document',
-            ]);
-
-        $response->assertStatus(422)
-            ->assertJsonValidationErrors(['document_subtype']);
-    });
-
-    test('stores document_subtype for id_document uploads', function (): void {
-        Storage::fake('local');
-        givePermissionWithTenant($this->user, $this->tenant->id, 'onboarding.write');
-
-        $submission = OnboardingFormSubmission::factory()->create([
-            'employee_id' => $this->employee->id,
-            'form_template_id' => $this->template->id,
-            'status' => 'draft',
-        ]);
-
-        $response = $this->withToken($this->token)
-            ->withHeaders(['Accept' => 'application/json'])
-            ->post("/v1/onboarding/submissions/{$submission->id}/files", [
-                'file' => UploadedFile::fake()->create('passport.pdf', 100, 'application/pdf'),
-                'document_type' => 'id_document',
-                'document_subtype' => 'identity_document',
-            ]);
-
-        $response->assertStatus(201);
-
-        $this->assertDatabaseHas('onboarding_submission_files', [
-            'onboarding_form_submission_id' => $submission->id,
-            'document_type' => 'id_document',
-            'document_subtype' => 'identity_document',
-            'id' => $response->json('data.id'),
-        ]);
-        expect(OnboardingSubmissionFile::query()->findOrFail($response->json('data.id'))->file_name)->toBe('passport.pdf');
-    });
-
-    test('returns 403 when uploading a file to another employee submission', function (): void {
-        givePermissionWithTenant($this->user, $this->tenant->id, 'onboarding.write');
-
-        $otherUser = User::factory()->create();
-        $otherEmployee = Employee::factory()->create([
-            'tenant_id' => $this->tenant->id,
-            'user_id' => $otherUser->id,
-            'status' => Employee::STATUS_PRE_CONTRACT,
-        ]);
-
-        $submission = OnboardingFormSubmission::factory()->create([
-            'employee_id' => $otherEmployee->id,
-            'form_template_id' => $this->template->id,
-            'status' => 'draft',
-        ]);
-
-        $response = $this->withToken($this->token)
-            ->withHeaders(['Accept' => 'application/json'])
-            ->post("/v1/onboarding/submissions/{$submission->id}/files", [
-                'file' => UploadedFile::fake()->create('contract.pdf', 100, 'application/pdf'),
-                'document_type' => 'contract',
-            ]);
-
-        $response->assertStatus(403);
-    });
-
-    test('returns 422 when attempting to upload a file to a submitted submission', function (): void {
-        givePermissionWithTenant($this->user, $this->tenant->id, 'onboarding.write');
-
-        $submission = OnboardingFormSubmission::factory()->create([
-            'employee_id' => $this->employee->id,
-            'form_template_id' => $this->template->id,
-            'status' => 'submitted',
-        ]);
-
-        $response = $this->withToken($this->token)
-            ->withHeaders(['Accept' => 'application/json'])
-            ->post("/v1/onboarding/submissions/{$submission->id}/files", [
-                'file' => UploadedFile::fake()->create('contract.pdf', 100, 'application/pdf'),
-                'document_type' => 'contract',
-            ]);
-
-        $response->assertStatus(422);
-    });
-
-    test('returns a detailed upload error when PHP rejects the file before validation', function (): void {
-        givePermissionWithTenant($this->user, $this->tenant->id, 'onboarding.write');
-
-        $submission = OnboardingFormSubmission::factory()->create([
-            'employee_id' => $this->employee->id,
-            'form_template_id' => $this->template->id,
-            'status' => 'draft',
-        ]);
-
-        $path = tempnam(sys_get_temp_dir(), 'upload-fail-');
-        expect($path)->not->toBeFalse();
-        file_put_contents($path, 'x');
-
-        $brokenSymfonyFile = new SymfonyUploadedFile(
-            $path,
-            'too-large.pdf',
-            'application/pdf',
-            UPLOAD_ERR_INI_SIZE,
-            true
-        );
-        $brokenFile = UploadedFile::createFromBase($brokenSymfonyFile, true);
-
-        $response = $this->withToken($this->token)
-            ->withHeaders(['Accept' => 'application/json'])
-            ->post("/v1/onboarding/submissions/{$submission->id}/files", [
-                'file' => $brokenFile,
-                'document_type' => 'contract',
-            ]);
-
-        @unlink($path);
-
-        $response->assertStatus(422)
-            ->assertJsonValidationErrors(['file']);
-
-        $firstFileError = (string) ($response->json('errors.file.0') ?? '');
-        expect($firstFileError)->toContain('upload_max_filesize')
-            ->and($firstFileError)->toContain('post_max_size');
-    });
-});
-
-describe('DELETE /v1/onboarding/submissions/{submission}/files/{file}', function () {
-    test('deletes an uploaded file for an editable own submission', function (): void {
-        Storage::fake('local');
-
-        $submission = OnboardingFormSubmission::factory()->create([
-            'employee_id' => $this->employee->id,
-            'form_template_id' => $this->template->id,
-            'status' => 'draft',
-        ]);
-
-        $path = "employees/{$this->employee->id}/onboarding-submissions/{$submission->id}/test.enc";
-        Storage::disk('local')->put($path, '{"ciphertext":"abc","nonce":"def"}');
-
-        $uploadedFile = OnboardingSubmissionFile::create([
-            'tenant_id' => $this->tenant->id,
-            'onboarding_form_submission_id' => $submission->id,
-            'uploaded_by' => $this->user->id,
-            'document_type' => 'id_document',
-            'document_subtype' => 'identity_document',
-            'file_path' => $path,
-            'file_name' => 'passport.pdf',
-            'mime_type' => 'application/pdf',
-            'file_size' => 1024,
-        ]);
-
-        $response = $this->withToken($this->token)
-            ->delete("/v1/onboarding/submissions/{$submission->id}/files/{$uploadedFile->id}");
-
-        $response->assertNoContent();
-
-        Storage::disk('local')->assertMissing($path);
-        expect(OnboardingSubmissionFile::withTrashed()->find($uploadedFile->id)?->deleted_at)->not->toBeNull();
-    });
-
-    test('returns 404 when file does not belong to the submission', function (): void {
-        Storage::fake('local');
-
-        $submission = OnboardingFormSubmission::factory()->create([
-            'employee_id' => $this->employee->id,
-            'form_template_id' => $this->template->id,
-            'status' => 'draft',
-        ]);
-
-        $otherSubmission = OnboardingFormSubmission::factory()->create([
-            'employee_id' => $this->employee->id,
-            'form_template_id' => OnboardingFormTemplate::factory()->create([
-                'tenant_id' => $this->tenant->id,
-            ])->id,
-            'status' => 'draft',
-        ]);
-
-        $uploadedFile = OnboardingSubmissionFile::create([
-            'tenant_id' => $this->tenant->id,
-            'onboarding_form_submission_id' => $otherSubmission->id,
-            'uploaded_by' => $this->user->id,
-            'document_type' => 'id_document',
-            'document_subtype' => 'identity_document',
-            'file_path' => "employees/{$this->employee->id}/onboarding-submissions/{$otherSubmission->id}/test.enc",
-            'file_name' => 'passport.pdf',
-            'mime_type' => 'application/pdf',
-            'file_size' => 1024,
-        ]);
-
-        $response = $this->withToken($this->token)
-            ->delete("/v1/onboarding/submissions/{$submission->id}/files/{$uploadedFile->id}");
-
-        $response->assertStatus(404);
-    });
-});
-
 describe('POST /v1/onboarding-review/submissions/{submission}/approve', function () {
     test('returns 401 when not authenticated', function (): void {
         $submission = OnboardingFormSubmission::factory()->create([
@@ -2934,7 +2161,7 @@ describe('POST /v1/onboarding-review/submissions/{submission}/approve', function
     });
 
     test('returns 403 when user email is not verified', function (): void {
-        givePermissionWithTenant($this->user, $this->tenant->id, 'onboarding.approve');
+        grantTenantTestPermission($this->membership, 'onboarding.approve');
         $this->user->forceFill(['email_verified_at' => null])->save();
 
         $submission = OnboardingFormSubmission::factory()->create([
@@ -2966,7 +2193,7 @@ describe('POST /v1/onboarding-review/submissions/{submission}/approve', function
     });
 
     test('approves submitted submission with valid permission', function (): void {
-        givePermissionWithTenant($this->user, $this->tenant->id, 'onboarding.approve');
+        grantTenantTestPermission($this->membership, 'onboarding.approve');
         $this->employee->update([
             'onboarding_workflow_status' => Employee::WORKFLOW_STATUS_SUBMITTED_FOR_REVIEW,
         ]);
@@ -2987,7 +2214,7 @@ describe('POST /v1/onboarding-review/submissions/{submission}/approve', function
     });
 
     test('approving tax identification submission stores identifiers on employee', function (): void {
-        givePermissionWithTenant($this->user, $this->tenant->id, 'onboarding.approve');
+        grantTenantTestPermission($this->membership, 'onboarding.approve');
         $this->employee->update([
             'onboarding_workflow_status' => Employee::WORKFLOW_STATUS_SUBMITTED_FOR_REVIEW,
             'tax_id' => null,
@@ -3021,7 +2248,7 @@ describe('POST /v1/onboarding-review/submissions/{submission}/approve', function
     });
 
     test('approval changes are rolled back when completion check fails', function (): void {
-        givePermissionWithTenant($this->user, $this->tenant->id, 'onboarding.approve');
+        grantTenantTestPermission($this->membership, 'onboarding.approve');
         $this->employee->update([
             'onboarding_workflow_status' => Employee::WORKFLOW_STATUS_SUBMITTED_FOR_REVIEW,
         ]);
@@ -3048,7 +2275,7 @@ describe('POST /v1/onboarding-review/submissions/{submission}/approve', function
     });
 
     test('tax identifiers are not synced when template key is not tax identification', function (): void {
-        givePermissionWithTenant($this->user, $this->tenant->id, 'onboarding.approve');
+        grantTenantTestPermission($this->membership, 'onboarding.approve');
         $this->employee->update([
             'onboarding_workflow_status' => Employee::WORKFLOW_STATUS_SUBMITTED_FOR_REVIEW,
             'tax_id' => null,
@@ -3081,7 +2308,7 @@ describe('POST /v1/onboarding-review/submissions/{submission}/approve', function
     });
 
     test('returns 422 when attempting to approve non-submitted submission', function (): void {
-        givePermissionWithTenant($this->user, $this->tenant->id, 'onboarding.approve');
+        grantTenantTestPermission($this->membership, 'onboarding.approve');
 
         $submission = OnboardingFormSubmission::factory()->create([
             'employee_id' => $this->employee->id,
@@ -3112,7 +2339,7 @@ describe('POST /v1/onboarding-review/submissions/{submission}/reject', function 
     });
 
     test('returns 403 when user email is not verified', function (): void {
-        givePermissionWithTenant($this->user, $this->tenant->id, 'onboarding.approve');
+        grantTenantTestPermission($this->membership, 'onboarding.approve');
         $this->user->forceFill(['email_verified_at' => null])->save();
 
         $submission = OnboardingFormSubmission::factory()->create([
@@ -3148,7 +2375,7 @@ describe('POST /v1/onboarding-review/submissions/{submission}/reject', function 
     });
 
     test('returns 422 when reason is missing', function (): void {
-        givePermissionWithTenant($this->user, $this->tenant->id, 'onboarding.approve');
+        grantTenantTestPermission($this->membership, 'onboarding.approve');
         $this->employee->update([
             'onboarding_workflow_status' => Employee::WORKFLOW_STATUS_SUBMITTED_FOR_REVIEW,
         ]);
@@ -3167,7 +2394,7 @@ describe('POST /v1/onboarding-review/submissions/{submission}/reject', function 
     });
 
     test('rejects submitted submission with reason', function (): void {
-        givePermissionWithTenant($this->user, $this->tenant->id, 'onboarding.approve');
+        grantTenantTestPermission($this->membership, 'onboarding.approve');
         $this->employee->update([
             'onboarding_workflow_status' => Employee::WORKFLOW_STATUS_SUBMITTED_FOR_REVIEW,
         ]);
@@ -3192,7 +2419,7 @@ describe('POST /v1/onboarding-review/submissions/{submission}/reject', function 
     });
 
     test('returns 422 when attempting to reject non-submitted submission', function (): void {
-        givePermissionWithTenant($this->user, $this->tenant->id, 'onboarding.approve');
+        grantTenantTestPermission($this->membership, 'onboarding.approve');
 
         $submission = OnboardingFormSubmission::factory()->create([
             'employee_id' => $this->employee->id,
@@ -3217,13 +2444,12 @@ describe('POST /v1/onboarding-review/employees/{employee}/confirm', function () 
     });
 
     test('returns 403 when user email is not verified', function (): void {
-        givePermissionWithTenant($this->user, $this->tenant->id, 'onboarding.confirm');
+        grantTenantTestPermission($this->membership, 'onboarding.confirm');
         $this->user->forceFill(['email_verified_at' => null])->save();
 
         $this->employee->update([
             'onboarding_workflow_status' => Employee::WORKFLOW_STATUS_SUBMITTED_FOR_REVIEW,
             'onboarding_completed' => true,
-            'contract_start_date' => now()->addWeek()->toDateString(),
         ]);
 
         $response = $this->withToken($this->token)
@@ -3243,7 +2469,7 @@ describe('POST /v1/onboarding-review/employees/{employee}/confirm', function () 
     });
 
     test('returns 422 when employee workflow is not submitted for review', function (): void {
-        givePermissionWithTenant($this->user, $this->tenant->id, 'onboarding.confirm');
+        grantTenantTestPermission($this->membership, 'onboarding.confirm');
 
         $response = $this->withToken($this->token)
             ->postJson("/v1/onboarding-review/employees/{$this->employee->id}/confirm");
@@ -3252,7 +2478,7 @@ describe('POST /v1/onboarding-review/employees/{employee}/confirm', function () 
     });
 
     test('returns 422 when onboarding dossier is not complete', function (): void {
-        givePermissionWithTenant($this->user, $this->tenant->id, 'onboarding.confirm');
+        grantTenantTestPermission($this->membership, 'onboarding.confirm');
 
         $this->employee->update([
             'onboarding_workflow_status' => Employee::WORKFLOW_STATUS_SUBMITTED_FOR_REVIEW,
@@ -3266,12 +2492,11 @@ describe('POST /v1/onboarding-review/employees/{employee}/confirm', function () 
     });
 
     test('returns 422 when confirmation notes exceed the maximum length', function (): void {
-        givePermissionWithTenant($this->user, $this->tenant->id, 'onboarding.confirm');
+        grantTenantTestPermission($this->membership, 'onboarding.confirm');
 
         $this->employee->update([
             'onboarding_workflow_status' => Employee::WORKFLOW_STATUS_SUBMITTED_FOR_REVIEW,
             'onboarding_completed' => true,
-            'contract_start_date' => now()->addWeek()->toDateString(),
         ]);
 
         $response = $this->withToken($this->token)
@@ -3284,13 +2509,14 @@ describe('POST /v1/onboarding-review/employees/{employee}/confirm', function () 
     });
 
     test('confirms onboarding dossier and keeps contract confirmed when contract start is in the future', function (): void {
-        givePermissionWithTenant($this->user, $this->tenant->id, 'onboarding.confirm');
+        grantTenantTestPermission($this->membership, 'onboarding.confirm');
 
         $this->employee->update([
             'onboarding_workflow_status' => Employee::WORKFLOW_STATUS_SUBMITTED_FOR_REVIEW,
             'onboarding_completed' => true,
-            'contract_start_date' => now()->addWeek()->toDateString(),
         ]);
+
+        agreeOnboardingEmployment($this->employee, now()->toImmutable()->addWeek());
 
         $response = $this->withToken($this->token)
             ->postJson("/v1/onboarding-review/employees/{$this->employee->id}/confirm", [
@@ -3312,13 +2538,14 @@ describe('POST /v1/onboarding-review/employees/{employee}/confirm', function () 
     });
 
     test('confirms onboarding dossier and promotes employee to ready for activation when contract start has passed', function (): void {
-        givePermissionWithTenant($this->user, $this->tenant->id, 'onboarding.confirm');
+        grantTenantTestPermission($this->membership, 'onboarding.confirm');
 
         $this->employee->update([
             'onboarding_workflow_status' => Employee::WORKFLOW_STATUS_SUBMITTED_FOR_REVIEW,
             'onboarding_completed' => true,
-            'contract_start_date' => now()->subDay()->toDateString(),
         ]);
+
+        agreeOnboardingEmployment($this->employee, now()->toImmutable()->subDay());
 
         $response = $this->withToken($this->token)
             ->postJson("/v1/onboarding-review/employees/{$this->employee->id}/confirm");

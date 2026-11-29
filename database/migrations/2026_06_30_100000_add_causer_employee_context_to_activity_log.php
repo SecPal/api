@@ -15,25 +15,13 @@ return new class extends Migration
     {
         Schema::table('activity_log', function (Blueprint $table): void {
             $table->uuid('causer_employee_id')->nullable();
-            $table->uuid('causer_employee_organizational_unit_id')->nullable();
-            $table->smallInteger('causer_employee_management_level')->nullable();
-
-            $table->index(
-                ['tenant_id', 'causer_employee_organizational_unit_id', 'causer_employee_management_level'],
-                'activity_log_causer_employee_context_idx',
-            );
         });
     }
 
     public function down(): void
     {
         Schema::table('activity_log', function (Blueprint $table): void {
-            $table->dropIndex('activity_log_causer_employee_context_idx');
-            $table->dropColumn([
-                'causer_employee_id',
-                'causer_employee_organizational_unit_id',
-                'causer_employee_management_level',
-            ]);
+            $table->dropColumn('causer_employee_id');
         });
     }
 };

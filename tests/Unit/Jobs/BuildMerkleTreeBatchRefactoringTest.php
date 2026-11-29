@@ -38,7 +38,7 @@ beforeEach(function () {
         ->andReturn('mock-ots-proof');
     $this->tenant = Tenant::factory()->create();
     $this->customer = Customer::factory()->create(['tenant_id' => $this->tenant->id]);
-    $this->user = User::factory()->create(['tenant_id' => $this->tenant->id]);
+    $this->user = User::factory()->create();
 
     $this->actingAs($this->user);
 });
@@ -245,7 +245,7 @@ test('batch count stored for integrity checking', function () {
 test('multiple tenants get separate batches', function () {
     $tenant2 = Tenant::factory()->create();
     $customer2 = Customer::factory()->create(['tenant_id' => $tenant2->id]);
-    $user2 = User::factory()->create(['tenant_id' => $tenant2->id]);
+    $user2 = User::factory()->create();
 
     // Tenant 1 logs
     activity('shift_management')->performedOn($this->customer)->log('Tenant 1 Log');

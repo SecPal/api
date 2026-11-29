@@ -10,8 +10,6 @@ namespace App\Console\Commands;
 use App\Exceptions\GlobalIdentityKeyException;
 use Database\Seeders\DatabaseSeeder;
 use Database\Seeders\OnboardingFormTemplatesSeeder;
-use Database\Seeders\OrganizationalUnitSeeder;
-use Database\Seeders\RolesAndPermissionsSeeder;
 use Illuminate\Console\Command;
 use Illuminate\Support\Facades\DB;
 
@@ -40,11 +38,7 @@ final class SeedPreviewIdentity extends Command
                 return self::FAILURE;
             }
             DB::transaction(function () use ($seeder, $password): void {
-                $seeder->call([
-                    RolesAndPermissionsSeeder::class,
-                    OrganizationalUnitSeeder::class,
-                    OnboardingFormTemplatesSeeder::class,
-                ]);
+                $seeder->call(OnboardingFormTemplatesSeeder::class);
                 $seeder->seedPreviewAccount($password);
             });
         } catch (GlobalIdentityKeyException) {

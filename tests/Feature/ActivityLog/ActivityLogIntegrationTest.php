@@ -23,7 +23,7 @@ uses(RefreshDatabase::class);
  */
 beforeEach(function () {
     $this->tenant = Tenant::factory()->create();
-    $this->user = User::factory()->create(['tenant_id' => $this->tenant->id]);
+    $this->user = User::factory()->create();
 });
 
 // ============================================================================
@@ -36,7 +36,7 @@ test('activity log creates proper hash chain with direct model usage', function 
         'log_name' => 'default',
         'description' => 'First log',
         'properties' => ['key' => 'value'],
-        'tenant_id' => $this->user->tenant_id,
+        'tenant_id' => $this->tenant->id,
         'ip_address' => '127.0.0.1',
         'user_agent' => 'TestBrowser',
     ]);
@@ -55,7 +55,7 @@ test('activity log creates proper hash chain with direct model usage', function 
         'log_name' => 'default',
         'description' => 'Second log',
         'properties' => [],
-        'tenant_id' => $this->user->tenant_id,
+        'tenant_id' => $this->tenant->id,
         'ip_address' => '127.0.0.1',
         'user_agent' => 'TestBrowser',
     ]);
@@ -71,7 +71,7 @@ test('activity log with named log type gets correct retention period', function 
     $log = Activity::create([
         'log_name' => 'authentication',
         'description' => 'User login',
-        'tenant_id' => $this->user->tenant_id,
+        'tenant_id' => $this->tenant->id,
         'ip_address' => '127.0.0.1',
         'user_agent' => 'TestBrowser',
     ]);
@@ -87,12 +87,11 @@ test('activity log with named log type gets correct retention period', function 
 
 test('activity logs are isolated by tenant', function () {
     $tenant2 = Tenant::factory()->create();
-    $user2 = User::factory()->create(['tenant_id' => $tenant2->id]);
 
     Activity::create([
         'log_name' => 'default',
         'description' => 'Tenant 1 log',
-        'tenant_id' => $this->user->tenant_id,
+        'tenant_id' => $this->tenant->id,
         'ip_address' => '127.0.0.1',
         'user_agent' => 'TestBrowser',
     ]);
@@ -100,7 +99,7 @@ test('activity logs are isolated by tenant', function () {
     Activity::create([
         'log_name' => 'default',
         'description' => 'Tenant 2 log',
-        'tenant_id' => $user2->tenant_id,
+        'tenant_id' => $tenant2->id,
         'ip_address' => '127.0.0.1',
         'user_agent' => 'TestBrowser',
     ]);
@@ -116,13 +115,12 @@ test('activity logs are isolated by tenant', function () {
 
 test('hash chains are isolated by tenant', function () {
     $tenant2 = Tenant::factory()->create();
-    $user2 = User::factory()->create(['tenant_id' => $tenant2->id]);
 
     // Tenant 1: Create 2 logs
     Activity::create([
         'log_name' => 'default',
         'description' => 'Tenant 1 - Log 1',
-        'tenant_id' => $this->user->tenant_id,
+        'tenant_id' => $this->tenant->id,
         'ip_address' => '127.0.0.1',
         'user_agent' => 'TestBrowser',
     ]);
@@ -130,7 +128,7 @@ test('hash chains are isolated by tenant', function () {
     Activity::create([
         'log_name' => 'default',
         'description' => 'Tenant 1 - Log 2',
-        'tenant_id' => $this->user->tenant_id,
+        'tenant_id' => $this->tenant->id,
         'ip_address' => '127.0.0.1',
         'user_agent' => 'TestBrowser',
     ]);
@@ -139,7 +137,7 @@ test('hash chains are isolated by tenant', function () {
     Activity::create([
         'log_name' => 'default',
         'description' => 'Tenant 2 - Log 1',
-        'tenant_id' => $user2->tenant_id,
+        'tenant_id' => $tenant2->id,
         'ip_address' => '127.0.0.1',
         'user_agent' => 'TestBrowser',
     ]);
@@ -163,7 +161,7 @@ test('soft deleted logs maintain chain for subsequent logs', function () {
     $log1 = Activity::create([
         'log_name' => 'default',
         'description' => 'Log 1',
-        'tenant_id' => $this->user->tenant_id,
+        'tenant_id' => $this->tenant->id,
         'ip_address' => '127.0.0.1',
         'user_agent' => 'TestBrowser',
     ]);
@@ -173,7 +171,7 @@ test('soft deleted logs maintain chain for subsequent logs', function () {
     $log2 = Activity::create([
         'log_name' => 'default',
         'description' => 'Log 2',
-        'tenant_id' => $this->user->tenant_id,
+        'tenant_id' => $this->tenant->id,
         'ip_address' => '127.0.0.1',
         'user_agent' => 'TestBrowser',
     ]);
@@ -186,7 +184,7 @@ test('deleted activities are permanently removed (GDPR Art. 17)', function () {
     $log1 = Activity::create([
         'log_name' => 'default',
         'description' => 'Log 1',
-        'tenant_id' => $this->user->tenant_id,
+        'tenant_id' => $this->tenant->id,
         'ip_address' => '127.0.0.1',
         'user_agent' => 'TestBrowser',
     ]);
@@ -196,7 +194,7 @@ test('deleted activities are permanently removed (GDPR Art. 17)', function () {
     Activity::create([
         'log_name' => 'default',
         'description' => 'Log 2',
-        'tenant_id' => $this->user->tenant_id,
+        'tenant_id' => $this->tenant->id,
         'ip_address' => '127.0.0.1',
         'user_agent' => 'TestBrowser',
     ]);

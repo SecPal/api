@@ -7,7 +7,6 @@ namespace App\Http\Requests;
 
 use App\Http\Requests\Concerns\InteractsWithCertificationValidation;
 use App\Http\Requests\Concerns\InteractsWithEmployeeAddressValidation;
-use App\Http\Requests\Concerns\InteractsWithEmployeeDomainValidation;
 use App\Http\Requests\Concerns\InteractsWithWorkPermitValidation;
 use App\Models\Employee;
 use Illuminate\Foundation\Http\FormRequest;
@@ -24,7 +23,6 @@ class UpdateEmployeeRequest extends FormRequest
 {
     use InteractsWithCertificationValidation;
     use InteractsWithEmployeeAddressValidation;
-    use InteractsWithEmployeeDomainValidation;
     use InteractsWithWorkPermitValidation;
 
     /**
@@ -41,12 +39,12 @@ class UpdateEmployeeRequest extends FormRequest
     public function withValidator(Validator $validator): void
     {
         $validator->after(function (Validator $validator): void {
-            $this->validateSalaryWriteAccess($validator);
             /** @var Employee|null $employee */
             $employee = $this->route('employee');
-            $this->validateEmployeeDomainAssignment($validator, $employee);
             $this->validateEmployeeAddressesPayload($validator);
-            $this->validateEmployeeEmail($validator, $employee);
+            if ($employee instanceof Employee) {
+                $this->validateEmployeeEmail($validator, $employee);
+            }
         });
     }
 
@@ -57,9 +55,6 @@ class UpdateEmployeeRequest extends FormRequest
      */
     public function rules(): array
     {
-        /** @var Employee|null $employee */
-        $employee = $this->route('employee');
-
         return array_merge([
             // Personal Data (will be encrypted)
             'first_name' => ['sometimes', 'required', 'string', 'max:255'],
@@ -73,7 +68,7 @@ class UpdateEmployeeRequest extends FormRequest
             'bwr_id' => ['missing'],
             'bwr_status' => ['missing'],
             'bwr_registered_at' => ['missing'],
-            'bwr_submission_date' => ['sometimes', 'nullable', 'date'],
+            'bwr_submission_date' => ['missing'],
             'bwr_notes' => ['missing'],
 
             // BewachV § 16 Abs. 2 Nr. 2: Identity Data
@@ -121,18 +116,18 @@ class UpdateEmployeeRequest extends FormRequest
 
             // Employment Status
             'status' => ['missing'],
-            'position' => ['sometimes', 'nullable', 'string', 'max:255'],
-            'management_level' => ['sometimes', 'required', 'integer', 'min:0', 'max:255'],
-            'hire_date' => ['sometimes', 'nullable', 'date'],
-            'contract_start_date' => ['sometimes', 'nullable', 'date'],
-            'termination_date' => ['sometimes', 'nullable', 'date', 'after_or_equal:contract_start_date'],
-            'last_working_day' => ['sometimes', 'nullable', 'date'],
+            'position' => ['missing'],
+            'management_level' => ['missing'],
+            'hire_date' => ['missing'],
+            'contract_start_date' => ['missing'],
+            'termination_date' => ['missing'],
+            'last_working_day' => ['missing'],
 
             // Contract Details
-            'contract_type' => ['sometimes', 'required', Rule::in(['full_time', 'part_time', 'minijob', 'freelance'])],
-            'weekly_hours' => ['sometimes', 'nullable', 'numeric', 'min:0', 'max:60'],
-            'monthly_hours' => ['sometimes', 'nullable', 'numeric', 'min:0', 'max:300'],
-            'hourly_rate' => ['sometimes', 'nullable', 'numeric', 'min:0'],
+            'contract_type' => ['missing'],
+            'weekly_hours' => ['missing'],
+            'monthly_hours' => ['missing'],
+            'hourly_rate' => ['missing'],
 
             // Health Insurance
             'health_insurance_type' => ['sometimes', 'nullable', Rule::in(['public', 'private', 'foreign'])],
@@ -179,28 +174,9 @@ class UpdateEmployeeRequest extends FormRequest
             'criminal_record_status' => ['sometimes', 'nullable', Rule::in(['valid', 'expired', 'pending'])],
             'criminal_record_check_date' => ['sometimes', 'nullable', 'date'],
 
-            'legal_entity_id' => [
-                'sometimes',
-                'required',
-                'uuid',
-                Rule::exists('legal_entities', 'id')->where(function (\Illuminate\Database\Query\Builder $query): void {
-                    /** @var string $tenantId */
-                    $tenantId = $this->input('tenant_id');
-                    $query->where('tenant_id', $tenantId);
-                })->whereNull('deleted_at'),
-            ],
-            'establishment_id' => [
-                'sometimes',
-                'required',
-                'uuid',
-                Rule::exists('establishments', 'id')->where(function (\Illuminate\Database\Query\Builder $query) use ($employee): void {
-                    /** @var string $tenantId */
-                    $tenantId = $this->input('tenant_id');
-                    $legalEntityId = $this->input('legal_entity_id', $employee?->legal_entity_id);
-                    $query->where('tenant_id', $tenantId)
-                        ->where('legal_entity_id', $legalEntityId);
-                })->whereNull('deleted_at'),
-            ],
+            'tenant_id' => ['missing'],
+            'legal_entity_id' => ['missing'],
+            'establishment_id' => ['missing'],
             'organizational_unit_id' => ['prohibited'],
         ], $this->employeeAddressItemRules(), $this->certificationValidationRules(true));
     }
@@ -215,11 +191,11 @@ class UpdateEmployeeRequest extends FormRequest
         return array_merge([
             'email.email' => __('Email address must be valid'),
             'email.unique' => __('Email address is already in use'),
-            'status.missing' => __('Employee status transitions must use the dedicated activate, leave, return-from-leave, or terminate endpoints.'),
-            'bwr_id.missing' => __('BWR fields must be changed via the dedicated BWR status endpoint.'),
-            'bwr_status.missing' => __('BWR fields must be changed via the dedicated BWR status endpoint.'),
-            'bwr_registered_at.missing' => __('BWR fields must be changed via the dedicated BWR status endpoint.'),
-            'bwr_notes.missing' => __('BWR fields must be changed via the dedicated BWR status endpoint.'),
+            'status.missing' => __('Employee status is not writable on this endpoint.'),
+            'bwr_id.missing' => __('BWR fields must be recorded through the personnel evidence endpoint.'),
+            'bwr_status.missing' => __('BWR fields must be recorded through the personnel evidence endpoint.'),
+            'bwr_registered_at.missing' => __('BWR fields must be recorded through the personnel evidence endpoint.'),
+            'bwr_notes.missing' => __('BWR fields must be recorded through the personnel evidence endpoint.'),
             'employment_end_date.missing' => __('Retention fields are managed by the employee lifecycle and cannot be written directly.'),
             'retention_period_end.missing' => __('Retention fields are managed by the employee lifecycle and cannot be written directly.'),
             'termination_date.after_or_equal' => __('Termination date must be after or equal to contract start date'),
@@ -258,16 +234,20 @@ class UpdateEmployeeRequest extends FormRequest
         return false;
     }
 
-    private function validateSalaryWriteAccess(Validator $validator): void
+    private function validateEmployeeEmail(Validator $validator, Employee $employee): void
     {
-        if (! $this->exists('hourly_rate')) {
+        $email = $this->input('email');
+        $tenantId = $employee->tenant_id;
+        if ($tenantId < 1 || ! is_string($email) || $validator->errors()->has('email')) {
             return;
         }
 
-        if ($this->user()?->can('employees.read_salary') ?? false) {
-            return;
-        }
+        $matching = Employee::withTrashed()->where('tenant_id', $tenantId)
+            ->where('email_idx', Employee::emailBlindIndex($tenantId, $email));
+        $matching->whereKeyNot($employee->id);
 
-        $validator->errors()->add('hourly_rate', __('You are not authorized to manage salary data.'));
+        if ($matching->exists()) {
+            $validator->errors()->add('email', __('validation.unique', ['attribute' => 'email']));
+        }
     }
 }

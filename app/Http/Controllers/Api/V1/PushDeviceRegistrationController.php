@@ -8,8 +8,8 @@ declare(strict_types=1);
 namespace App\Http\Controllers\Api\V1;
 
 use App\Http\Controllers\Controller;
+use App\Http\Middleware\BindActiveMembership;
 use App\Http\Requests\UpsertPushDeviceRegistrationRequest;
-use App\Models\User;
 use App\Services\PushDeviceRegistrationService;
 use App\Support\BootstrapContract;
 use App\Support\NotificationChannelRuntimeConfiguration;
@@ -51,9 +51,7 @@ class PushDeviceRegistrationController extends Controller
             return $this->runtimeStateConflictResponse($channel, $providedRevision, $expectedRevision);
         }
 
-        /** @var User $user */
-        $user = $request->user();
-        $result = $this->pushDeviceRegistrationService->upsert($user, $installationId, $request->validated());
+        $result = $this->pushDeviceRegistrationService->upsert(BindActiveMembership::get($request), $installationId, $request->validated());
         $registration = $result['registration'];
         $status = $result['created'] ? Response::HTTP_CREATED : Response::HTTP_OK;
 
@@ -64,9 +62,7 @@ class PushDeviceRegistrationController extends Controller
 
     public function destroy(Request $request, string $installationId): JsonResponse
     {
-        /** @var User $user */
-        $user = $request->user();
-        $revocation = $this->pushDeviceRegistrationService->revoke($user, $installationId);
+        $revocation = $this->pushDeviceRegistrationService->revoke(BindActiveMembership::get($request), $installationId);
 
         if ($revocation === null) {
             abort(Response::HTTP_NOT_FOUND);

@@ -11,11 +11,12 @@ use App\Http\Controllers\Api\V1\InternalCostCenterController;
 use App\Http\Requests\Api\V1\InternalCostCenterRequest;
 use App\Http\Resources\Api\V1\CostCenterAllocationResource;
 use App\Http\Resources\Api\V1\InternalCostCenterResource;
-use App\Models\Permission;
+use App\Models\CostCenterAllocation;
+use App\Models\InternalCostCenter;
 use Illuminate\Foundation\Testing\RefreshDatabase;
-use Illuminate\Support\Facades\Artisan;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Route;
-use Spatie\Permission\Models\Role;
+use Illuminate\Support\Facades\Schema;
 
 uses(RefreshDatabase::class);
 
@@ -51,56 +52,63 @@ test('implementation pins the accepted Contracts surface and exact seven routes'
     ))->toBeFalse();
 });
 
-test('exact routes use dedicated controllers and exact capability middleware', function (): void {
+test('exact routes use dedicated controllers and fenced membership and dedicated policies', function (): void {
     $routes = collect(Route::getRoutes()->getRoutes())
         ->filter(fn ($route): bool => str_starts_with($route->uri(), 'v1/internal-cost-centers')
             || str_contains($route->uri(), 'cost-center-allocations'))
         ->mapWithKeys(fn ($route): array => [
             collect($route->methods())->first(fn (string $method): bool => $method !== 'HEAD').' '.$route->uri() => [
                 'action' => $route->getActionName(),
-                'permission' => collect($route->gatherMiddleware())
-                    ->first(fn (string $middleware): bool => str_starts_with($middleware, 'permission:')),
+                'membership' => in_array('membership.active:fenced', $route->gatherMiddleware(), true),
+                'policy' => collect($route->gatherMiddleware())
+                    ->first(fn (string $middleware): bool => str_starts_with($middleware, 'can:')),
             ],
         ])->sortKeys()->all();
 
     expect($routes)->toBe([
         'GET v1/internal-cost-centers' => [
             'action' => InternalCostCenterController::class.'@index',
-            'permission' => 'permission:internal_cost_centers.read',
+            'membership' => true,
+            'policy' => 'can:viewAny,'.InternalCostCenter::class,
         ],
         'GET v1/internal-cost-centers/{internalCostCenter}' => [
             'action' => InternalCostCenterController::class.'@show',
-            'permission' => 'permission:internal_cost_centers.read',
+            'membership' => true,
+            'policy' => 'can:viewAny,'.InternalCostCenter::class,
         ],
         'GET v1/service-bookings/{serviceBooking}/cost-center-allocations' => [
             'action' => CostCenterAllocationController::class.'@show',
-            'permission' => 'permission:cost_center_allocations.read',
+            'membership' => true,
+            'policy' => 'can:viewAny,'.CostCenterAllocation::class,
         ],
         'PATCH v1/internal-cost-centers/{internalCostCenter}' => [
             'action' => InternalCostCenterController::class.'@update',
-            'permission' => 'permission:internal_cost_centers.update',
+            'membership' => true,
+            'policy' => 'can:update,'.InternalCostCenter::class,
         ],
         'POST v1/internal-cost-centers' => [
             'action' => InternalCostCenterController::class.'@store',
-            'permission' => 'permission:internal_cost_centers.create',
+            'membership' => true,
+            'policy' => 'can:create,'.InternalCostCenter::class,
         ],
         'POST v1/internal-cost-centers/{internalCostCenter}/deactivate' => [
             'action' => InternalCostCenterController::class.'@deactivate',
-            'permission' => 'permission:internal_cost_centers.deactivate',
+            'membership' => true,
+            'policy' => 'can:deactivate,'.InternalCostCenter::class,
         ],
         'PUT v1/service-bookings/{serviceBooking}/cost-center-allocations' => [
             'action' => CostCenterAllocationController::class.'@update',
-            'permission' => 'permission:cost_center_allocations.update',
+            'membership' => true,
+            'policy' => 'can:update,'.CostCenterAllocation::class,
         ],
     ]);
 });
 
 test('permission catalog contains exactly six new capabilities without predefined role grants', function (): void {
-    Artisan::call('db:seed', ['--class' => 'RolesAndPermissionsSeeder']);
-    $names = Permission::query()->where(function ($query): void {
-        $query->where('name', 'like', 'internal_cost_centers.%')
-            ->orWhere('name', 'like', 'cost_center_allocations.%');
-    })->orderBy('name')->pluck('name')->all();
+    $names = DB::table('access_permissions')->where(function ($query): void {
+        $query->where('code', 'like', 'internal_cost_centers.%')
+            ->orWhere('code', 'like', 'cost_center_allocations.%');
+    })->orderBy('code')->pluck('code')->all();
 
     expect($names)->toBe([
         'cost_center_allocations.read',
@@ -109,7 +117,8 @@ test('permission catalog contains exactly six new capabilities without predefine
         'internal_cost_centers.deactivate',
         'internal_cost_centers.read',
         'internal_cost_centers.update',
-    ])->and(Role::query()->whereHas('permissions', fn ($query) => $query->whereIn('name', $names))->exists())
-        ->toBeFalse()
-        ->and(Permission::query()->where('name', 'like', 'cost-centers.%')->count())->toBe(4);
+    ])->and(Schema::hasTable('model_has_roles'))->toBeFalse()
+        ->and(DB::table('access_permissions')->where('code', 'like', 'cost-centers.%')->orderBy('code')->pluck('code')->all())->toBe([
+            'cost-centers.create', 'cost-centers.delete', 'cost-centers.read', 'cost-centers.update',
+        ]);
 });

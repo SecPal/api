@@ -28,9 +28,9 @@ function loadDropLegacyEmployeeAddressColumnsMigration(): object
     return require database_path('migrations/2026_05_10_120001_drop_legacy_employee_address_columns_from_employees_table.php');
 }
 
-function loadLegalEntityDomainMigration(): object
+function loadFunctionalTenantMigration(): object
 {
-    return require database_path('migrations/2026_07_17_120000_create_legal_entity_domain_model.php');
+    return require database_path('migrations/2026_11_29_150000_activate_functional_tenant_authorities.php');
 }
 
 function encryptLegacyAddressValue(int $tenantId, ?string $value): ?string
@@ -100,12 +100,12 @@ test('employees table no longer has legacy flat address columns or address_histo
     expect(Schema::hasColumn('employees', 'address_history'))->toBeFalse();
 });
 
-test('the breaking legal entity migration prevents rollback into an unsupported schema', function (): void {
+test('functional activation cannot restore the retired hierarchy', function (): void {
     expect(Schema::hasColumn('employees', 'birth_state'))->toBeFalse();
     expect(Schema::hasColumn('employee_addresses', 'state'))->toBeFalse();
 
-    expect(fn () => loadLegalEntityDomainMigration()->down())
-        ->toThrow(RuntimeException::class, 'intentionally irreversible');
+    expect(fn () => loadFunctionalTenantMigration()->down())
+        ->toThrow(RuntimeException::class, 'cannot be rolled back');
 });
 
 test('dropping legacy employee address columns backfills current and historical rows first', function (): void {

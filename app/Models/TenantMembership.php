@@ -19,6 +19,7 @@ use Illuminate\Database\Eloquent\Model;
  * @property int $tenant_id
  * @property string|null $user_id
  * @property string|null $employee_id
+ * @property CarbonImmutable|null $employee_link_verified_at
  * @property TenantMembershipState $state
  * @property bool $is_suspended
  * @property bool $basis_dirty
@@ -39,6 +40,7 @@ final class TenantMembership extends Model
     {
         return [
             'state' => TenantMembershipState::class,
+            'employee_link_verified_at' => 'immutable_datetime',
             'is_suspended' => 'boolean',
             'basis_dirty' => 'boolean',
             'next_boundary_at' => 'immutable_datetime',

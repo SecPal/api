@@ -29,6 +29,7 @@ final readonly class TenantInvitationOperationSubject implements GlobalIdentityI
         private GlobalEmailRepository $email,
         private TenantMembershipRepository $memberships,
         private AccessAssignmentService $access,
+        private InvitationEmployeeLink $employeeLinks,
     ) {}
 
     public function isCurrent(GlobalIdentityOperationContext $operation): bool
@@ -61,7 +62,14 @@ final readonly class TenantInvitationOperationSubject implements GlobalIdentityI
             return false;
         }
         try {
-            return array_all($grants, fn (InvitationGrant $grant): bool => $this->access->authorizePlannedGrant($inviter, $grant->input) === $grant->rolePermissions);
+            $employeeId = $invitation->intended_employee_id;
+            if ($employeeId !== null) {
+                $this->employeeLinks->authorize($inviter, $employeeId, $invitation->intended_user_id);
+            }
+
+            return array_all($grants, fn (InvitationGrant $grant): bool => $this->access->authorizePlannedGrant(
+                $inviter, $grant->input, $employeeId,
+            ) === $grant->rolePermissions);
         } catch (AuthorizationException) {
             return false;
         }

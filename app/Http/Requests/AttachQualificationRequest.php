@@ -5,6 +5,7 @@
 
 namespace App\Http\Requests;
 
+use App\Http\Middleware\BindActiveMembership;
 use App\Models\Employee;
 use App\Models\EmployeeQualification;
 use App\Models\Qualification;
@@ -33,8 +34,7 @@ class AttachQualificationRequest extends FormRequest
      */
     public function rules(): array
     {
-        /** @var int|null $tenantId */
-        $tenantId = $this->integer('tenant_id') ?: $this->user()?->tenant_id;
+        $tenantId = BindActiveMembership::get($this)->tenant_id;
 
         return [
             'qualification_id' => [
@@ -42,12 +42,6 @@ class AttachQualificationRequest extends FormRequest
                 'uuid',
                 Rule::exists(Qualification::class, 'id')->where(function (\Illuminate\Database\Query\Builder $query) use ($tenantId): void {
                     $query->whereNull('deleted_at');
-
-                    if ($tenantId === null) {
-                        $query->whereRaw('1 = 0');
-
-                        return;
-                    }
 
                     $query->where(function (\Illuminate\Database\Query\Builder $qualificationQuery) use ($tenantId): void {
                         $qualificationQuery->where('tenant_id', $tenantId)

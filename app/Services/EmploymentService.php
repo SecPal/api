@@ -52,8 +52,7 @@ final readonly class EmploymentService
                         'tenant_id' => $tenantId,
                         'employee_id' => $employeeId,
                         'valid_from' => $from,
-                        'valid_until' => $until,
-                        'end_evidence_id' => $until === null ? null : $evidenceId,
+                        'contractual_valid_until' => $until,
                         'initial_terms_id' => $initialTermsId,
                     ]);
                     $this->employment->appendTerms($initialTermsId, $period, $from, $evidenceId, $conditions, null);
@@ -84,20 +83,6 @@ final readonly class EmploymentService
                 },
             ), requiredActive: false);
         });
-    }
-
-    /** End a period using the caller's separately verified evidence. */
-    public function end(int $tenantId, string $periodId, DateTimeInterface $until, string $evidenceId): EmploymentPeriod
-    {
-        Validator::make(['evidence_id' => $evidenceId], ['evidence_id' => ['required', 'uuid']])->validate();
-
-        $employeeId = $this->employment->employeeForPeriod($tenantId, $periodId);
-
-        return $this->memberships->changeEmployment($tenantId, $employeeId, function () use ($tenantId, $periodId, $until, $evidenceId): EmploymentPeriod {
-            $period = $this->employment->lockPeriod($tenantId, $periodId);
-
-            return $this->employment->end($period, $until, $evidenceId);
-        }, requiredActive: false);
     }
 
     /** Resolve applicable terms. Pin the returned version ID to replay prior decisions. */

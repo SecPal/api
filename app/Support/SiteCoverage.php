@@ -8,14 +8,12 @@ declare(strict_types=1);
 namespace App\Support;
 
 use App\Models\Organization\Site;
-use App\Models\Site as LegacySite;
-use App\Models\SiteAssignment;
 use Carbon\CarbonInterface;
 
 /** Compare current and future coverage of inclusive calendar-date intervals. */
 final class SiteCoverage
 {
-    public static function siteExpands(Site|LegacySite $current, Site|LegacySite $updated): bool
+    public static function siteExpands(Site $current, Site $updated): bool
     {
         $today = now()->startOfDay();
         if (! $updated->is_active || self::expired($updated->valid_until, $today)) {
@@ -26,18 +24,6 @@ final class SiteCoverage
             || self::expired($current->valid_until, $today)
             || self::startsEarlier($current->valid_from, $updated->valid_from, $today)
             || self::endsLater($current->valid_until, $updated->valid_until, $today);
-    }
-
-    public static function assignmentExpands(SiteAssignment $current, SiteAssignment $updated): bool
-    {
-        $today = now()->startOfDay();
-        if (self::expired($updated->valid_until, $today)) {
-            return false;
-        }
-
-        return self::startsEarlier($current->valid_from, $updated->valid_from, $today)
-            || self::endsLater($current->valid_until, $updated->valid_until, $today)
-            || $current->role !== $updated->role;
     }
 
     public static function expired(?CarbonInterface $until, CarbonInterface $today): bool

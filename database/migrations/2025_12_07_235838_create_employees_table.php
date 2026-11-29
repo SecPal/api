@@ -63,7 +63,7 @@ return new class extends Migration
             $table->date('last_working_day')->nullable(); // Last day on-site
 
             // Contract Details
-            $table->enum('contract_type', ['full_time', 'part_time', 'minijob', 'freelance']);
+            $table->enum('contract_type', ['full_time', 'part_time', 'minijob', 'freelance'])->nullable();
             $table->decimal('weekly_hours', 5, 2)->nullable()->comment('Weekly hours for part-time/hourly contracts');
             $table->decimal('monthly_hours', 6, 2)->nullable()->comment('Monthly hours (e.g., 173h/month standard in security)');
             $table->text('hourly_rate_enc')->nullable(); // Salary (encrypted)
@@ -93,9 +93,6 @@ return new class extends Migration
 
             // System Access (User Account Integration)
             $table->foreignUuid('user_id')->nullable()->constrained('users')->onDelete('restrict');
-            $table->boolean('user_account_active')->default(false);
-            $table->timestamp('user_account_activated_at')->nullable();
-            $table->timestamp('user_account_deactivated_at')->nullable();
 
             // Pre-Contract Onboarding
             $table->boolean('onboarding_completed')->default(false);
@@ -103,30 +100,19 @@ return new class extends Migration
             $table->timestamp('onboarding_started_at')->nullable();
             $table->timestamp('onboarding_completed_at')->nullable();
 
-            // Organizational Assignment
-            $table->foreignUuid('organizational_unit_id')->nullable()->constrained('organizational_units');
             $table->string('position', 255)->nullable(); // Job title/role (e.g., "Objektleiter Flughafen Berlin")
-
-            // Management Level (Führungsebene)
-            // 0 = non-management employee (no management level)
-            // 1-255 = management levels (1=highest/CEO, ascending=lower levels)
-            // Two separate scope systems: 0/0=non-management, 1-255=management (cannot mix!)
-            $table->unsignedTinyInteger('management_level')->default(0)
-                ->comment('Management level: 0=non-management, 1=CEO/highest, 2-255=lower levels');
 
             $table->timestamps();
             $table->softDeletes();
 
             // Indexes
             $table->index(['status', 'contract_start_date']);
-            $table->index('user_account_active');
             $table->index('tenant_id');
             $table->unique(['tenant_id', 'id']);
             $table->index('user_id');
             $table->index('employee_number');
             $table->index('termination_date');
             $table->index(['tenant_id', 'position']);
-            $table->index(['tenant_id', 'management_level']); // For hierarchical queries
             // Blind index indexes for encrypted field searches (following the encrypted person-data table pattern)
             $table->index(['tenant_id', 'first_name_idx']);
             $table->index(['tenant_id', 'last_name_idx']);

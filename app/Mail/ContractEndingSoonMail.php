@@ -1,11 +1,12 @@
 <?php
 
-// SPDX-FileCopyrightText: 2025 SecPal Contributors
+// SPDX-FileCopyrightText: 2025-2026 SecPal Contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 namespace App\Mail;
 
 use App\Models\Employee;
+use Carbon\CarbonImmutable;
 use Illuminate\Bus\Queueable;
 use Illuminate\Contracts\Queue\ShouldBeEncrypted;
 use Illuminate\Contracts\Queue\ShouldQueue;
@@ -15,13 +16,7 @@ use Illuminate\Mail\Mailables\Envelope;
 use Illuminate\Queue\SerializesModels;
 
 /**
- * ContractEndingSoonMail sent 7 days before contract termination.
- *
- * Contains:
- * - Contract end date reminder
- * - Extension options
- * - Exit procedures
- * - HR contact
+ * Reminder for the recorded employment boundary.
  */
 class ContractEndingSoonMail extends Mailable implements ShouldBeEncrypted, ShouldQueue
 {
@@ -31,7 +26,8 @@ class ContractEndingSoonMail extends Mailable implements ShouldBeEncrypted, Shou
      * Create a new message instance.
      */
     public function __construct(
-        public Employee $employee
+        public Employee $employee,
+        public CarbonImmutable $end,
     ) {}
 
     /**
@@ -53,6 +49,7 @@ class ContractEndingSoonMail extends Mailable implements ShouldBeEncrypted, Shou
             markdown: 'emails.employees.contract-ending-soon',
             with: [
                 'employee' => $this->employee,
+                'end' => $this->end,
             ],
         );
     }

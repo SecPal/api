@@ -15,13 +15,12 @@ use App\Models\Tenant;
 use App\Models\TenantKey;
 use App\Models\User;
 use App\Services\ContractService;
-use App\Services\CustomerService;
+use App\Services\CustomerSiteService;
 use Illuminate\Foundation\Testing\RefreshDatabaseState;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\ParallelTesting;
 use Illuminate\Support\Str;
-use Spatie\Permission\PermissionRegistrar;
 
 uses()->group('serial');
 
@@ -51,8 +50,8 @@ function ensureContractConcurrencyDatabase(): void
 function refreshContractConcurrencyDatabase(): void
 {
     ensureContractConcurrencyDatabase();
-    Artisan::call('migrate:fresh', ['--force' => true]);
-    app(PermissionRegistrar::class)->forgetCachedPermissions();
+    expect(Artisan::call('migrate:fresh', ['--force' => true]))->toBe(0);
+    Tests\Support\GlobalIdentityTestFixture::prepare();
 }
 
 beforeEach(function (): void {
@@ -60,11 +59,9 @@ beforeEach(function (): void {
     incrementTestKekCounter();
     TenantKey::setKekPath(getTestKekPath());
     TenantKey::generateKek();
-    Artisan::call('db:seed', ['--class' => 'RolesAndPermissionsSeeder']);
 });
 
 afterEach(function (): void {
-    app(PermissionRegistrar::class)->setPermissionsTeamId(null);
     refreshContractConcurrencyDatabase();
     RefreshDatabaseState::$migrated = false;
     cleanupTestKekFile();
@@ -73,11 +70,8 @@ afterEach(function (): void {
 
 function contractConcurrencyActor(Tenant $tenant): User
 {
-    $actor = User::factory()->create(['tenant_id' => $tenant->id]);
-    foreach (['contracts.create', 'contracts.update', 'contracts.retire', 'customers.read', 'customers.update'] as $permission) {
-        givePermissionWithTenant($actor, $tenant->id, $permission);
-    }
-    app(PermissionRegistrar::class)->setPermissionsTeamId($tenant->id);
+    $actor = User::factory()->create();
+    bindTenantTestMembership(createTenantTestMembership($tenant, $actor, ['contracts.create', 'contracts.update', 'contracts.retire', 'customers.read', 'customers.update']));
 
     return $actor;
 }
@@ -119,16 +113,15 @@ function runConcurrentContractOperations(
 
                 DB::purge();
                 DB::reconnect();
-                $registrar = app(PermissionRegistrar::class);
-                $registrar->forgetCachedPermissions();
-                $registrar->setPermissionsTeamId($actor->tenant_id);
 
                 while (trim((string) file_get_contents($signal)) !== 'go') {
                     usleep(10_000);
                 }
 
                 try {
-                    $operation($worker, User::query()->findOrFail($actor->id), app(ContractService::class));
+                    app(App\Services\TenantMembershipService::class)->forAccount($actor->id, static function () use ($operation, $actor, $worker): void {
+                        $operation($worker, User::query()->findOrFail($actor->id), app(ContractService::class));
+                    });
                     $result = ['status' => 'success', 'exception' => null];
                 } catch (Throwable $exception) {
                     $result = ['status' => 'failure', 'exception' => $exception::class];
@@ -256,9 +249,6 @@ function runContractServiceBookingRace(
                 usleep(25_000);
             }
 
-            $registrar = app(PermissionRegistrar::class);
-            $registrar->forgetCachedPermissions();
-            $registrar->setPermissionsTeamId($actor->tenant_id);
             file_put_contents($updaterPidPath, (string) DB::scalar('SELECT pg_backend_pid()'));
             file_put_contents($updaterStarted, 'started');
 
@@ -356,8 +346,6 @@ function runContractCustomerAuditLockRace(User $actor, Customer $customer, ?Cont
         if ($customerPid === 0) {
             DB::purge();
             DB::reconnect();
-            app(PermissionRegistrar::class)->forgetCachedPermissions();
-            app(PermissionRegistrar::class)->setPermissionsTeamId($actor->tenant_id);
             DB::beginTransaction();
 
             try {
@@ -367,10 +355,10 @@ function runContractCustomerAuditLockRace(User $actor, Customer $customer, ?Cont
                     usleep(25_000);
                 }
 
-                app(CustomerService::class)->update(
+                app(CustomerSiteService::class)->updateCustomer(
                     User::query()->findOrFail($actor->id),
-                    (int) $actor->tenant_id,
-                    Customer::query()->findOrFail($customer->id),
+                    $customer->tenant_id,
+                    $customer->id,
                     ['name' => 'Concurrent customer name'],
                 );
                 DB::commit();
@@ -396,8 +384,6 @@ function runContractCustomerAuditLockRace(User $actor, Customer $customer, ?Cont
                 usleep(25_000);
             }
 
-            app(PermissionRegistrar::class)->forgetCachedPermissions();
-            app(PermissionRegistrar::class)->setPermissionsTeamId($actor->tenant_id);
             file_put_contents($contractPidPath, (string) DB::scalar('SELECT pg_backend_pid()'));
             file_put_contents($contractStarted, 'started');
 

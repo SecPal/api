@@ -9,73 +9,50 @@ namespace App\Http\Controllers\Api\V1;
 
 use App\Http\Controllers\Controller;
 use App\Http\Resources\Api\V1\DomainLookupResource;
-use App\Models\Customer;
-use App\Models\CustomerEstablishment;
-use App\Models\Establishment;
-use App\Models\LegalEntity;
-use App\Models\Site;
-use App\Models\User;
-use App\Services\DomainAccessService;
+use App\Models\TenantMembership;
+use App\Repositories\CustomerSiteRepository;
+use App\Repositories\EstablishmentRepository;
+use App\Services\Access\AccessAssignmentService;
+use App\Services\Access\AccessScope;
+use App\Services\Access\AccessScopeType;
+use App\Services\MembershipContext\CredentialMembershipService;
+use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\AnonymousResourceCollection;
 
 final class DomainLookupController extends Controller
 {
-    public function __construct(private readonly DomainAccessService $domainAccess) {}
+    public function __construct(
+        private readonly CredentialMembershipService $credentials,
+        private readonly AccessAssignmentService $access,
+        private readonly EstablishmentRepository $establishments,
+        private readonly CustomerSiteRepository $customers,
+    ) {}
 
-    public function legalEntities(Request $request): AnonymousResourceCollection
+    public function customers(Request $request, string $establishment): AnonymousResourceCollection
     {
-        return DomainLookupResource::collection(
-            $this->domainAccess->writableLegalEntities($this->user($request), $request->integer('tenant_id'))
-        );
-    }
+        [$user, $credential] = $this->credentials->requestCredential($request);
 
-    public function establishments(Request $request, LegalEntity $legalEntity): AnonymousResourceCollection
-    {
-        return DomainLookupResource::collection($this->domainAccess->writableEstablishments(
-            $this->user($request),
-            $request->integer('tenant_id'),
-            $legalEntity->id,
-        ));
-    }
+        return $this->credentials->withCurrent($user, $credential, static fn (): bool => true,
+            function (TenantMembership $membership) use ($establishment): AnonymousResourceCollection {
+                $scopes = [
+                    ...$this->access->scopesFor($membership, 'sites.create'),
+                    ...$this->access->scopesFor($membership, 'sites.update'),
+                ];
+                if ($scopes === []) {
+                    throw new AuthorizationException;
+                }
 
-    public function customerCandidates(Request $request, Establishment $establishment): AnonymousResourceCollection
-    {
-        $this->authorize('create', CustomerEstablishment::class);
+                $id = strtolower($establishment);
+                $establishmentScope = array_any($scopes, static fn (AccessScope $scope): bool => $scope->type === AccessScopeType::Tenant
+                    || ($scope->type === AccessScopeType::Establishment && $scope->id === $id));
+                $version = $this->establishments->latest($membership->tenant_id, $id);
+                abort_if($version === null || $version->is_closed, 404);
 
-        return DomainLookupResource::collection($this->domainAccess->customerLinkCandidatesForEstablishment(
-            $this->user($request),
-            $request->integer('tenant_id'),
-            $establishment->id,
-        ));
-    }
+                $customers = $this->customers->customersForSiteLookup($membership->tenant_id, $id, $establishmentScope, $scopes);
+                abort_if(! $establishmentScope && $customers->isEmpty(), 404);
 
-    public function customers(Request $request, Establishment $establishment): AnonymousResourceCollection
-    {
-        $user = $this->user($request);
-        if (! $this->canCreateOrReassignSites($user)) {
-            $this->authorize('create', Customer::class);
-            $this->authorize('viewAny', Customer::class);
-        }
-
-        return DomainLookupResource::collection($this->domainAccess->visibleCustomersForEstablishment(
-            $user,
-            $request->integer('tenant_id'),
-            $establishment->id,
-        ));
-    }
-
-    private function user(Request $request): User
-    {
-        /** @var User $user */
-        $user = $request->user();
-
-        return $user;
-    }
-
-    private function canCreateOrReassignSites(User $user): bool
-    {
-        return $user->can('create', Site::class)
-            || ($user->can('sites.update') && ! $user->organizationalScopes()->exists());
+                return DomainLookupResource::collection($customers);
+            });
     }
 }

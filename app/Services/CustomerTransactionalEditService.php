@@ -7,399 +7,217 @@ declare(strict_types=1);
 
 namespace App\Services;
 
+use App\Contracts\CustomerSiteAccess;
 use App\Exceptions\CustomerTransactionalEditException;
 use App\Http\Requests\Api\V1\CustomerTransactionalEditRequest;
-use App\Http\Resources\CustomerResource;
 use App\Models\Customer;
-use App\Models\CustomerEstablishment;
-use App\Models\Establishment;
+use App\Models\Organization\CustomerEstablishment;
+use App\Models\Organization\Site;
 use App\Models\User;
-use App\Repositories\CustomerEstablishmentRepository;
 use App\Repositories\CustomerRepository;
-use App\Services\GlobalIdentity\IdentityDisplay;
+use App\Repositories\CustomerSiteRepository;
 use App\Support\CustomerRepresentationETag;
-use Illuminate\Auth\Access\AuthorizationException;
-use Illuminate\Database\Eloquent\Collection;
+use DomainException;
+use Illuminate\Database\Eloquent\ModelNotFoundException;
 use Illuminate\Database\QueryException;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
-use Spatie\Permission\PermissionRegistrar;
+use SensitiveParameter;
 
-final class CustomerTransactionalEditService
+final readonly class CustomerTransactionalEditService
 {
     private const CONTACT_FIELDS = ['contact_name', 'phone', 'email', 'comments'];
 
     public function __construct(
-        private readonly CustomerRepository $customers,
-        private readonly CustomerEstablishmentRepository $customerEstablishments,
-        private readonly CustomerService $customerService,
-        private readonly DomainAccessService $domainAccess,
-        private readonly CustomerTransactionalEditRequest $requestContract,
-        private readonly IdentityDisplay $identityDisplay,
+        private CustomerRepository $customers,
+        private CustomerSiteRepository $sites,
+        private CustomerService $customerService,
+        private CustomerSiteAccess $access,
+        private EstablishmentService $establishments,
+        private CustomerTransactionalEditRequest $requestContract,
     ) {}
-
-    public function ensureOperationAuthorized(User $user, int $tenantId): void
-    {
-        if ($user->tenant_id !== $tenantId
-            || ! $user->can('customers.update')
-            || ! $user->can('customers.read')
-            || $user->organizationalScopes()->exists()) {
-            throw CustomerTransactionalEditException::forbidden();
-        }
-    }
 
     /** @param array<string, mixed> $normalizedInput */
     public function edit(
-        User $user,
+        User $actor,
         int $tenantId,
         string $customerId,
         ?string $ifMatch,
-        string $requestContent,
-        array $normalizedInput,
+        #[SensitiveParameter] string $requestContent,
+        #[SensitiveParameter] array $normalizedInput,
     ): Customer {
-        $this->ensureOperationAuthorized($user, $tenantId);
+        $this->authorize($actor, $tenantId, $customerId);
         $validationFailure = null;
         try {
             $payload = $this->requestContract->validate($requestContent, $customerId, $normalizedInput);
-        } catch (CustomerTransactionalEditException|ValidationException $exception) {
-            // Preserve lookup/If-Match precedence without locking other tenants
-            // for an edit that cannot mutate. The customer row remains scoped.
-            $validationFailure = $exception;
+        } catch (CustomerTransactionalEditException|ValidationException $failure) {
+            // Lookup and If-Match take precedence over request validation.
+            $validationFailure = $failure;
             $payload = ['customer' => [], 'customer_establishments' => []];
         }
 
         try {
-            return DB::transaction(function () use (
-                $user,
-                $tenantId,
-                $customerId,
-                $ifMatch,
-                $payload,
-                $validationFailure,
-            ): Customer {
-                $customer = $this->customers->findLockedForTenant($tenantId, $customerId)
-                    ?? throw CustomerTransactionalEditException::notFound();
-
+            return DB::transaction(function () use ($actor, $tenantId, $customerId, $ifMatch, $payload, $validationFailure): Customer {
                 if ($validationFailure === null) {
+                    $this->sites->fenceWrites($tenantId);
                     $this->customers->lockRepresentationWriters();
                     $this->customers->lockRepresentationAuthorizationWriters();
                 }
-                $this->revalidateOperationAuthorization($user, $tenantId);
+                $this->authorize($actor, $tenantId, $customerId);
+                $customer = $this->customers->findLockedForTenant($tenantId, $customerId)
+                    ?? throw CustomerTransactionalEditException::notFound();
 
-                $this->assertCurrentIfMatch($ifMatch, $this->currentRepresentationETag($customer));
-
+                $this->assertCurrentIfMatch($ifMatch, CustomerRepresentationETag::strong(
+                    $this->customerService->representation($actor, $customer),
+                ));
                 if ($validationFailure !== null) {
                     throw $validationFailure;
                 }
 
-                $resultingLegalEntityId = $this->resultingLegalEntityId($customer, $payload['customer']);
-                $this->validateCustomerDomain(
-                    $user,
-                    $tenantId,
-                    $customer,
-                    $resultingLegalEntityId,
-                );
+                $assignments = $payload['customer_establishments'];
+                $this->lockEligibleEstablishments($actor, $tenantId, $customerId, $assignments);
+                $links = $this->sites->lockCustomerRelationships($tenantId, $customerId)->keyBy('establishment_id');
+                if (! ($payload['customer']['is_active'] ?? $customer->is_active)) {
+                    $errors = [];
+                    foreach ($assignments as $index => $assignment) {
+                        $link = $links->get($this->establishmentId($assignment));
+                        if ($link === null || $link->trashed()) {
+                            $errors["customer_establishments.{$index}.establishment_id"] = ['The selected establishment is invalid.'];
+                        }
+                    }
+                    if ($errors !== []) {
+                        throw ValidationException::withMessages($errors);
+                    }
+                }
+                $requested = array_fill_keys(array_map($this->establishmentId(...), $assignments), true);
+                $removals = $links->filter(static fn (CustomerEstablishment $link): bool => ! $link->trashed() && ! isset($requested[$link->establishment_id]));
+                foreach ($removals as $link) {
+                    if (! $this->canEditRelationship($actor, $link->tenant_id, $customerId, $link->establishment_id)) {
+                        throw CustomerTransactionalEditException::forbidden();
+                    }
+                    if (Site::query()->where('tenant_id', $tenantId)->where('customer_id', $customerId)
+                        ->where('establishment_id', $link->establishment_id)->exists()) {
+                        throw CustomerTransactionalEditException::conflict();
+                    }
+                }
 
-                $establishments = $this->validateAndLockEstablishments(
-                    $tenantId,
-                    $resultingLegalEntityId,
-                    $payload['customer_establishments'],
-                );
-                $links = $this->customerEstablishments
-                    ->lockAllIncludingTrashedForCustomer($tenantId, $customerId);
-
-                $this->assertNoDependencyConflicts(
-                    $customer,
-                    $resultingLegalEntityId,
-                    $payload['customer_establishments'],
-                    $links,
-                );
-
-                $this->revalidateOperationAuthorization($user, $tenantId);
-
-                $this->applyReplacement(
-                    $user,
-                    $tenantId,
-                    $customer,
-                    $payload['customer'],
-                    $payload['customer_establishments'],
-                    $establishments,
-                    $links,
-                );
-
-                $this->revalidateOperationAuthorization($user, $tenantId);
+                $this->authorize($actor, $tenantId, $customerId);
+                foreach ($removals as $link) {
+                    $this->sites->deleteRelationship($link);
+                }
+                if ($payload['customer'] !== []) {
+                    $this->customers->update($customer, $payload['customer']);
+                }
+                foreach ($assignments as $assignment) {
+                    $establishmentId = $this->establishmentId($assignment);
+                    $this->replaceRelationship($tenantId, $customerId, $establishmentId, $links->get($establishmentId), $assignment);
+                }
+                $this->authorize($actor, $tenantId, $customerId);
+                foreach ($assignments as $assignment) {
+                    if (! $this->canEditRelationship($actor, $tenantId, $customerId, $this->establishmentId($assignment))) {
+                        throw CustomerTransactionalEditException::forbidden();
+                    }
+                }
+                foreach ($removals as $link) {
+                    if (! $this->canEditRelationship($actor, $tenantId, $customerId, $link->establishment_id)) {
+                        throw CustomerTransactionalEditException::forbidden();
+                    }
+                }
 
                 return $this->customerService->loadTransactionalCustomerResult($customer);
             });
-        } catch (QueryException $exception) {
-            if (in_array((string) $exception->getCode(), ['23503', '23505'], true)) {
-                throw CustomerTransactionalEditException::conflict($exception);
+        } catch (QueryException $failure) {
+            if (in_array((string) $failure->getCode(), ['23503', '23505'], true)) {
+                throw CustomerTransactionalEditException::conflict($failure);
             }
 
-            throw $exception;
+            throw $failure;
         }
     }
 
-    private function revalidateOperationAuthorization(User $user, int $tenantId): void
+    private function authorize(User $actor, int $tenantId, string $customerId): void
     {
-        app(PermissionRegistrar::class)->forgetCachedPermissions();
-        $user->unsetRelations();
-        $user->refresh();
-        $this->ensureOperationAuthorized($user, $tenantId);
+        if (! $this->access->allows($actor, $tenantId, 'customers.update', ['customer' => $customerId])
+            || ! $this->access->allows($actor, $tenantId, 'customers.read', [])) {
+            throw CustomerTransactionalEditException::forbidden();
+        }
     }
 
     private function assertCurrentIfMatch(?string $ifMatch, string $currentETag): void
     {
-        if ($ifMatch === null
-            || preg_match('/^"[!#-~\x80-\xFF]*"$/D', $ifMatch) !== 1) {
+        if ($ifMatch === null || preg_match('/^"[!#-~\x80-\xFF]*"$/D', $ifMatch) !== 1) {
             throw CustomerTransactionalEditException::badRequest();
         }
-
         if (! hash_equals($currentETag, $ifMatch)) {
             throw CustomerTransactionalEditException::stale();
         }
     }
 
-    private function currentRepresentationETag(Customer $customer): string
+    /** @param list<array<string, mixed>> $assignments */
+    private function lockEligibleEstablishments(User $actor, int $tenantId, string $customerId, array $assignments): void
     {
-        $currentRepresentation = $this->customerService
-            ->loadCompleteCustomerRepresentation($customer);
-        $this->identityDisplay->prepare($currentRepresentation, 'assignments.user');
-
-        return app(TenantDekReader::class)->withinTenant(
-            $customer->tenant_id,
-            fn (): string => CustomerRepresentationETag::strong([
-                'data' => (new CustomerResource($currentRepresentation))->resolve(),
-            ]),
-        );
-    }
-
-    /**
-     * @param  array<string, mixed>  $customerAttributes
-     */
-    private function resultingLegalEntityId(Customer $customer, array $customerAttributes): string
-    {
-        $legalEntityId = $customerAttributes['legal_entity_id'] ?? $customer->legal_entity_id;
-
-        if (! is_string($legalEntityId)) {
-            throw new \LogicException('Validated legal_entity_id must be a string.');
-        }
-
-        return $legalEntityId;
-    }
-
-    private function validateCustomerDomain(
-        User $user,
-        int $tenantId,
-        Customer $customer,
-        string $resultingLegalEntityId,
-    ): void {
-        if ($resultingLegalEntityId === $customer->legal_entity_id) {
-            return;
-        }
-
-        try {
-            $this->domainAccess->ensureCustomerLegalEntityWritable(
-                $user,
-                $tenantId,
-                $customer,
-                $resultingLegalEntityId,
-            );
-        } catch (AuthorizationException) {
-            throw CustomerTransactionalEditException::forbidden();
-        } catch (ValidationException) {
-            throw ValidationException::withMessages([
-                'customer.legal_entity_id' => ['The customer field is invalid.'],
-            ]);
-        }
-    }
-
-    /**
-     * @param  list<array<string, mixed>>  $assignments
-     * @return Collection<string, Establishment>
-     */
-    private function validateAndLockEstablishments(
-        int $tenantId,
-        string $legalEntityId,
-        array $assignments,
-    ): Collection {
-        $ids = array_values(array_unique(array_map(
-            $this->establishmentId(...),
-            $assignments,
-        )));
-        sort($ids);
-        $establishments = $this->customerEstablishments
-            ->lockEligibleEstablishments($tenantId, $legalEntityId, $ids)
-            ->keyBy('id');
-
+        $ids = array_map($this->establishmentId(...), $assignments);
+        asort($ids);
         $errors = [];
-        foreach ($assignments as $index => $assignment) {
-            if (! $establishments->has($this->establishmentId($assignment))) {
-                $errors["customer_establishments.{$index}.establishment_id"] = [
-                    'The selected establishment is invalid.',
-                ];
+        foreach ($ids as $index => $id) {
+            try {
+                if (! $this->canEditRelationship($actor, $tenantId, $customerId, $id)) {
+                    throw new DomainException;
+                }
+                $this->establishments->lockAssignable($tenantId, $id);
+            } catch (DomainException|ModelNotFoundException) {
+                $errors["customer_establishments.{$index}.establishment_id"] = ['The selected establishment is invalid.'];
             }
         }
-
         if ($errors !== []) {
             throw ValidationException::withMessages($errors);
         }
-
-        return $establishments;
     }
 
-    /**
-     * @param  list<array<string, mixed>>  $assignments
-     * @param  Collection<int, CustomerEstablishment>  $links
-     */
-    private function assertNoDependencyConflicts(
-        Customer $customer,
-        string $resultingLegalEntityId,
-        array $assignments,
-        Collection $links,
-    ): void {
-        if ($resultingLegalEntityId !== $customer->legal_entity_id
-            && $this->customers->hasSites($customer)) {
-            throw CustomerTransactionalEditException::conflict();
-        }
-
-        $desiredIds = array_fill_keys(array_map($this->establishmentId(...), $assignments), true);
-        foreach ($links as $link) {
-            if (! $link->trashed()
-                && ! isset($desiredIds[$link->establishment_id])
-                && $this->customerEstablishments->hasSites($link)) {
-                throw CustomerTransactionalEditException::conflict();
-            }
-        }
+    private function canEditRelationship(User $actor, int $tenantId, string $customerId, string $establishmentId): bool
+    {
+        return $this->access->allows($actor, $tenantId, 'customers.update', [
+            'customer' => $customerId,
+            'establishment' => $establishmentId,
+        ]);
     }
 
-    /**
-     * @param  array<string, mixed>  $customerAttributes
-     * @param  list<array<string, mixed>>  $assignments
-     * @param  Collection<string, Establishment>  $establishments
-     * @param  Collection<int, CustomerEstablishment>  $links
-     */
-    private function applyReplacement(
-        User $user,
+    /** @param array<string, mixed> $assignment */
+    private function replaceRelationship(
         int $tenantId,
-        Customer $customer,
-        array $customerAttributes,
-        array $assignments,
-        Collection $establishments,
-        Collection $links,
+        string $customerId,
+        string $establishmentId,
+        ?CustomerEstablishment $existing,
+        #[SensitiveParameter] array $assignment,
     ): void {
-        $legalEntityChanges = isset($customerAttributes['legal_entity_id'])
-            && $customerAttributes['legal_entity_id'] !== $customer->legal_entity_id;
-        $desiredIds = array_fill_keys(array_map($this->establishmentId(...), $assignments), true);
-        foreach ($links as $link) {
-            if ($legalEntityChanges) {
-                $this->customerEstablishments->forceDelete($link);
-            } elseif (! $link->trashed() && ! isset($desiredIds[$link->establishment_id])) {
-                $this->customerEstablishments->delete($link);
+        $attributes = [];
+        foreach (self::CONTACT_FIELDS as $field) {
+            if ($existing === null || $existing->trashed() || array_key_exists($field, $assignment)) {
+                $attributes["{$field}_plain"] = $assignment[$field] ?? null;
             }
         }
-
-        if ($customerAttributes !== []) {
-            $this->customers->update($customer, $customerAttributes);
-        }
-
-        $linksByEstablishment = $legalEntityChanges
-            ? new Collection
-            : $links->keyBy('establishment_id');
-        foreach ($assignments as $index => $assignment) {
-            $establishmentId = $this->establishmentId($assignment);
-            $establishment = $establishments->get($establishmentId);
-            if (! $establishment instanceof Establishment) {
-                throw new \LogicException('Validated establishment must be locked.');
-            }
-            $existing = $linksByEstablishment->get($establishmentId);
-            $contactAttributes = $this->plainContactAttributes(
-                $assignment,
-                clearMissing: $existing === null || $existing->trashed(),
-            );
-
-            if ($existing === null || $existing->trashed()) {
-                $this->ensureRelationshipWritable(
-                    $user,
-                    $tenantId,
-                    $customer,
-                    $establishment,
-                    $index,
-                );
-            }
-
-            if ($existing instanceof CustomerEstablishment) {
-                if ($existing->trashed()) {
-                    $this->customerEstablishments->restore($existing, [
-                        'legal_entity_id' => $establishment->legal_entity_id,
-                        ...$contactAttributes,
-                    ]);
-                } elseif ($contactAttributes !== []) {
-                    $this->customerEstablishments->update($existing, $contactAttributes);
-                }
-
-                continue;
-            }
-
-            $this->customerEstablishments->create([
+        if ($existing === null) {
+            $this->sites->createRelationship([
                 'tenant_id' => $tenantId,
-                'legal_entity_id' => $establishment->legal_entity_id,
-                'customer_id' => $customer->id,
+                'customer_id' => $customerId,
                 'establishment_id' => $establishmentId,
-                ...$contactAttributes,
+                ...$attributes,
             ]);
-        }
-    }
-
-    private function ensureRelationshipWritable(
-        User $user,
-        int $tenantId,
-        Customer $customer,
-        Establishment $establishment,
-        int $index,
-    ): void {
-        try {
-            $this->domainAccess->ensureCustomerEstablishmentWritable(
-                $user,
-                $tenantId,
-                $customer,
-                $establishment,
-            );
-        } catch (AuthorizationException) {
-            throw CustomerTransactionalEditException::forbidden();
-        } catch (ValidationException) {
-            throw ValidationException::withMessages([
-                "customer_establishments.{$index}.establishment_id" => [
-                    'The selected establishment is invalid.',
-                ],
-            ]);
+        } elseif ($existing->trashed()) {
+            $this->sites->restoreRelationship($existing, $attributes);
+        } elseif ($attributes !== []) {
+            $this->sites->updateRelationship($existing, $attributes);
         }
     }
 
     /** @param array<string, mixed> $assignment */
     private function establishmentId(array $assignment): string
     {
-        $establishmentId = $assignment['establishment_id'] ?? null;
-        if (! is_string($establishmentId)) {
-            throw new \LogicException('Validated establishment_id must be a string.');
+        $id = $assignment['establishment_id'] ?? null;
+        if (! is_string($id)) {
+            throw new \LogicException('A validated relationship requires an Establishment identifier.');
         }
 
-        return $establishmentId;
-    }
-
-    /**
-     * @param  array<string, mixed>  $assignment
-     * @return array<string, mixed>
-     */
-    private function plainContactAttributes(array $assignment, bool $clearMissing): array
-    {
-        $attributes = [];
-        foreach (self::CONTACT_FIELDS as $field) {
-            if ($clearMissing || array_key_exists($field, $assignment)) {
-                $attributes["{$field}_plain"] = $assignment[$field] ?? null;
-            }
-        }
-
-        return $attributes;
+        return $id;
     }
 }

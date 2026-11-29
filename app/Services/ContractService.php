@@ -12,11 +12,13 @@ use App\Exceptions\ContractCurrencyHistoryConflictException;
 use App\Exceptions\ContractCustomerHistoryConflictException;
 use App\Exceptions\ContractRetiredException;
 use App\Exceptions\ContractTargetNotFoundException;
+use App\Http\Middleware\BindActiveMembership;
 use App\Models\Activity;
 use App\Models\Contract;
 use App\Models\Customer;
 use App\Models\User;
 use App\Repositories\ContractRepository;
+use App\Services\Access\CustomerScopeAccess;
 use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Database\Eloquent\ModelNotFoundException;
 use Illuminate\Database\QueryException;
@@ -24,13 +26,13 @@ use Illuminate\Pagination\LengthAwarePaginator;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Gate;
 use Illuminate\Validation\ValidationException;
-use Spatie\Permission\PermissionRegistrar;
 
 final readonly class ContractService
 {
     public function __construct(
         private ContractRepository $contracts,
-        private PermissionRegistrar $permissions,
+        private CustomerScopeAccess $access,
+        private CustomerSiteService $customers,
         private ContractAuditRecorder $audits,
     ) {}
 
@@ -41,6 +43,7 @@ final readonly class ContractService
             $this->authorizeActor($actor, 'viewAny'),
             $page,
             $perPage,
+            $this->access->customerIds($actor, 'contracts.read'),
         );
     }
 
@@ -68,7 +71,7 @@ final readonly class ContractService
 
         return DB::transaction(function () use ($actor, $tenantId, $attributes): Contract {
             $customerId = $this->requiredString($attributes, 'customer_id');
-            $this->visibleCustomer($actor, $tenantId, $customerId);
+            $this->visibleCustomer($actor, $tenantId, $customerId, 'contracts.create');
             Activity::acquireHashChainLock($tenantId);
 
             $contract = $this->contracts->create(array_merge($attributes, [
@@ -96,6 +99,7 @@ final readonly class ContractService
                         $actor,
                         $tenantId,
                         $this->requiredString($attributes, 'customer_id'),
+                        'contracts.update',
                     );
                 }
 
@@ -167,22 +171,18 @@ final readonly class ContractService
     private function authorizeActor(User $actor, string $ability): int
     {
         Gate::forUser($actor)->authorize($ability, Contract::class);
-        $tenantId = $this->permissions->getPermissionsTeamId();
 
-        if (! is_int($tenantId)
-            || $actor->tenant_id === null
-            || $actor->tenant_id !== $tenantId) {
-            throw new AuthorizationException;
-        }
-
-        return $tenantId;
+        return BindActiveMembership::get(request())->tenant_id;
     }
 
-    private function visibleCustomer(User $actor, int $tenantId, string $customerId): Customer
+    private function visibleCustomer(User $actor, int $tenantId, string $customerId, string $permission): Customer
     {
         try {
             $customer = $this->contracts->lockCustomer($tenantId, $customerId);
-            Gate::forUser($actor)->authorize('view', $customer);
+            if (! $this->access->allows($actor, $permission, $tenantId, $customer->id)
+                || ! $this->customers->visibleCustomers($actor, $tenantId)->whereKey($customer->id)->exists()) {
+                throw new ContractTargetNotFoundException;
+            }
 
             return $customer;
         } catch (ModelNotFoundException|AuthorizationException $exception) {

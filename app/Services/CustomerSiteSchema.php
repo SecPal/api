@@ -109,7 +109,7 @@ final class CustomerSiteSchema
     private function installRelationshipFences(): void
     {
         DB::unprepared(<<<'SQL'
-            CREATE FUNCTION fence_customer_site_parent() RETURNS trigger
+            CREATE OR REPLACE FUNCTION fence_customer_site_parent() RETURNS trigger
             LANGUAGE plpgsql SET search_path TO pg_catalog, pg_temp AS $$
             DECLARE
                 owner_id uuid;
@@ -166,7 +166,7 @@ final class CustomerSiteSchema
             END;
             $$;
 
-            CREATE FUNCTION preserve_customer_site_dependents() RETURNS trigger
+            CREATE OR REPLACE FUNCTION preserve_customer_site_dependents() RETURNS trigger
             LANGUAGE plpgsql SET search_path TO pg_catalog, pg_temp AS $$
             DECLARE
                 in_use boolean;
@@ -174,7 +174,8 @@ final class CustomerSiteSchema
                 CASE TG_TABLE_NAME
                     WHEN 'customers' THEN
                         EXECUTE format(
-                            'SELECT EXISTS (SELECT 1 FROM %I.customer_establishments WHERE tenant_id = $1 AND customer_id = $2)',
+                            'SELECT EXISTS (SELECT 1 FROM %I.customer_establishments WHERE tenant_id = $1 AND customer_id = $2
+                             AND deleted_at IS NULL)',
                             TG_TABLE_SCHEMA
                         ) INTO in_use USING OLD.tenant_id, OLD.id;
                     WHEN 'customer_establishments' THEN

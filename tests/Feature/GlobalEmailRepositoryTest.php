@@ -41,19 +41,19 @@ afterEach(function (): void {
     (new Filesystem)->deleteDirectory($this->rootDirectory);
 });
 
-function sealedEmailUser(int $tenantId): User
+function sealedEmailUser(): User
 {
-    return new User(['name' => 'Synthetic User', 'password' => 'test-password', 'tenant_id' => $tenantId]);
+    return new User(['name' => 'Synthetic User', 'password' => 'test-password']);
 }
 
 it('uses the authoritative encrypted schema in ordinary migrations and factories', function (): void {
     expect(Schema::hasColumn('users', 'email'))->toBeFalse()
         ->and(Schema::hasColumn('users', 'email_enc'))->toBeTrue()
-        ->and(User::factory()->create(['tenant_id' => $this->tenant->id])->emailForDisplay())->toBeString();
+        ->and(User::factory()->create()->emailForDisplay())->toBeString();
 });
 
 it('applies the authoritative schema and preserves original, lookup and delivery semantics', function (): void {
-    $userId = $this->repository->create(sealedEmailUser($this->tenant->id), 'Lo.Cal+Tag@Faß.DE', $this->versions);
+    $userId = $this->repository->create(sealedEmailUser(), 'Lo.Cal+Tag@Faß.DE', $this->versions);
     $row = DB::table('users')->where('id', $userId)->selectRaw(
         "email_enc::text AS envelope, encode(email_idx, 'hex') AS index_hex, pg_typeof(email_idx)::text AS index_type, email_version",
     )->sole();
@@ -86,7 +86,7 @@ it('applies the authoritative schema and preserves original, lookup and delivery
 });
 
 it('reserves every accepted pair and keeps duplicate and rolled-back writes neutral', function (): void {
-    $original = $this->repository->create(sealedEmailUser($this->tenant->id), 'original@secpal.app', $this->versions);
+    $original = $this->repository->create(sealedEmailUser(), 'original@secpal.app', $this->versions);
     $this->registry->activate($this->registry->stage(Purpose::UserEmailLookup));
     $versions = new GlobalEmailLookupVersions(2, [1, 2]);
     $operation = (string) Str::uuid();
@@ -94,23 +94,23 @@ it('reserves every accepted pair and keeps duplicate and rolled-back writes neut
     $this->repository->reserve($operation, 'pending@secpal.app', $versions);
 
     expect($this->repository->findUserId('original@secpal.app', $versions))->toBe($original)
-        ->and(fn () => $this->repository->create(sealedEmailUser($this->tenant->id), 'ORIGINAL@secpal.app', $versions))
+        ->and(fn () => $this->repository->create(sealedEmailUser(), 'ORIGINAL@secpal.app', $versions))
         ->toThrow(GlobalIdentityKeyException::class, 'Global email address unavailable.')
-        ->and(fn () => $this->repository->create(sealedEmailUser($this->tenant->id), 'pending@secpal.app', $versions))
+        ->and(fn () => $this->repository->create(sealedEmailUser(), 'pending@secpal.app', $versions))
         ->toThrow(GlobalIdentityKeyException::class, 'Global email address unavailable.');
 
     expect(fn () => DB::transaction(function () use ($operation, $versions): void {
-        $this->repository->create(sealedEmailUser($this->tenant->id), 'Pending@secpal.app', $versions, $operation);
+        $this->repository->create(sealedEmailUser(), 'Pending@secpal.app', $versions, $operation);
         throw new RuntimeException('Synthetic rollback.');
     }))->toThrow(RuntimeException::class, 'Synthetic rollback.');
     expect($this->repository->findUserId('pending@secpal.app', $versions))->toBeNull();
-    $winner = $this->repository->create(sealedEmailUser($this->tenant->id), 'pending@secpal.app', $versions, $operation);
+    $winner = $this->repository->create(sealedEmailUser(), 'pending@secpal.app', $versions, $operation);
     expect($this->repository->findUserId('Pending@secpal.app', $versions))->toBe($winner);
 });
 
 it('rejects stale delivery and authenticated envelopes moved to a different user', function (): void {
-    $first = $this->repository->create(sealedEmailUser($this->tenant->id), 'source@secpal.app', $this->versions);
-    $second = $this->repository->create(sealedEmailUser($this->tenant->id), 'target@secpal.app', $this->versions);
+    $first = $this->repository->create(sealedEmailUser(), 'source@secpal.app', $this->versions);
+    $second = $this->repository->create(sealedEmailUser(), 'target@secpal.app', $this->versions);
     DB::table('users')->where('id', $second)->update([
         'email_enc' => DB::table('users')->where('id', $first)->value('email_enc'),
     ]);
@@ -126,7 +126,7 @@ it('rejects stale delivery and authenticated envelopes moved to a different user
 });
 
 it('retains exact historical encryption and atomically activates a reserved address', function (): void {
-    $userId = $this->repository->create(sealedEmailUser($this->tenant->id), 'source@secpal.app', $this->versions);
+    $userId = $this->repository->create(sealedEmailUser(), 'source@secpal.app', $this->versions);
     $this->registry->activate($this->registry->stage(Purpose::EmailEncryption));
     $operation = (string) Str::uuid();
     $this->repository->reserve($operation, 'next@secpal.app', $this->versions);
@@ -148,7 +148,7 @@ it('retains exact historical encryption and atomically activates a reserved addr
 });
 
 it('rejects stale write policies with bounded indexed version seeks', function (): void {
-    $this->repository->create(sealedEmailUser($this->tenant->id), 'source@secpal.app', $this->versions);
+    $this->repository->create(sealedEmailUser(), 'source@secpal.app', $this->versions);
     $this->registry->activate($this->registry->stage(Purpose::UserEmailLookup));
     $operation = (string) Str::uuid();
     expect(fn () => $this->repository->reserve($operation, 'new@secpal.app', new GlobalEmailLookupVersions(2, [2])))

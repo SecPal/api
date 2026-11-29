@@ -14,7 +14,7 @@ use Illuminate\Http\Resources\Json\JsonResource;
  *
  * Transforms Customer model data for API responses.
  * Conditionally includes sensitive fields (notes) based on authorization.
- * Includes relationships when loaded: sites, assignments.
+ * Includes authorized relationships when loaded.
  *
  * @see SecPal/api#313 Customer CRUD API endpoints
  *
@@ -22,6 +22,12 @@ use Illuminate\Http\Resources\Json\JsonResource;
  */
 class CustomerResource extends JsonResource
 {
+    /** @param list<SiteResource>|null $sites */
+    public function __construct(mixed $resource, private readonly ?array $sites = null)
+    {
+        parent::__construct($resource);
+    }
+
     /**
      * Transform the resource into an array.
      *
@@ -31,7 +37,6 @@ class CustomerResource extends JsonResource
     {
         return [
             'id' => $this->id,
-            'legal_entity_id' => $this->legal_entity_id,
             'customer_number' => $this->customer_number,
             'name' => $this->name,
             'vat_id' => $this->vat_id,
@@ -40,8 +45,7 @@ class CustomerResource extends JsonResource
 
             // Relationships
             'sites_count' => $this->whenCounted('sites'),
-            'sites' => SiteResource::collection($this->whenLoaded('sites')),
-            'assignments' => CustomerAssignmentResource::collection($this->whenLoaded('assignments')),
+            'sites' => $this->when($this->sites !== null, $this->sites),
             'customer_establishments' => CustomerEstablishmentResource::collection(
                 $this->whenLoaded('customerEstablishments'),
             ),

@@ -294,17 +294,40 @@ settle_scheduled_work
 operation='runtime-postgres-role-privileges'
 run_api php artisan tinker --execute='throw_unless(DB::scalar("SELECT NOT rolsuper AND NOT rolcreatedb FROM pg_roles WHERE rolname = current_user") === true);' >/dev/null
 # A real Sanctum token is captured locally; it is never printed in CI logs.
-operation='auth-token-fixture'
+operation='identity-and-evidence-fixtures'
 # shellcheck disable=SC2016 # PHP variables must remain literal.
-token_output=$(run_api php artisan tinker --execute='$tenant = \App\Models\Tenant::firstOrFail(); $user = app(\App\Services\GlobalIdentity\GlobalIdentityAccounts::class)->create((new \App\Models\User)->forceFill(["tenant_id" => $tenant->id, "name" => "Container smoke", "email_verified_at" => now(), "password" => bin2hex(random_bytes(32))]), "container-smoke@secpal.dev"); echo "SMOKE-TOKEN:".$user->issueApiToken("container-smoke")->plainTextToken;')
-smoke_token=$(printf '%s\n' "$token_output" | sed -n 's/^SMOKE-TOKEN://p')
+fixture_output=$(run_api php artisan tinker --execute='
+    $tenant = \App\Models\Tenant::firstOrFail();
+    $account = (new \App\Models\User)->forceFill([
+        "name" => "Container smoke", "email_verified_at" => now(), "password" => bin2hex(random_bytes(32)),
+    ]);
+    $user = app(\App\Services\GlobalIdentity\GlobalIdentityAccounts::class)->create($account, "container-smoke@secpal.dev");
+    $membership = app(\App\Services\TenantMembershipService::class)->link($tenant->id, $user->id, null);
+    $classification = \App\Services\PersonnelEvidence\EvidenceClassification::Agreement;
+    $scope = \App\Services\Access\AccessScope::tenant();
+    $repository = app(\App\Repositories\AccessAssignmentRepository::class);
+    DB::transaction(static function () use ($classification, $scope, $repository, $membership): void {
+        foreach ([\App\Services\PersonnelEvidence\EvidenceAction::Create, \App\Services\PersonnelEvidence\EvidenceAction::Retention,
+            \App\Services\PersonnelEvidence\EvidenceAction::Metadata, \App\Services\PersonnelEvidence\EvidenceAction::Download] as $action) {
+            $repository->issue($membership, null, \App\Services\Access\AccessAssignmentInput::permission(
+                $classification->permission($action), [$scope], now()->toImmutable()->subMinute(), null,
+            ), []);
+        }
+    });
+    $employee = \App\Models\Employee::withoutEvents(fn () => \App\Models\Employee::forceCreate([
+        "tenant_id" => $tenant->id, "employee_number" => "CONTAINER-SMOKE", "first_name" => "Container",
+        "last_name" => "Smoke", "contract_type" => "full_time", "status" => "pre_contract",
+    ]));
+    $credential = app(\App\Services\MembershipContext\CredentialMembershipService::class)->issueToken($user, "container-smoke");
+    echo "SMOKE-TOKEN:", $credential["token"], PHP_EOL, "SMOKE-EMPLOYEE:", $employee->id, PHP_EOL;
+    echo "SMOKE-RETENTION-VERSION:", \App\Services\PersonnelEvidence\RetentionRule::VERSION, PHP_EOL;
+')
+smoke_token=$(printf '%s\n' "$fixture_output" | sed -n 's/^SMOKE-TOKEN://p')
+smoke_employee=$(printf '%s\n' "$fixture_output" | sed -n 's/^SMOKE-EMPLOYEE://p')
+smoke_retention_version=$(printf '%s\n' "$fixture_output" | sed -n 's/^SMOKE-RETENTION-VERSION://p')
 test -n "$smoke_token"
-# Seed only disposable smoke data; use real application permissions and encryption.
-operation='employee-upload-fixture'
-# shellcheck disable=SC2016 # PHP variables must remain literal.
-employee_output=$(run_api php artisan tinker --execute='$tenant = \App\Models\Tenant::firstOrFail(); $user = app(\App\Services\GlobalIdentity\GlobalIdentityAccounts::class)->find("CONTAINER-SMOKE@SECPAL.DEV"); throw_unless($user instanceof \App\Models\User); $registrar = app(\Spatie\Permission\PermissionRegistrar::class); $registrar->setPermissionsTeamId($tenant->id); foreach (["employee_document.read", "employee_document.write"] as $permission) { $user->givePermissionTo(\App\Models\Permission::findOrCreate($permission, "sanctum")); } $registrar->forgetCachedPermissions(); $legal = \App\Models\LegalEntity::forceCreate(["tenant_id" => $tenant->id, "name" => "Container smoke"]); $site = \App\Models\Establishment::forceCreate(["tenant_id" => $tenant->id, "legal_entity_id" => $legal->id, "name" => "Container smoke"]); $employee = \App\Models\Employee::withoutEvents(fn () => \App\Models\Employee::forceCreate(["tenant_id" => $tenant->id, "legal_entity_id" => $legal->id, "establishment_id" => $site->id, "employee_number" => "CONTAINER-SMOKE", "first_name" => "Container", "last_name" => "Smoke", "contract_type" => "full_time", "status" => "applicant"])); echo "SMOKE-EMPLOYEE:".$employee->id;')
-smoke_employee=$(printf '%s\n' "$employee_output" | sed -n 's/^SMOKE-EMPLOYEE://p')
 test -n "$smoke_employee"
+test -n "$smoke_retention_version"
 operation='activity-hash-fixture'
 run_api php artisan tinker --execute='\App\Models\Activity::create(["tenant_id" => \App\Models\Tenant::firstOrFail()->id, "log_name" => "system", "description" => "container queue smoke", "properties" => []]);' >/dev/null
 operation='hash-chain-worker-drain'
@@ -412,21 +435,30 @@ podman exec "$client" php -r '
     requireSmoke($file !== false, "document-upload-fixture-file");
     try {
         requireSmoke(@file_put_contents($file, $pdf) === strlen($pdf), "document-upload-fixture-write");
-        $path = "/v1/employees/".$argv[3]."/documents";
+        $path = "/v1/employees/".$argv[3]."/personnel-evidence";
         $upload = curl_init($argv[1].$path);
         curl_setopt_array($upload, [
             CURLOPT_POST => true, CURLOPT_RETURNTRANSFER => true, CURLOPT_TIMEOUT => 15,
             CURLOPT_HTTPHEADER => ["Accept: application/json", "Authorization: Bearer ".$argv[2]],
             CURLOPT_POSTFIELDS => ["file" => new CURLFile($file, "application/pdf", "runtime.pdf"),
-                "title" => "Container smoke", "document_type" => "contract", "visible_to_employee" => "1"],
+                "title" => "Container smoke", "classification" => "agreement",
+                "approvals" => json_encode([[
+                    "rule" => "redundant_material", "rule_version" => $argv[4], "legal_basis" => "GDPR Art. 6(1)(b)",
+                    "applicability_reference" => "00000000-0000-4000-8000-000000000002",
+                    "source_reviewed_on" => gmdate("Y-m-d"), "review_due_at" => gmdate("Y-m-d\\TH:i:s\\Z", time() + 86400),
+                ]], JSON_THROW_ON_ERROR)],
         ]);
         $body = curl_exec($upload);
         $status = curl_getinfo($upload, CURLINFO_RESPONSE_CODE);
         curl_close($upload);
         requireSmoke($status === 201, "multipart-upload");
-        $document = is_string($body) ? (json_decode($body, true)["data"] ?? null) : null;
-        requireSmoke(is_array($document) && isset($document["id"], $document["file_size"]), "document-response-shape");
-        requireSmoke(!isset($document["file_path"]) && $document["file_size"] === strlen($pdf), "private-document-metadata");
+        $document = is_string($body) ? json_decode($body, true) : null;
+        requireSmoke(is_array($document) && array_keys($document) === ["id"], "document-response-shape");
+        [$status, $body, $headers] = probe($path, headers: ["Authorization: Bearer ".$argv[2]]);
+        $metadata = json_decode($body, true);
+        requireSmoke($status === 200 && str_contains($headers, "cache-control: no-store")
+            && is_array($metadata) && count($metadata) === 1 && ($metadata[0]["id"] ?? null) === $document["id"]
+            && array_keys($metadata[0]) === ["id", "classification", "title", "file_name"], "private-document-metadata");
         $download = $path."/".$document["id"]."/download";
         [$status] = probe($download);
         requireSmoke($status === 401, "anonymous-document-download");
@@ -446,7 +478,7 @@ podman exec "$client" php -r '
     } finally {
         unlink($file);
     }
-' "http://${api}:8080" "$smoke_token" "$smoke_employee"
+' "http://${api}:8080" "$smoke_token" "$smoke_employee" "$smoke_retention_version"
 operation='host-socket-ownership'
 test "$(stat -c '%u:%g' "$socket_dir")" = "$(id -u):$(id -g)"
 operation='fpm-socket-ownership'
@@ -478,8 +510,8 @@ exit(1);
 ' "http://${api}:8080/health/live"
 log_marker="container-log-probe-${suffix}"
 email_domain=secpal.app
-operation='http-onboarding-query-redaction-probe'
-assert_http "/v1/onboarding/validate-token?token=${log_marker}&email=${log_marker}%40${email_domain}" 422
+operation='http-invitation-query-redaction-probe'
+assert_http "/v1/auth/invitations/00000000-0000-4000-8000-000000000001/register?token=${log_marker}&email=${log_marker}%40${email_domain}" 422 '' '{}'
 operation='http-verification-body-redaction-probe'
 assert_http '/v1/auth/email/verifications/00000000-0000-4000-8000-000000000001/consume' 409 \
     'IDENTITY_OPERATION_UNAVAILABLE' "{\"token\":\"${log_marker}\"}"

@@ -8,8 +8,6 @@
 declare(strict_types=1);
 
 use App\Models\Activity;
-use App\Models\Employee;
-use App\Models\OrganizationalUnit;
 use App\Models\Tenant;
 use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
@@ -26,7 +24,7 @@ beforeEach(function () {
     // Create tenant for tests
     Queue::fake([App\Jobs\SubmitMerkleRootToOpenTimestamp::class]);
     $this->tenant = Tenant::factory()->create();
-    $this->user = User::factory()->create(['tenant_id' => $this->tenant->id]);
+    $this->user = User::factory()->create();
 });
 
 // ============================================================================
@@ -96,8 +94,6 @@ test('hash chain is deterministic', function () {
         'causer_type' => $log->causer_type,
         'causer_id' => $log->causer_id,
         'causer_employee_id' => $log->causer_employee_id,
-        'causer_employee_organizational_unit_id' => $log->causer_employee_organizational_unit_id,
-        'causer_employee_management_level' => $log->causer_employee_management_level,
         'event' => $log->event,
         'attribute_changes' => $log->attribute_changes,
         'properties' => $log->properties,
@@ -111,7 +107,7 @@ test('hash chain is deterministic', function () {
 
 test('hash chain respects tenant isolation', function () {
     $tenant2 = Tenant::factory()->create();
-    $user2 = User::factory()->create(['tenant_id' => $tenant2->id]);
+    $user2 = User::factory()->create();
 
     // Create log for tenant 1
     $this->actingAs($this->user);
@@ -142,15 +138,11 @@ test('hash chain respects tenant isolation', function () {
 // Auto-Injection Tests
 // ============================================================================
 
-test('tenant id auto-injected from authenticated user', function () {
+test('the global identity alone supplies no Tenant to an activity', function (): void {
     $this->actingAs($this->user);
-
-    $log = Activity::create([
-        'log_name' => 'default',
-        'description' => 'Test log',
-    ]);
-
-    expect($log->tenant_id)->toBe($this->tenant->id);
+    expect(fn () => DB::transaction(fn () => Activity::create([
+        'log_name' => 'default', 'description' => 'Global account activity',
+    ])))->toThrow(Illuminate\Database\QueryException::class, '23502');
 });
 
 test('ip address auto-captured from request', function () {
@@ -177,55 +169,16 @@ test('user agent auto-captured from request', function () {
     expect($log->user_agent)->not->toBeNull();
 });
 
-test('causer employee OU context is not inferred without a domain entitlement mapping', function (): void {
-    $orgUnit = OrganizationalUnit::factory()->create([
-        'tenant_id' => $this->tenant->id,
-    ]);
-
-    $employee = Employee::factory()
-        ->for($this->tenant, 'tenant')
-        ->create([
-            'user_id' => $this->user->id,
-            'management_level' => 3,
-        ]);
-
+test('verifyChain fails when the recorded causer Employee is tampered', function () {
     $this->actingAs($this->user);
 
     $log = Activity::create([
         'tenant_id' => $this->tenant->id,
-        'organizational_unit_id' => $orgUnit->id,
-        'log_name' => 'scope_changes',
-        'description' => 'Scoped activity',
-        'causer_type' => User::class,
-        'causer_id' => $this->user->id,
-        'properties' => ['existing' => 'value'],
-    ]);
-
-    $log->refresh();
-
-    expect($log->causer_employee_id)->toBeNull()
-        ->and($log->causer_employee_organizational_unit_id)->toBeNull()
-        ->and($log->causer_employee_management_level)->toBeNull()
-        ->and($log->properties->toArray())->toBe(['existing' => 'value']);
-});
-
-test('verifyChain fails when preserved causer scope context is tampered', function () {
-    $orgUnit = OrganizationalUnit::factory()->create([
-        'tenant_id' => $this->tenant->id,
-    ]);
-
-    $this->actingAs($this->user);
-
-    $log = Activity::create([
-        'tenant_id' => $this->tenant->id,
-        'organizational_unit_id' => $orgUnit->id,
         'log_name' => 'scope_changes',
         'description' => 'Scoped activity',
         'causer_type' => User::class,
         'causer_id' => $this->user->id,
         'causer_employee_id' => fake()->uuid(),
-        'causer_employee_organizational_unit_id' => $orgUnit->id,
-        'causer_employee_management_level' => 3,
     ]);
 
     $log->refresh();
@@ -234,9 +187,7 @@ test('verifyChain fails when preserved causer scope context is tampered', functi
 
     DB::table('activity_log')
         ->where('id', $log->id)
-        ->update([
-            'causer_employee_management_level' => 99,
-        ]);
+        ->update(['causer_employee_id' => (string) Illuminate\Support\Str::uuid7()]);
 
     expect($log->fresh()?->verifyChain())->toBeFalse();
 });
@@ -258,8 +209,6 @@ test('verifyChain rejects legacy hashes without preserved causer snapshot fields
         ->where('id', $log->id)
         ->update([
             'causer_employee_id' => null,
-            'causer_employee_organizational_unit_id' => null,
-            'causer_employee_management_level' => null,
             'event_hash' => hash('sha256', ($log->previous_hash ?? '').json_encode([
                 'tenant_id' => $log->tenant_id,
                 'log_name' => $log->log_name,
@@ -637,123 +586,6 @@ test('opentimestamp verification works with valid proof', function () {
 
     expect($log->verifyOpenTimestamp())->toBeTrue();
 });
-
-// ============================================================================
-// Organizational Unit Validation Tests (Issue #402)
-// ============================================================================
-
-test('accepts valid organizational_unit_id from same tenant', function () {
-    $orgUnit = OrganizationalUnit::factory()->create([
-        'tenant_id' => $this->tenant->id,
-    ]);
-
-    $this->actingAs($this->user);
-
-    $log = Activity::create([
-        'tenant_id' => $this->tenant->id,
-        'organizational_unit_id' => $orgUnit->id,
-        'log_name' => 'default',
-        'description' => 'Test log with valid OU',
-    ]);
-
-    expect($log->organizational_unit_id)->toBe($orgUnit->id);
-})->group('security', 'issue-402');
-
-test('accepts a soft-deleted organizational_unit_id from the same tenant', function () {
-    $orgUnit = OrganizationalUnit::factory()->create([
-        'tenant_id' => $this->tenant->id,
-    ]);
-    $orgUnit->delete();
-    $this->assertSoftDeleted('organizational_units', ['id' => $orgUnit->id]);
-
-    $this->actingAs($this->user);
-
-    $log = Activity::create([
-        'tenant_id' => $this->tenant->id,
-        'organizational_unit_id' => $orgUnit->id,
-        'log_name' => 'default',
-        'description' => 'Test log with deleted OU',
-    ]);
-
-    expect($log->organizational_unit_id)->toBe($orgUnit->id);
-})->group('security', 'issue-1268');
-
-test('throws exception when organizational_unit_id belongs to different tenant', function () {
-    $otherTenant = Tenant::factory()->create();
-    $otherOrgUnit = OrganizationalUnit::factory()->create([
-        'tenant_id' => $otherTenant->id,
-    ]);
-
-    $this->actingAs($this->user);
-
-    try {
-        Activity::create([
-            'tenant_id' => $this->tenant->id,
-            'organizational_unit_id' => $otherOrgUnit->id,
-            'log_name' => 'default',
-            'description' => 'Test log with cross-tenant OU',
-        ]);
-        $this->fail('Expected InvalidArgumentException was not thrown');
-    } catch (InvalidArgumentException $e) {
-        expect($e->getMessage())->toMatch(
-            "/Organizational unit '.*' belongs to tenant '.*' but activity log belongs to tenant '.*'/"
-        );
-        // Verify specific IDs are in the message
-        expect($e->getMessage())->toContain($otherOrgUnit->id)
-            ->toContain($otherTenant->id)
-            ->toContain($this->tenant->id);
-    }
-})->group('security', 'issue-402');
-
-test('throws exception when a soft-deleted organizational_unit_id belongs to different tenant', function () {
-    $otherTenant = Tenant::factory()->create();
-    $otherOrgUnit = OrganizationalUnit::factory()->create([
-        'tenant_id' => $otherTenant->id,
-    ]);
-    $otherOrgUnit->delete();
-    $this->assertSoftDeleted('organizational_units', ['id' => $otherOrgUnit->id]);
-
-    $this->actingAs($this->user);
-
-    expect(fn () => Activity::create([
-        'tenant_id' => $this->tenant->id,
-        'organizational_unit_id' => $otherOrgUnit->id,
-        'log_name' => 'default',
-        'description' => 'Test log with deleted cross-tenant OU',
-    ]))->toThrow(
-        InvalidArgumentException::class,
-        "Organizational unit '{$otherOrgUnit->id}' belongs to tenant '{$otherTenant->id}' but activity log belongs to tenant '{$this->tenant->id}'"
-    );
-})->group('security', 'issue-1268');
-
-test('throws exception when organizational_unit_id does not exist', function () {
-    $this->actingAs($this->user);
-
-    $nonExistentOuId = Illuminate\Support\Str::uuid()->toString();
-
-    expect(fn () => Activity::create([
-        'tenant_id' => $this->tenant->id,
-        'organizational_unit_id' => $nonExistentOuId,
-        'log_name' => 'default',
-        'description' => 'Test log with invalid OU',
-    ]))->toThrow(
-        InvalidArgumentException::class,
-        "Organizational unit '{$nonExistentOuId}' does not exist"
-    );
-})->group('security', 'issue-402');
-
-test('accepts null organizational_unit_id', function () {
-    $this->actingAs($this->user);
-
-    $log = Activity::create([
-        'tenant_id' => $this->tenant->id,
-        'organizational_unit_id' => null,
-        'log_name' => 'default',
-        'description' => 'Test log without OU',
-    ]);
-
-    expect($log->organizational_unit_id)->toBeNull();
-})->group('security', 'issue-402');
 
 // ============================================================================
 // Hash Chain Race Condition Tests (Issue #402)

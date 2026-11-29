@@ -17,6 +17,17 @@ uses(RefreshDatabase::class);
 
 it('constrains every tenant column to a functional tenant in the clean schema', function (): void {
     $unowned = DB::select(<<<'SQL'
+        WITH RECURSIVE anchored(relation_id, column_number) AS (
+            SELECT id.attrelid, id.attnum
+            FROM pg_attribute AS id
+            WHERE id.attrelid = to_regclass('tenants') AND id.attname = 'id'
+            UNION
+            SELECT ownership.conrelid, columns.local_column
+            FROM anchored
+            JOIN pg_constraint AS ownership ON ownership.confrelid = anchored.relation_id AND ownership.contype = 'f'
+            CROSS JOIN LATERAL unnest(ownership.confkey, ownership.conkey) AS columns(referenced_column, local_column)
+            WHERE columns.referenced_column = anchored.column_number
+        )
         SELECT relation.relname AS table_name
         FROM pg_attribute AS column_definition
         JOIN pg_class AS relation ON relation.oid = column_definition.attrelid
@@ -26,18 +37,13 @@ it('constrains every tenant column to a functional tenant in the clean schema', 
           AND column_definition.attname = 'tenant_id'
           AND NOT column_definition.attisdropped
           AND NOT EXISTS (
-              SELECT 1
-              FROM pg_constraint AS ownership
-              WHERE ownership.conrelid = relation.oid
-                AND ownership.contype = 'f'
-                AND ownership.conkey = ARRAY[column_definition.attnum]
-                AND ownership.confrelid = to_regclass('tenants')
-                AND ownership.confdeltype = 'r'
+              SELECT 1 FROM anchored
+              WHERE anchored.relation_id = relation.oid AND anchored.column_number = column_definition.attnum
           )
         ORDER BY relation.relname
         SQL);
 
-    expect($unowned)->toBeEmpty();
+    expect(array_column($unowned, 'table_name'))->toBe([]);
 });
 
 it('seeds one tenant with its separately identified key and uses it for retained rows', function (): void {
@@ -48,9 +54,9 @@ it('seeds one tenant with its separately identified key and uses it for retained
     $key = TenantKey::sole();
     expect($key->id)->toBeString()
         ->and($key->tenant_id)->toBe($tenant->id)
-        ->and($tenant->key->is($key))->toBeTrue()
-        ->and($tenant->users()->count())->toBeGreaterThan(0);
-    expect(DB::table('organizational_units')->distinct()->pluck('tenant_id')->all())->toBe([$tenant->id]);
+        ->and($tenant->key->is($key))->toBeTrue();
+    $this->assertDatabaseCount('users', 0);
+    $this->assertDatabaseCount('tenant_memberships', 0);
     expect(fn () => DB::transaction(fn () => $tenant->delete()))->toThrow(QueryException::class, '23001');
     expect(fn () => DB::transaction(fn () => TenantKey::factory()->for($tenant)->create()))
         ->toThrow(QueryException::class, '23505');

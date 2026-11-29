@@ -8,20 +8,18 @@ declare(strict_types=1);
 use App\Models\Activity;
 use App\Models\Contract;
 use App\Models\Customer;
-use App\Models\CustomerAssignment;
-use App\Models\Permission;
 use App\Models\ServiceBooking;
 use App\Models\Tenant;
 use App\Models\TenantKey;
 use App\Models\User;
+use App\Services\Access\AccessScope;
 use App\Services\ContractAuditRecorder;
+use App\Services\TenantMembershipService;
 use Illuminate\Foundation\Testing\RefreshDatabase;
-use Illuminate\Support\Facades\Artisan;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Route;
 use Illuminate\Support\Str;
 use Mockery\MockInterface;
-use Spatie\Permission\Models\Role;
-use Spatie\Permission\PermissionRegistrar;
 
 uses(RefreshDatabase::class)->group('serial');
 
@@ -30,13 +28,13 @@ beforeEach(function (): void {
     TenantKey::setKekPath(getTestKekPath());
     TenantKey::generateKek();
     $this->tenant = Tenant::factory()->create();
-    $this->actor = User::factory()->create(['tenant_id' => $this->tenant->id]);
-    $this->token = $this->actor->createToken('contract-api')->plainTextToken;
-    Artisan::call('db:seed', ['--class' => 'RolesAndPermissionsSeeder']);
+    $this->actor = User::factory()->create();
+    $this->membership = app(TenantMembershipService::class)->link($this->tenant->id, $this->actor->id, null);
+    grantTenantTestPermission($this->membership, 'access_assignments.read');
+    $this->token = issueTenantTestToken($this->actor);
 });
 
 afterEach(function (): void {
-    app(PermissionRegistrar::class)->setPermissionsTeamId(null);
     cleanupTestKekFile();
     TenantKey::setKekPath(null);
 });
@@ -44,13 +42,13 @@ afterEach(function (): void {
 function grantContractApiPermissions(object $test, string ...$abilities): void
 {
     foreach ($abilities as $ability) {
-        givePermissionWithTenant($test->actor, $test->tenant->id, $ability);
+        grantTenantTestPermission($test->membership, $ability);
     }
 }
 
 function visibleContractCustomer(object $test): Customer
 {
-    givePermissionWithTenant($test->actor, $test->tenant->id, 'customers.read');
+    grantTenantTestPermission($test->membership, 'customers.read');
 
     return Customer::factory()->create(['tenant_id' => $test->tenant->id]);
 }
@@ -88,11 +86,11 @@ test('the API exposes exactly the five accepted Contract operations', function (
 });
 
 test('the permission catalog contains only accepted Contract capabilities and grants none to predefined roles', function (): void {
-    expect(Permission::query()->where('name', 'like', 'contracts.%')->orderBy('name')->pluck('name')->all())
+    expect(DB::table('access_permissions')->where('code', 'like', 'contracts.%')->orderBy('code')->pluck('code')->all())
         ->toBe(['contracts.create', 'contracts.read', 'contracts.retire', 'contracts.update'])
-        ->and(Permission::query()->where('name', 'contracts.delete')->exists())->toBeFalse()
-        ->and(Permission::query()->where('name', 'like', 'contracts:%')->exists())->toBeFalse()
-        ->and(Role::query()->whereHas('permissions', fn ($query) => $query->where('name', 'like', 'contracts.%'))->exists())
+        ->and(DB::table('access_permissions')->where('code', 'contracts.delete')->exists())->toBeFalse()
+        ->and(DB::table('access_permissions')->where('code', 'like', 'contracts:%')->exists())->toBeFalse()
+        ->and(DB::table('access_role_permissions')->where('permission', 'like', 'contracts.%')->exists())
         ->toBeFalse();
 });
 
@@ -180,14 +178,10 @@ test('create derives server state and returns the exact public representation', 
     ]);
 });
 
-test('create accepts Customer visibility through direct assignment without customers.read', function (): void {
+test('create accepts explicit Customer visibility scoped to that Customer', function (): void {
     grantContractApiPermissions($this, 'contracts.create');
     $customer = Customer::factory()->create(['tenant_id' => $this->tenant->id]);
-    CustomerAssignment::factory()->active()->create([
-        'tenant_id' => $this->tenant->id,
-        'customer_id' => $customer->id,
-        'user_id' => $this->actor->id,
-    ]);
+    grantTenantTestPermission($this->membership, 'customers.read', AccessScope::customer($customer->id));
 
     $this->withToken($this->token)->postJson('/v1/contracts', validContractPayload($customer))
         ->assertCreated();

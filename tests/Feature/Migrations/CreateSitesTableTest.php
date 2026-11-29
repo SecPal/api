@@ -5,8 +5,8 @@
 
 declare(strict_types=1);
 
-use App\Models\CustomerEstablishment;
-use App\Models\Site;
+use App\Models\Organization\CustomerEstablishment;
+use App\Models\Organization\Site;
 use App\Models\TenantKey;
 use Illuminate\Database\QueryException;
 use Illuminate\Foundation\Testing\RefreshDatabase;
@@ -27,7 +27,7 @@ afterEach(function (): void {
 
 test('sites stores required domain assignments without an OU column', function (): void {
     expect(Schema::hasColumns('sites', [
-        'id', 'tenant_id', 'customer_id', 'legal_entity_id', 'establishment_id',
+        'id', 'tenant_id', 'customer_id', 'establishment_id',
         'site_number', 'name', 'type', 'address', 'contact_enc', 'access_instructions_enc',
         'notes_enc', 'metadata_enc', 'is_active', 'valid_from', 'valid_until',
         'created_at', 'updated_at', 'deleted_at',
@@ -51,7 +51,6 @@ test('site number remains unique per tenant', function (): void {
     Site::factory()->create([
         'tenant_id' => $site->tenant_id,
         'customer_id' => $site->customer_id,
-        'legal_entity_id' => $site->legal_entity_id,
         'establishment_id' => $site->establishment_id,
         'site_number' => 'OBJ-UNIQUE',
     ]);

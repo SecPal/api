@@ -11,7 +11,6 @@ use App\Http\Routes\MembershipContextRoutes;
 use App\Models\Activity;
 use App\Models\Employee;
 use App\Models\EmployeeDocument;
-use App\Models\Permission;
 use App\Models\Tenant;
 use App\Models\TenantKey;
 use App\Models\TenantMembership;
@@ -24,10 +23,8 @@ use App\Services\Access\AccessAssignmentService;
 use App\Services\Access\AccessGrantBasis;
 use App\Services\Access\AccessPermissionCatalog;
 use App\Services\Access\AccessScope;
-use App\Services\CustomerSiteSchema;
 use App\Services\EmploymentSchema;
 use App\Services\EmploymentService;
-use App\Services\EstablishmentSchema;
 use App\Services\EstablishmentService;
 use App\Services\MembershipContext\CredentialMembershipService;
 use App\Services\MembershipContext\MembershipContextSchema;
@@ -36,6 +33,7 @@ use App\Services\MembershipContext\MembershipPreference;
 use App\Services\MembershipContext\MembershipRequestAuthorization;
 use App\Services\MembershipContext\MembershipUnavailable;
 use App\Services\MembershipContext\ProtectedWorkAuthorization;
+use App\Services\PersonnelEvidence\PersonnelEvidenceSchema;
 use App\Services\TenantMembershipSchema;
 use App\Services\TenantMembershipService;
 use Carbon\CarbonImmutable;
@@ -45,14 +43,13 @@ use Illuminate\Database\DeadlockException;
 use Illuminate\Database\Events\QueryExecuted;
 use Illuminate\Database\QueryException;
 use Illuminate\Http\Request;
-use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Route;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Str;
 use Laravel\Sanctum\PersonalAccessToken;
-use Spatie\Permission\PermissionRegistrar;
+use Tests\Support\ReviewedEmploymentEnd;
 
 uses()->group('serial');
 
@@ -62,7 +59,7 @@ beforeEach(function (): void {
     DB::statement('CREATE SCHEMA '.$this->schema);
     config(['database.connections.pgsql.search_path' => $this->schema]);
     DB::purge();
-    expect(Artisan::call('migrate', ['--force' => true]))->toBe(0)
+    expect(migrateBeforeTenantActivation())->toBe(0)
         ->and(DB::scalar('SELECT current_schema()'))->toBe($this->schema)
         ->and(Schema::hasTable('access_assignments'))->toBeFalse();
 
@@ -78,11 +75,9 @@ beforeEach(function (): void {
 
     // The target definitions consume the retained Tenant, Employee and User
     // tables in the isolated PostgreSQL schema.
-    DB::statement('DROP TABLE sites, customer_establishments, customers, establishments CASCADE');
-    app(EstablishmentSchema::class)->apply();
-    app(CustomerSiteSchema::class)->apply();
     app(EmploymentSchema::class)->apply();
     app(TenantMembershipSchema::class)->apply();
+    app(PersonnelEvidenceSchema::class)->apply();
     app(AccessAssignmentSchema::class)->apply();
     $this->app->bind(TenantMembershipGrantBasis::class, AccessGrantBasis::class);
 
@@ -146,7 +141,7 @@ it('provisions a named tenant and one initial invitation only with the exact dep
     ])->assertSuccessful();
     expect(Schema::hasColumn('global_identity_operations', 'delivery_enqueued'))->toBeFalse()
         ->and(Schema::hasColumn('global_identity_operations', 'delivery_recipient_email_version'))->toBeFalse();
-    $this->artisan('migrate', ['--force' => true])->assertSuccessful();
+    expect(migrateBeforeTenantActivation())->toBe(0);
     app(App\Services\Invitations\TenantInvitationSchema::class)->apply();
     $approval = (string) Str::uuid7();
     $command = ['--approval' => $approval, '--name' => 'Initial Security Tenant'];
@@ -307,7 +302,7 @@ it('keeps invitation HTTP responses neutral and binds acceptance to the actual a
         App\Services\GlobalIdentity\GlobalIdentityOperationSubject::class,
         App\Services\Invitations\TenantInvitationOperationSubject::class,
     );
-    Route::prefix('v1')->middleware('api')->withoutMiddleware(App\Http\Middleware\InjectTenantId::class)
+    Route::prefix('v1')->middleware('api')
         ->group(App\Http\Routes\TenantInvitationRoutes::register(...));
     Illuminate\Support\Facades\Queue::fake();
     $actor = $this->membership;
@@ -319,26 +314,27 @@ it('keeps invitation HTTP responses neutral and binds acceptance to the actual a
     $issuer = $credentials->issueToken($this->user, 'issuer')['token'];
     $recipient = $credentials->issueToken($this->secondUser, 'recipient')['token'];
     $grant = [
-        'permission' => 'employees.read',
-        'targets' => [['scope' => 'tenant']],
-        'valid_from' => $this->at->format('Y-m-d\TH:i:s.uP'),
+        'right' => ['kind' => 'permission', 'name' => 'employees.read'],
+        'scopes' => [['kind' => 'tenant']],
+        'valid_from' => $this->at->addSecond()->format('Y-m-d\TH:i:s\Z'),
+        'valid_until' => null,
     ];
     for ($attempt = 0; $attempt < 5; $attempt++) {
         Auth::forgetGuards();
-        $this->withToken($recipient)->postJson('/v1/invitations', ['recipient' => $this->secondUser->emailForDisplay(), 'grants' => [$grant]])
+        $this->withToken($recipient)->postJson('/v1/invitations', ['email' => $this->secondUser->emailForDisplay(), 'grants' => [$grant]])
             ->assertForbidden();
     }
     Auth::forgetGuards();
-    $this->withToken($issuer)->postJson('/v1/invitations', ['recipient' => $this->secondUser->emailForDisplay(), 'grants' => [$grant]])
-        ->assertAccepted()->assertJsonPath('message', 'Request accepted.')->assertJsonStructure(['message', 'invitation_id']);
+    $this->withToken($issuer)->postJson('/v1/invitations', ['email' => $this->secondUser->emailForDisplay(), 'grants' => [$grant]])
+        ->assertAccepted()->assertExactJson(['message' => 'Request accepted.']);
     Auth::forgetGuards();
-    $unregistered = $this->withToken($issuer)->postJson('/v1/invitations', ['recipient' => 'unregistered-invitation@secpal.dev', 'grants' => [$grant]])
-        ->assertAccepted()->assertJsonPath('message', 'Request accepted.')->assertJsonStructure(['message', 'invitation_id']);
-    $revokedId = $unregistered->json('invitation_id');
+    $this->withToken($issuer)->postJson('/v1/invitations', ['email' => 'unregistered-invitation@secpal.dev', 'grants' => [$grant]])
+        ->assertAccepted()->assertExactJson(['message' => 'Request accepted.']);
+    $revokedId = App\Models\GlobalIdentityOperation::query()->whereNull('user_id')->sole()->id;
     $revokedSource = App\Models\GlobalIdentityOperation::query()->findOrFail($revokedId);
     $revokedToken = app(App\Services\GlobalIdentity\GlobalIdentityOperationService::class)->openToken($revokedSource);
     Auth::forgetGuards();
-    $this->withToken($issuer)->deleteJson('/v1/invitations/'.$revokedId)->assertNoContent();
+    app(App\Services\Invitations\TenantInvitationService::class)->revoke($actor, $revokedId);
     expect(app(App\Services\Invitations\TenantInvitationService::class)->accept($revokedId, $revokedToken, null, null))->toBeFalse()
         ->and($revokedSource->fresh()->terminal_reason)->toBe('revoked');
 
@@ -361,7 +357,7 @@ it('keeps invitation HTTP responses neutral and binds acceptance to the actual a
     (new App\Jobs\DeliverGlobalIdentityOperation($operation->id))->handle(app(App\Services\GlobalIdentity\GlobalIdentityDeliveryWorker::class));
     expect($operation->refresh()->delivery_state->value)->toBe('delivered')->and($operation->delivery_token_enc)->toBeNull();
 
-    $path = '/v1/invitations/'.$operation->id.'/consume';
+    $path = '/v1/auth/invitations/'.$operation->id.'/accept';
     Auth::forgetGuards();
     $this->withToken($recipient)->postJson($path.'?token='.rawurlencode($token))->assertUnprocessable();
     Auth::forgetGuards();
@@ -374,14 +370,14 @@ it('keeps invitation HTTP responses neutral and binds acceptance to the actual a
         }
     });
     $this->withToken($issuer)->postJson($path, ['token' => $token])
-        ->assertConflict()->assertExactJson(['message' => 'Invitation is unavailable.']);
+        ->assertConflict()->assertExactJson(['message' => 'This operation is unavailable.', 'code' => 'IDENTITY_OPERATION_UNAVAILABLE']);
     $watchWrongAccount = false;
     expect($boundAccountLocked)->toBeFalse();
     Auth::forgetGuards();
     $this->withToken($recipient)->postJson($path, ['token' => $token])->assertNoContent();
     Auth::forgetGuards();
     $this->withToken($recipient)->postJson($path, ['token' => $token])
-        ->assertConflict()->assertExactJson(['message' => 'Invitation is unavailable.']);
+        ->assertConflict()->assertExactJson(['message' => 'This operation is unavailable.', 'code' => 'IDENTITY_OPERATION_UNAVAILABLE']);
     expect(DB::table('access_assignments')->where('membership_id', $this->recipient->id)->count())->toBe(1);
 
     DB::table('global_identity_working_keys')->where('purpose',
@@ -390,8 +386,8 @@ it('keeps invitation HTTP responses neutral and binds acceptance to the actual a
     $invitationCount = DB::table('tenant_invitations')->count();
     foreach ([$this->secondUser->emailForDisplay(), 'invitation-key-unavailable@secpal.dev'] as $address) {
         Auth::forgetGuards();
-        $this->withToken($issuer)->postJson('/v1/invitations', ['recipient' => $address, 'grants' => [$grant]])
-            ->assertConflict()->assertExactJson(['message' => 'Invitation is unavailable.']);
+        $this->withToken($issuer)->postJson('/v1/invitations', ['email' => $address, 'grants' => [$grant]])
+            ->assertStatus(500)->assertExactJson(['message' => 'Unable to process request.']);
     }
     expect(DB::table('tenant_invitations')->count())->toBe($invitationCount);
 });
@@ -630,7 +626,7 @@ it('rolls back all credentials and delivery state before retrying teardown with 
     $document = EmployeeDocument::factory()->contract()->create(['employee_id' => $employee->id, 'uploaded_by' => $user->id]);
     $employment = app(EmploymentService::class);
     $period = $employment->start($member->tenant_id, $employee->id, $this->at->subDay(), null, $document->id, ['contract_type' => 'full_time']);
-    $employment->end($member->tenant_id, $period->id, $this->at, $document->id);
+    ReviewedEmploymentEnd::prepare($period, $this->at)();
     $user->createTwoFactorAuth();
     $passkey = App\Models\PasskeyCredential::factory()->create(['user_id' => $user->id]);
     $token = $user->issueApiToken('rollback-identity')->accessToken;
@@ -763,8 +759,9 @@ it('retains a suspended account for agreed future rehire, then removes it after 
     $rehire = $this->at->addWeek();
     $rehireEnd = $rehire->addDay();
     $first = $employment->start($employee->tenant_id, $employee->id, $this->at, null, $evidence->id, $terms);
-    $employment->end($employee->tenant_id, $first->id, $firstEnd, $evidence->id);
+    ReviewedEmploymentEnd::prepare($first, $firstEnd)();
     $qualifiedFuture = $employment->start($employee->tenant_id, $employee->id, $rehire, $rehireEnd, $evidence->id, $terms);
+    ReviewedEmploymentEnd::prepare($qualifiedFuture, $rehireEnd)();
     $this->travelTo($firstEnd);
     expect($memberships->setSuspended($employee->tenant_id, $user->id, true)->state->value)->toBe('suspended')
         ->and(User::query()->whereKey($user->id)->exists())->toBeTrue()
@@ -1210,10 +1207,13 @@ it('suppresses unrelated request audit context for assignment events', function 
     $scope = AccessScope::tenant();
     accessFixtureAuthority($actor, [AccessPermissionCatalog::ASSIGN_PERMISSION, AccessPermissionCatalog::ASSIGN_SCOPE, 'employees.read'],
         $scope, $this->at, null);
-    request()->merge(['organizational_unit_id' => (string) Str::uuid7()]);
+    $untrusted = (string) Str::uuid7();
+    request()->merge(['establishment_id' => $untrusted, 'tenant_id' => $this->other->id]);
     $assignment = app(AccessAssignmentService::class)->grant($actor, $this->recipient,
         AccessAssignmentInput::permission('employees.read', [$scope], $this->at, null));
-    expect(DB::table('activity_log')->where('subject_id', $assignment->id)->sole()->organizational_unit_id)->toBeNull();
+    $audit = Activity::query()->where('subject_id', $assignment->id)->sole();
+    expect($audit->tenant_id)->toBe($actor->tenant_id)
+        ->and($audit->properties->all())->not->toHaveKey(Activity::ESTABLISHMENT_SCOPE_PROPERTY);
 });
 
 it('checks the current clock after locking concrete scope rows', function (): void {
@@ -1534,9 +1534,7 @@ it('publishes a new real browser session cookie when HTTP selection succeeds', f
     app(MembershipContextSchema::class)->apply();
     config(['session.driver' => 'database', 'session.lifetime' => 15, 'sanctum.stateful' => ['app.secpal.dev']]);
     app()->bind(Illuminate\Session\Middleware\StartSession::class, App\Http\Middleware\MembershipStartSession::class);
-    Route::prefix('v1')->middleware('api')
-        ->withoutMiddleware(App\Http\Middleware\InjectTenantId::class)
-        ->group(MembershipContextRoutes::register(...));
+    Route::prefix('v1')->middleware('api')->group(MembershipContextRoutes::register(...));
     $user = $this->user;
     $first = $this->membership;
     $second = app(TenantMembershipService::class)->link($this->other->id, $user->id, null);
@@ -2008,14 +2006,16 @@ it('attributes human events to the checked actor and preserves privileged visibi
     accessFixtureAuthority($actor, [AccessPermissionCatalog::ASSIGN_PERMISSION, AccessPermissionCatalog::ASSIGN_SCOPE, 'employees.read'],
         $scope, $this->at, null);
     $reader = User::factory()->create(['tenant_id' => $actor->tenant_id]);
-    app(PermissionRegistrar::class)->setPermissionsTeamId($actor->tenant_id);
-    $reader->givePermissionTo(Permission::findOrCreate('activity_log.read', 'sanctum'));
+    $readerMembership = app(TenantMembershipService::class)->link($actor->tenant_id, $reader->id, null);
+    accessFixtureAuthority($readerMembership, ['activity_log.read'], $scope, $this->at, null);
     $assignment = app(AccessAssignmentService::class)->grant($actor, $this->recipient,
         AccessAssignmentInput::permission('employees.read', [$scope], $this->at, null));
     $audit = Activity::query()->where('subject_id', $assignment->id)->sole();
     expect($audit->causer_id)->toBe($actor->user_id)
         ->and($audit->causer_type)->toBe(User::class)
-        ->and(app(ActivityPolicy::class)->view($reader, $audit))->toBeFalse();
+        ->and(app(ActivityPolicy::class)->visibleTo($readerMembership)->whereKey($audit->id)->exists())->toBeFalse();
+    accessFixtureAuthority($readerMembership, ['activity_log.read_system'], $scope, $this->at, null);
+    expect(app(ActivityPolicy::class)->visibleTo($readerMembership)->whereKey($audit->id)->exists())->toBeTrue();
 });
 
 it('rechecks delegation and natural expiry after loading revocation targets', function (bool $actorExpires): void {

@@ -40,7 +40,7 @@ afterEach(function (): void {
     DB::statement('DROP SCHEMA '.$this->schema.' CASCADE');
 });
 
-it('seeds encrypted identities after ordinary migrations and explicit bootstrap', function (): void {
+it('requires explicit account registration after migrations, key bootstrap and baseline seeding', function (): void {
     config(['address_data.import_on_setup' => false]);
     expect(Artisan::call('migrate', ['--force' => true]))->toBe(0);
     $directory = sys_get_temp_dir().'/secpal-seed-root-'.bin2hex(random_bytes(12));
@@ -54,7 +54,14 @@ it('seeds encrypted identities after ordinary migrations and explicit bootstrap'
         expect(Artisan::call('identity:bootstrap', ['root-id' => 'root', 'root-version' => '1', '--force' => true]))->toBe(0)
             ->and(Artisan::call('db:seed', ['--force' => true]))->toBe(0)
             ->and(Schema::hasColumn('users', 'email'))->toBeFalse()
-            ->and(DB::table('users')->whereNotNull('email_idx')->count())->toBeGreaterThan(0);
+            ->and(DB::table('users')->count())->toBe(0);
+
+        $email = 'explicit-registration@secpal.dev';
+        $user = User::factory()->create(['email' => $email]);
+        $stored = DB::table('users')->selectRaw('email_enc, octet_length(email_idx) AS index_bytes')->where('id', $user->id)->sole();
+        expect($user->emailForDisplay())->toBe($email)
+            ->and($stored->email_enc)->toBeString()->not->toBe($email)
+            ->and($stored->index_bytes)->toBe(32);
     } finally {
         TenantKey::setKekPath(null);
         (new Filesystem)->deleteDirectory($directory);

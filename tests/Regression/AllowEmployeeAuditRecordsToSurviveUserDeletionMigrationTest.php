@@ -30,12 +30,6 @@ test('employee audit history rollback on sqlite deletes null uploader rows befor
                 'employee_documents' => [
                     ['id' => 'document-kept', 'uploaded_by' => 'user-1'],
                 ],
-                'onboarding_submission_files' => [
-                    ['id' => 'file-kept', 'uploaded_by' => 'user-1'],
-                ],
-                'role_assignments_log' => [
-                    ['id' => 'role-kept', 'user_id' => 'user-1'],
-                ],
             ]);
     } finally {
         if (is_file($databasePath)) {
@@ -97,29 +91,11 @@ DB::statement(<<<'SQL'
 SQL);
 
 DB::statement(<<<'SQL'
-    CREATE TABLE "onboarding_submission_files" (
-        "id" varchar not null,
-        "uploaded_by" varchar,
-        primary key ("id"),
-        foreign key("uploaded_by") references "users"("id") on delete set null
-    )
-SQL);
-
-DB::statement(<<<'SQL'
     CREATE TABLE "employee_documents" (
         "id" varchar not null,
         "uploaded_by" varchar,
         primary key ("id"),
         foreign key("uploaded_by") references "users"("id") on delete set null
-    )
-SQL);
-
-DB::statement(<<<'SQL'
-    CREATE TABLE "role_assignments_log" (
-        "id" varchar not null,
-        "user_id" varchar,
-        primary key ("id"),
-        foreign key("user_id") references "users"("id") on delete set null
     )
 SQL);
 
@@ -132,19 +108,9 @@ DB::table('onboarding_form_submissions')->insert([
     'reviewed_by' => null,
 ]);
 
-DB::table('onboarding_submission_files')->insert([
-    ['id' => 'file-kept', 'uploaded_by' => 'user-1'],
-    ['id' => 'file-deleted', 'uploaded_by' => null],
-]);
-
 DB::table('employee_documents')->insert([
     ['id' => 'document-kept', 'uploaded_by' => 'user-1'],
     ['id' => 'document-deleted', 'uploaded_by' => null],
-]);
-
-DB::table('role_assignments_log')->insert([
-    ['id' => 'role-kept', 'user_id' => 'user-1'],
-    ['id' => 'role-deleted', 'user_id' => null],
 ]);
 
 $migration = require 'database/migrations/2026_06_29_120000_allow_employee_audit_records_to_survive_user_deletion.php';
@@ -158,24 +124,6 @@ echo json_encode([
         ->map(fn (object $row): array => [
             'id' => $row->id,
             'uploaded_by' => $row->uploaded_by,
-        ])
-        ->all(),
-    'onboarding_submission_files' => DB::table('onboarding_submission_files')
-        ->select('id', 'uploaded_by')
-        ->orderBy('id')
-        ->get()
-        ->map(fn (object $row): array => [
-            'id' => $row->id,
-            'uploaded_by' => $row->uploaded_by,
-        ])
-        ->all(),
-    'role_assignments_log' => DB::table('role_assignments_log')
-        ->select('id', 'user_id')
-        ->orderBy('id')
-        ->get()
-        ->map(fn (object $row): array => [
-            'id' => $row->id,
-            'user_id' => $row->user_id,
         ])
         ->all(),
 ], JSON_THROW_ON_ERROR);

@@ -16,11 +16,17 @@ final class ContractRepository
 {
     private const HISTORY_GUARD_MESSAGE = 'contract customer and currency are immutable after booking history exists';
 
-    /** @return LengthAwarePaginator<int, Contract> */
-    public function paginate(int $tenantId, int $page, int $perPage): LengthAwarePaginator
+    /** @param list<string>|null $customers
+     * @return LengthAwarePaginator<int, Contract>
+     */
+    public function paginate(int $tenantId, int $page, int $perPage, ?array $customers): LengthAwarePaginator
     {
-        return Contract::query()
-            ->forTenant($tenantId)
+        $contracts = Contract::query()->forTenant($tenantId);
+        if ($customers !== null) {
+            $contracts->whereIn('customer_id', $customers);
+        }
+
+        return $contracts
             ->orderByDesc('created_at')
             ->orderByDesc('id')
             ->paginate($perPage, ['*'], 'page', $page)

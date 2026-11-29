@@ -28,7 +28,7 @@ uses(RefreshDatabase::class);
 
 beforeEach(function () {
     $this->tenant = Tenant::factory()->create();
-    $this->user = User::factory()->for($this->tenant, 'tenant')->create();
+    $this->user = User::factory()->create();
 });
 
 test('job submits merkle root and stores proof', function () {

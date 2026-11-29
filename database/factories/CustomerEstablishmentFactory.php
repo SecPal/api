@@ -8,8 +8,9 @@ declare(strict_types=1);
 namespace Database\Factories;
 
 use App\Models\Customer;
-use App\Models\CustomerEstablishment;
-use App\Models\Establishment;
+use App\Models\Organization\CustomerEstablishment;
+use App\Models\Tenant;
+use App\Services\EstablishmentService;
 use Illuminate\Database\Eloquent\Factories\Factory;
 
 /** @extends Factory<CustomerEstablishment> */
@@ -20,21 +21,35 @@ class CustomerEstablishmentFactory extends Factory
     /** @return array<string, mixed> */
     public function definition(): array
     {
-        $customer = Customer::factory()->create();
-        $establishment = Establishment::factory()->create([
-            'tenant_id' => $customer->tenant_id,
-            'legal_entity_id' => $customer->legal_entity_id,
-        ]);
-
         return [
-            'tenant_id' => $customer->tenant_id,
-            'legal_entity_id' => $customer->legal_entity_id,
-            'customer_id' => $customer->id,
-            'establishment_id' => $establishment->id,
+            'tenant_id' => Tenant::factory(),
+            'customer_id' => self::createCustomer(...),
+            'establishment_id' => self::createEstablishment(...),
             'contact_name_plain' => fake()->optional()->name(),
             'phone_plain' => fake()->optional()->phoneNumber(),
             'email_plain' => fake()->optional()->safeEmail(),
             'comments_plain' => fake()->optional()->sentence(),
         ];
+    }
+
+    /** @param array<string, mixed> $attributes */
+    private static function createCustomer(array $attributes): string
+    {
+        return Customer::factory()->forTenant(self::tenantId($attributes))->create()->id;
+    }
+
+    /** @param array<string, mixed> $attributes */
+    private static function createEstablishment(array $attributes): string
+    {
+        return app(EstablishmentService::class)->create(self::tenantId($attributes), 'Synthetic Establishment', null, [
+            'street' => 'Hafenstraße', 'city' => 'Bremen', 'postal_code' => '28217', 'country' => 'DE',
+        ])->establishment_id;
+    }
+
+    /** @param array<string, mixed> $attributes */
+    private static function tenantId(array $attributes): int
+    {
+        return Tenant::parseId($attributes['tenant_id'] ?? null)
+            ?? throw new \LogicException('A Customer Establishment fixture requires a Tenant.');
     }
 }

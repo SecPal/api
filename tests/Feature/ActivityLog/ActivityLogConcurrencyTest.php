@@ -31,7 +31,7 @@ uses(RefreshDatabase::class);
  */
 beforeEach(function () {
     $this->tenant = Tenant::factory()->create();
-    $this->user = User::factory()->create(['tenant_id' => $this->tenant->id]);
+    $this->user = User::factory()->create();
     $this->actingAs($this->user);
 });
 
@@ -153,7 +153,7 @@ test('sequential log creation maintains hash chain integrity', function () {
 test('queue-based processing respects tenant isolation', function () {
     // Create second tenant
     $tenant2 = Tenant::factory()->create();
-    $user2 = User::factory()->create(['tenant_id' => $tenant2->id]);
+    $user2 = User::factory()->create();
 
     // Spawn concurrent logs for both tenants (interleaved)
     $tenant1Logs = collect(range(1, 10))->map(fn ($i) => [

@@ -54,7 +54,7 @@ class RotateDekCommand extends Command
                 // Include soft-deleted records and employees that own encrypted files.
                 $references = [
                     'employees', 'employee_addresses', 'employee_documents', 'onboarding_form_submissions',
-                    'onboarding_submission_files', 'customer_establishments', 'push_device_registrations',
+                    'customer_establishments', 'push_device_registrations',
                 ];
                 foreach ($references as $table) {
                     if (DB::table($table)->where('tenant_id', $tenantId)->exists()) {

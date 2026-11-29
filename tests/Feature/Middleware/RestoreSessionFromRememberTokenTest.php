@@ -5,12 +5,12 @@
 
 use App\Http\Middleware\RestoreSessionFromRememberToken;
 use App\Models\User;
-use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 use Symfony\Component\HttpFoundation\Response;
+use Tests\Support\RebuildsTestDatabase;
 
-uses(RefreshDatabase::class);
+uses(RebuildsTestDatabase::class)->group('serial');
 
 describe('RestoreSessionFromRememberToken Middleware', function () {
     test('does not interfere when user is already authenticated', function () {

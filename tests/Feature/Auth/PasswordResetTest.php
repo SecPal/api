@@ -17,6 +17,7 @@ use Illuminate\Http\Request;
 use Illuminate\Routing\Router;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Queue;
 use Illuminate\Support\Str;
 use Laravel\Sanctum\Http\Middleware\EnsureFrontendRequestsAreStateful;
@@ -38,6 +39,7 @@ function issueResetProof(User $user): array
 }
 
 it('replaces the password and revokes other proofs and credentials atomically', function (): void {
+    Log::spy();
     $user = User::factory()->create(['remember_token' => 'retained-fixture']);
     $user->issueApiToken('native-fixture');
     DB::table('sessions')->insert([
@@ -56,10 +58,10 @@ it('replaces the password and revokes other proofs and credentials atomically', 
         ->and($user->remember_token)->toBeNull()
         ->and(DB::table('sessions')->where('user_id', $user->id)->count())->toBe(0);
 
-    $activity = Activity::query()->where('log_name', 'authentication')
-        ->where('description', 'User reset password and revoked active sessions')
-        ->where('causer_id', $user->id)->sole();
-    expect($activity->properties?->all())->toBe(['event' => 'password_reset', 'user_id' => $user->id]);
+    Log::shouldHaveReceived('info')->with('User reset password and revoked active sessions', [
+        'event' => 'password_reset', 'user_id' => $user->id,
+    ])->once();
+    expect(Activity::query()->where('log_name', 'authentication')->where('causer_id', $user->id)->exists())->toBeFalse();
 });
 
 it('rejects invalid proof without changing the password', function (): void {

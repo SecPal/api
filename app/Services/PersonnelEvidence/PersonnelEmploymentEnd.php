@@ -44,12 +44,16 @@ final readonly class PersonnelEmploymentEnd
         EmploymentEndBasis $basis,
         CarbonImmutable $effectiveAt,
         string $authorityReference,
+        ?string $expectedEmployeeId = null,
     ): string {
         if ($actor->tenant_id !== $tenantId || $actor->user_id === null) {
             throw new AuthorizationException;
         }
         try {
             $employeeId = $this->employment->employeeForPeriod($tenantId, $periodId);
+            if ($expectedEmployeeId !== null && $expectedEmployeeId !== $employeeId) {
+                throw new AuthorizationException;
+            }
 
             return $this->evidence->within($actor, $tenantId, $employeeId, function () use (
                 $actor, $tenantId, $employeeId, $periodId, $evidenceId, $basis, $effectiveAt, $authorityReference,
@@ -83,12 +87,16 @@ final readonly class PersonnelEmploymentEnd
         int $tenantId,
         string $periodId,
         #[SensitiveParameter] EmploymentEndDecision $decision,
+        ?string $expectedEmployeeId = null,
     ): EmploymentPeriod {
         if ($actor->tenant_id !== $tenantId || $actor->user_id === null) {
             throw new AuthorizationException;
         }
         try {
             $employeeId = $this->employment->employeeForPeriod($tenantId, $periodId);
+            if ($expectedEmployeeId !== null && $expectedEmployeeId !== $employeeId) {
+                throw new AuthorizationException;
+            }
 
             return $this->memberships->changeEmployment($tenantId, $employeeId, function () use (
                 $actor, $tenantId, $employeeId, $periodId, $decision,

@@ -6,26 +6,35 @@
 declare(strict_types=1);
 
 use App\Models\Customer;
-use App\Models\Establishment;
-use App\Models\LegalEntity;
-use App\Models\Site;
-use App\Models\SiteAssignment;
+use App\Models\Organization\Site;
 use App\Models\Tenant;
 use App\Models\TenantKey;
 use App\Models\User;
+use App\Services\Access\AccessScope;
 use Illuminate\Database\Events\QueryExecuted;
 use Illuminate\Foundation\Testing\RefreshDatabaseState;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Validator;
-use Spatie\Permission\PermissionRegistrar;
 
 uses()->group('serial');
 
 function refreshTransactionalEditConcurrencyDatabase(): void
 {
-    Artisan::call('migrate:fresh', ['--force' => true]);
-    app(PermissionRegistrar::class)->forgetCachedPermissions();
+    expect(Artisan::call('migrate:fresh', ['--force' => true]))->toBe(0);
+    Tests\Support\GlobalIdentityTestFixture::prepare();
+}
+
+/** A failed child must terminate here, before Pest can run additional tests. */
+function runTransactionalEditChild(Closure $work): never
+{
+    try {
+        $work();
+        exit(0);
+    } catch (Throwable $exception) {
+        fwrite(STDERR, (string) $exception.PHP_EOL);
+        exit(1);
+    }
 }
 
 beforeEach(function (): void {
@@ -36,24 +45,19 @@ beforeEach(function (): void {
     TenantKey::generateKek();
 
     $this->tenant = Tenant::factory()->create();
-    app(PermissionRegistrar::class)->setPermissionsTeamId($this->tenant->id);
-    Artisan::call('db:seed', ['--class' => 'RolesAndPermissionsSeeder']);
 
-    $this->user = User::factory()->create(['tenant_id' => $this->tenant->id]);
-    givePermissionWithTenant($this->user, $this->tenant->id, 'customers.read');
-    givePermissionWithTenant($this->user, $this->tenant->id, 'customers.update');
-    $this->token = $this->user->createToken('transactional-race')->plainTextToken;
+    $this->user = User::factory()->create();
+    $this->membership = createTenantTestMembership($this->tenant, $this->user, ['customers.read', 'customers.update', 'sites.read']);
+    $this->token = issueTenantTestToken($this->user);
 
-    $legalEntity = LegalEntity::factory()->forTenant((string) $this->tenant->id)->create();
     $this->customer = Customer::factory()->create([
         'tenant_id' => $this->tenant->id,
-        'legal_entity_id' => $legalEntity->id,
+
         'name' => 'Race Baseline',
     ]);
 });
 
 afterEach(function (): void {
-    app(PermissionRegistrar::class)->setPermissionsTeamId(null);
     refreshTransactionalEditConcurrencyDatabase();
     RefreshDatabaseState::$migrated = false;
     cleanupTestKekFile();
@@ -130,19 +134,17 @@ test('two HTTP edits from one validator cannot both commit', function (): void {
         }
 
         if ($blockerPid === 0) {
-            DB::purge();
-            DB::reconnect();
-            DB::beginTransaction();
-            DB::statement(<<<'SQL'
-                LOCK TABLE customers, customer_establishments, sites, customer_assignments, users
-                IN SHARE ROW EXCLUSIVE MODE
-                SQL);
-            file_put_contents($directory.'/locked', 'yes');
-            while (! is_file($release)) {
-                usleep(25_000);
-            }
-            DB::commit();
-            exit(0);
+            runTransactionalEditChild(function () use ($directory, $release): void {
+                DB::purge();
+                DB::reconnect();
+                DB::beginTransaction();
+                User::query()->whereKey($this->user->id)->lockForUpdate()->firstOrFail();
+                file_put_contents($directory.'/locked', 'yes');
+                while (! is_file($release)) {
+                    usleep(25_000);
+                }
+                DB::commit();
+            });
         }
         $childPids[] = $blockerPid;
 
@@ -159,34 +161,33 @@ test('two HTTP edits from one validator cannot both commit', function (): void {
             }
 
             if ($pid === 0) {
-                if (function_exists('xdebug_stop_code_coverage')) {
-                    xdebug_stop_code_coverage(false);
-                }
+                runTransactionalEditChild(function () use ($directory, $etag, $worker): void {
+                    if (function_exists('xdebug_stop_code_coverage')) {
+                        xdebug_stop_code_coverage(false);
+                    }
 
-                DB::purge();
-                DB::reconnect();
-                app(PermissionRegistrar::class)->forgetCachedPermissions();
-                app(PermissionRegistrar::class)->setPermissionsTeamId($this->tenant->id);
-                file_put_contents(
-                    $directory."/pid-{$worker}",
-                    (string) DB::scalar('SELECT pg_backend_pid()'),
-                );
+                    DB::purge();
+                    DB::reconnect();
+                    file_put_contents(
+                        $directory."/pid-{$worker}",
+                        (string) DB::scalar('SELECT pg_backend_pid()'),
+                    );
 
-                $response = $this->withToken($this->token)
-                    ->withHeader('If-Match', $etag)
-                    ->putJson("/v1/customers/{$this->customer->id}/transactional-edit", [
-                        'customer' => ['name' => "Concurrent Winner {$worker}"],
-                        'customer_establishments' => [],
-                    ]);
+                    $response = $this->withToken($this->token)
+                        ->withHeader('If-Match', $etag)
+                        ->putJson("/v1/customers/{$this->customer->id}/transactional-edit", [
+                            'customer' => ['name' => "Concurrent Winner {$worker}"],
+                            'customer_establishments' => [],
+                        ]);
 
-                file_put_contents(
-                    $directory."/result-{$worker}",
-                    json_encode([
-                        'status' => $response->getStatusCode(),
-                        'body' => $response->json(),
-                    ], JSON_THROW_ON_ERROR),
-                );
-                exit(0);
+                    file_put_contents(
+                        $directory."/result-{$worker}",
+                        json_encode([
+                            'status' => $response->getStatusCode(),
+                            'body' => $response->json(),
+                        ], JSON_THROW_ON_ERROR),
+                    );
+                });
             }
 
             $childPids[] = $pid;
@@ -248,7 +249,7 @@ test('two HTTP edits from one validator cannot both commit', function (): void {
             file_put_contents($release, 'go');
         }
         foreach ($childPids as $pid) {
-            pcntl_waitpid($pid, $status, WNOHANG);
+            pcntl_waitpid($pid, $status);
         }
         foreach (glob($directory.'/*') ?: [] as $path) {
             unlink($path);
@@ -288,31 +289,32 @@ test('ordinary PATCH and transactional edit use a deadlock-safe customer lock or
         }
 
         if ($patchPid === 0) {
-            DB::purge();
-            DB::reconnect();
-            $paused = false;
-            DB::listen(function (QueryExecuted $query) use (&$paused, $directory, $release): void {
-                $sql = strtolower($query->sql);
-                if (! $paused
-                    && str_contains($sql, 'from "customers"')
-                    && str_contains($sql, 'for update')) {
-                    $paused = true;
-                    file_put_contents($directory.'/patch-locked', 'yes');
-                    while (! is_file($release)) {
-                        usleep(25_000);
+            runTransactionalEditChild(function () use ($directory, $release): void {
+                DB::purge();
+                DB::reconnect();
+                $paused = false;
+                DB::listen(function (QueryExecuted $query) use (&$paused, $directory, $release): void {
+                    $sql = strtolower($query->sql);
+                    if (! $paused
+                        && str_contains($sql, 'from "customers"')
+                        && str_contains($sql, 'for update')) {
+                        $paused = true;
+                        file_put_contents($directory.'/patch-locked', 'yes');
+                        while (! is_file($release)) {
+                            usleep(25_000);
+                        }
                     }
-                }
-            });
+                });
 
-            $response = $this->withToken($this->token)
-                ->patchJson("/v1/customers/{$this->customer->id}", [
-                    'name' => 'PATCH Winner',
-                ]);
-            file_put_contents(
-                $directory.'/patch-result',
-                json_encode(['status' => $response->getStatusCode()], JSON_THROW_ON_ERROR),
-            );
-            exit(0);
+                $response = $this->withToken($this->token)
+                    ->patchJson("/v1/customers/{$this->customer->id}", [
+                        'name' => 'PATCH Winner',
+                    ]);
+                file_put_contents(
+                    $directory.'/patch-result',
+                    json_encode(['status' => $response->getStatusCode()], JSON_THROW_ON_ERROR),
+                );
+            });
         }
         $childPids[] = $patchPid;
 
@@ -328,33 +330,32 @@ test('ordinary PATCH and transactional edit use a deadlock-safe customer lock or
         }
 
         if ($transactionalPid === 0) {
-            if (function_exists('xdebug_stop_code_coverage')) {
-                xdebug_stop_code_coverage(false);
-            }
+            runTransactionalEditChild(function () use ($directory, $etag): void {
+                if (function_exists('xdebug_stop_code_coverage')) {
+                    xdebug_stop_code_coverage(false);
+                }
 
-            DB::purge();
-            DB::reconnect();
-            app(PermissionRegistrar::class)->forgetCachedPermissions();
-            app(PermissionRegistrar::class)->setPermissionsTeamId($this->tenant->id);
-            file_put_contents(
-                $directory.'/transactional-pid',
-                (string) DB::scalar('SELECT pg_backend_pid()'),
-            );
+                DB::purge();
+                DB::reconnect();
+                file_put_contents(
+                    $directory.'/transactional-pid',
+                    (string) DB::scalar('SELECT pg_backend_pid()'),
+                );
 
-            $response = $this->withToken($this->token)
-                ->withHeader('If-Match', $etag)
-                ->putJson("/v1/customers/{$this->customer->id}/transactional-edit", [
-                    'customer' => ['name' => 'Transactional Winner'],
-                    'customer_establishments' => [],
-                ]);
-            file_put_contents(
-                $directory.'/transactional-result',
-                json_encode([
-                    'status' => $response->getStatusCode(),
-                    'body' => $response->json(),
-                ], JSON_THROW_ON_ERROR),
-            );
-            exit(0);
+                $response = $this->withToken($this->token)
+                    ->withHeader('If-Match', $etag)
+                    ->putJson("/v1/customers/{$this->customer->id}/transactional-edit", [
+                        'customer' => ['name' => 'Transactional Winner'],
+                        'customer_establishments' => [],
+                    ]);
+                file_put_contents(
+                    $directory.'/transactional-result',
+                    json_encode([
+                        'status' => $response->getStatusCode(),
+                        'body' => $response->json(),
+                    ], JSON_THROW_ON_ERROR),
+                );
+            });
         }
         $childPids[] = $transactionalPid;
 
@@ -412,7 +413,7 @@ test('ordinary PATCH and transactional edit use a deadlock-safe customer lock or
             file_put_contents($release, 'go');
         }
         foreach ($childPids as $pid) {
-            pcntl_waitpid($pid, $status, WNOHANG);
+            pcntl_waitpid($pid, $status);
         }
         foreach (glob($directory.'/*') ?: [] as $path) {
             unlink($path);
@@ -430,17 +431,14 @@ test('a racing site visibility change prevents commit', function (): void {
         $this->markTestSkipped('pcntl is required for transactional edit concurrency evidence.');
     }
 
-    $establishment = Establishment::factory()->create([
-        'tenant_id' => $this->tenant->id,
-        'legal_entity_id' => $this->customer->legal_entity_id,
-    ]);
+    $establishment = createTestEstablishment($this->tenant);
     $site = Site::factory()->create([
         'tenant_id' => $this->tenant->id,
         'customer_id' => $this->customer->id,
-        'legal_entity_id' => $this->customer->legal_entity_id,
+
         'establishment_id' => $establishment->id,
-        'access_instructions' => 'Visible only to site editors',
-        'notes' => 'Policy-dependent representation',
+        'access_instructions_plain' => 'Visible only to site editors',
+        'notes_plain' => 'Policy-dependent representation',
     ]);
 
     $initial = $this->withToken($this->token)
@@ -467,21 +465,18 @@ test('a racing site visibility change prevents commit', function (): void {
         }
 
         if ($visibilityWriterPid === 0) {
-            DB::purge();
-            DB::reconnect();
-            DB::beginTransaction();
-            SiteAssignment::create([
-                'tenant_id' => $this->tenant->id,
-                'site_id' => $site->id,
-                'user_id' => $this->user->id,
-                'role' => 'Site Manager',
-            ]);
-            file_put_contents($directory.'/visibility-written', 'yes');
-            while (! is_file($release)) {
-                usleep(25_000);
-            }
-            DB::commit();
-            exit(0);
+            runTransactionalEditChild(function () use ($directory, $release, $site): void {
+                DB::purge();
+                DB::reconnect();
+                DB::beginTransaction();
+                User::query()->whereKey($this->user->id)->lockForUpdate()->firstOrFail();
+                grantTenantTestPermission($this->membership, 'sites.update', AccessScope::site($site->id));
+                file_put_contents($directory.'/visibility-written', 'yes');
+                while (! is_file($release)) {
+                    usleep(25_000);
+                }
+                DB::commit();
+            });
         }
         $childPids[] = $visibilityWriterPid;
 
@@ -497,34 +492,33 @@ test('a racing site visibility change prevents commit', function (): void {
         }
 
         if ($workerPid === 0) {
-            if (function_exists('xdebug_stop_code_coverage')) {
-                xdebug_stop_code_coverage(false);
-            }
+            runTransactionalEditChild(function () use ($directory, $etag): void {
+                if (function_exists('xdebug_stop_code_coverage')) {
+                    xdebug_stop_code_coverage(false);
+                }
 
-            DB::purge();
-            DB::reconnect();
-            app(PermissionRegistrar::class)->forgetCachedPermissions();
-            app(PermissionRegistrar::class)->setPermissionsTeamId($this->tenant->id);
-            file_put_contents(
-                $directory.'/worker-pid',
-                (string) DB::scalar('SELECT pg_backend_pid()'),
-            );
+                DB::purge();
+                DB::reconnect();
+                file_put_contents(
+                    $directory.'/worker-pid',
+                    (string) DB::scalar('SELECT pg_backend_pid()'),
+                );
 
-            $response = $this->withToken($this->token)
-                ->withHeader('If-Match', $etag)
-                ->putJson("/v1/customers/{$this->customer->id}/transactional-edit", [
-                    'customer' => ['name' => 'Must Not Commit'],
-                    'customer_establishments' => [],
-                ]);
+                $response = $this->withToken($this->token)
+                    ->withHeader('If-Match', $etag)
+                    ->putJson("/v1/customers/{$this->customer->id}/transactional-edit", [
+                        'customer' => ['name' => 'Must Not Commit'],
+                        'customer_establishments' => [],
+                    ]);
 
-            file_put_contents(
-                $directory.'/result',
-                json_encode([
-                    'status' => $response->getStatusCode(),
-                    'body' => $response->json(),
-                ], JSON_THROW_ON_ERROR),
-            );
-            exit(0);
+                file_put_contents(
+                    $directory.'/result',
+                    json_encode([
+                        'status' => $response->getStatusCode(),
+                        'body' => $response->json(),
+                    ], JSON_THROW_ON_ERROR),
+                );
+            });
         }
         $childPids[] = $workerPid;
 
@@ -580,7 +574,7 @@ test('a racing site visibility change prevents commit', function (): void {
             file_put_contents($release, 'go');
         }
         foreach ($childPids as $pid) {
-            pcntl_waitpid($pid, $status, WNOHANG);
+            pcntl_waitpid($pid, $status);
         }
         foreach (glob($directory.'/*') ?: [] as $path) {
             unlink($path);

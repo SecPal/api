@@ -4,10 +4,10 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 use App\Models\User;
-use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Hash;
+use Tests\Support\RebuildsTestDatabase;
 
-uses(RefreshDatabase::class);
+uses(RebuildsTestDatabase::class)->group('serial');
 
 describe('httpOnly Cookie Authentication Flow', function () {
     beforeEach(function () {
@@ -29,8 +29,12 @@ describe('httpOnly Cookie Authentication Flow', function () {
         $response->assertCreated()
             ->assertJsonStructure([
                 'token',
-                'user' => ['id', 'name', 'email', 'roles', 'permissions', 'hasOrganizationalScopes', 'hasCustomerAccess', 'hasSiteAccess'],
-            ]);
+                'user' => ['id', 'name', 'email'],
+                'membership_context',
+            ])
+            ->assertJsonPath('user.id', $user->id)
+            ->assertJsonMissingPath('user.roles')
+            ->assertJsonMissingPath('user.permissions');
     });
 
     test('authenticated request with session cookie succeeds', function () {

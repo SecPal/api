@@ -8,27 +8,30 @@ declare(strict_types=1);
 namespace App\Http\Controllers\Api\V1;
 
 use App\Http\Controllers\Controller;
+use App\Http\Middleware\BindActiveMembership;
 use App\Http\Requests\Api\V1\IndexCustomerEstablishmentRequest;
 use App\Http\Requests\Api\V1\StoreCustomerEstablishmentRequest;
 use App\Http\Requests\Api\V1\UpdateCustomerEstablishmentRequest;
 use App\Http\Resources\Api\V1\CustomerEstablishmentResource;
-use App\Models\CustomerEstablishment;
 use App\Models\User;
-use App\Services\CustomerEstablishmentService;
+use App\Services\Access\AccessAssignmentService;
+use App\Services\CustomerSiteService;
+use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Http\JsonResponse;
-use Illuminate\Http\Resources\Json\AnonymousResourceCollection;
+use Illuminate\Http\Request;
 use Illuminate\Http\Response;
 
 final class CustomerEstablishmentController extends Controller
 {
-    public function __construct(private readonly CustomerEstablishmentService $service) {}
+    public function __construct(
+        private readonly CustomerSiteService $service,
+        private readonly AccessAssignmentService $access,
+    ) {}
 
-    public function index(IndexCustomerEstablishmentRequest $request): AnonymousResourceCollection
+    public function index(IndexCustomerEstablishmentRequest $request): JsonResponse
     {
-        $this->authorize('viewAny', CustomerEstablishment::class);
-        /** @var User $user */
-        $user = $request->user();
-        $query = $this->service->visibleQuery($user, $request->integer('tenant_id'));
+        [$actor, $tenantId] = $this->authority($request, 'customers.read');
+        $query = $this->service->visibleRelationships($actor, $tenantId);
 
         foreach (['customer_id', 'establishment_id'] as $filter) {
             if ($request->filled($filter)) {
@@ -37,72 +40,53 @@ final class CustomerEstablishmentController extends Controller
         }
 
         return CustomerEstablishmentResource::collection(
-            $query->paginate($request->integer('per_page', 15))
-        );
+            $query->orderBy('id')->paginate($request->integer('per_page', 15)),
+        )->response($request);
     }
 
     public function store(StoreCustomerEstablishmentRequest $request): JsonResponse
     {
-        $this->authorize('create', CustomerEstablishment::class);
-        /** @var User $user */
-        $user = $request->user();
-        $customerEstablishment = $this->service->create(
-            $user,
-            $request->integer('tenant_id'),
-            $request->validated(),
-        );
+        [$actor, $tenantId] = $this->authority($request, 'customers.update');
+        /** @var array{customer_id: string, establishment_id: string, contact_name?: ?string, phone?: ?string, email?: ?string, comments?: ?string} $data */
+        $data = $request->validated();
+        $link = $this->service->linkCustomer($actor, $tenantId, strtolower($data['customer_id']), strtolower($data['establishment_id']), $data);
 
-        return response()->json([
-            'data' => new CustomerEstablishmentResource($customerEstablishment),
-        ], Response::HTTP_CREATED);
+        return (new CustomerEstablishmentResource($link))->response($request)->setStatusCode(201);
     }
 
-    public function show(CustomerEstablishment $customerEstablishment): JsonResponse
+    public function show(Request $request, string $customer_establishment): JsonResponse
     {
-        $this->authorize('view', $customerEstablishment);
+        [$actor, $tenantId] = $this->authority($request, 'customers.read');
+        $link = $this->service->visibleRelationships($actor, $tenantId)->whereKey(strtolower($customer_establishment))->firstOrFail();
 
-        return response()->json(['data' => new CustomerEstablishmentResource($customerEstablishment)]);
+        return (new CustomerEstablishmentResource($link))->response($request);
     }
 
-    public function update(
-        UpdateCustomerEstablishmentRequest $request,
-        CustomerEstablishment $customerEstablishment,
-    ): JsonResponse {
-        $this->authorize('update', $customerEstablishment);
-        /** @var User $user */
-        $user = $request->user();
-
-        return response()->json([
-            'data' => new CustomerEstablishmentResource(
-                $this->service->update(
-                    $user,
-                    $request->integer('tenant_id'),
-                    $customerEstablishment,
-                    $request->validated(),
-                )
-            ),
-        ]);
-    }
-
-    public function destroy(CustomerEstablishment $customerEstablishment): Response|JsonResponse
+    public function update(UpdateCustomerEstablishmentRequest $request, string $customer_establishment): JsonResponse
     {
-        $this->authorize('delete', $customerEstablishment);
-        /** @var User $user */
-        $user = request()->user();
+        [$actor, $tenantId] = $this->authority($request, 'customers.update');
+        $link = $this->service->updateRelationship($actor, $tenantId, strtolower($customer_establishment), $request->validated());
 
-        try {
-            $this->service->delete(
-                $user,
-                request()->integer('tenant_id'),
-                $customerEstablishment,
-            );
-        } catch (\Illuminate\Validation\ValidationException $exception) {
-            return response()->json([
-                'message' => __('A customer establishment used by sites cannot be deleted.'),
-                'errors' => $exception->errors(),
-            ], Response::HTTP_CONFLICT);
-        }
+        return (new CustomerEstablishmentResource($link))->response($request);
+    }
+
+    public function destroy(Request $request, string $customer_establishment): Response
+    {
+        [$actor, $tenantId] = $this->authority($request, 'customers.update');
+        $this->service->deleteRelationship($actor, $tenantId, strtolower($customer_establishment));
 
         return response()->noContent();
+    }
+
+    /** @return array{User, int} */
+    private function authority(Request $request, string $permission): array
+    {
+        $actor = $request->user();
+        $membership = BindActiveMembership::get($request);
+        if (! $actor instanceof User || $this->access->scopesFor($membership, $permission) === []) {
+            throw new AuthorizationException;
+        }
+
+        return [$actor, $membership->tenant_id];
     }
 }

@@ -8,9 +8,13 @@
 
 namespace App\Http\Controllers;
 
+use App\Http\Middleware\BindActiveMembership;
 use App\Http\Requests\StorePersonRequest;
 use App\Http\Resources\PersonResource;
+use App\Models\Tenant;
 use App\Repositories\PersonRepository;
+use App\Services\Access\AccessAssignmentService;
+use App\Services\Access\AccessScope;
 use App\Services\TenantKekRegistry;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -22,7 +26,7 @@ use Illuminate\Support\Facades\Validator;
  *
  * All endpoints require:
  * - Sanctum authentication (auth:sanctum)
- * - Tenant context (SetTenant middleware)
+ * - Active membership in the matching Tenant
  * - Appropriate permissions (person.write, person.read)
  */
 class PersonController extends Controller
@@ -30,6 +34,7 @@ class PersonController extends Controller
     public function __construct(
         private readonly PersonRepository $repository,
         private readonly TenantKekRegistry $kek,
+        private readonly AccessAssignmentService $access,
     ) {}
 
     /**
@@ -42,8 +47,7 @@ class PersonController extends Controller
      */
     public function store(StorePersonRequest $request): JsonResponse
     {
-        /** @var int $tenantId */
-        $tenantId = $request->get('tenant_id');
+        $tenantId = $this->tenant($request, 'person.write');
 
         $attributes = [
             'email_plain' => $request->input('email_plain'),
@@ -73,6 +77,7 @@ class PersonController extends Controller
      */
     public function byEmail(Request $request): JsonResponse
     {
+        $tenantId = $this->tenant($request, 'person.read');
         $email = $request->query('email');
 
         if (! $email) {
@@ -94,9 +99,6 @@ class PersonController extends Controller
             ], Response::HTTP_UNPROCESSABLE_ENTITY);
         }
 
-        /** @var int $tenantId */
-        $tenantId = $request->get('tenant_id');
-
         return $this->kek->withLease(function () use ($tenantId, $email): JsonResponse {
             $person = $this->repository->findByEmail($tenantId, $email);
 
@@ -108,5 +110,14 @@ class PersonController extends Controller
 
             return (new PersonResource($person))->response();
         });
+    }
+
+    private function tenant(Request $request, string $permission): int
+    {
+        $membership = BindActiveMembership::get($request);
+        abort_unless(Tenant::parseId($request->route('tenant')) === $membership->tenant_id, 404);
+        abort_unless($this->access->allows($membership, $permission, AccessScope::tenant()), 403);
+
+        return $membership->tenant_id;
     }
 }

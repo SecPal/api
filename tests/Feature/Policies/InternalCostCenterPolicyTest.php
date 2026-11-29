@@ -11,9 +11,7 @@ use App\Models\Tenant;
 use App\Models\TenantKey;
 use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
-use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\Gate;
-use Spatie\Permission\PermissionRegistrar;
 
 uses(RefreshDatabase::class);
 
@@ -22,19 +20,18 @@ beforeEach(function (): void {
     TenantKey::setKekPath(getTestKekPath());
     TenantKey::generateKek();
     $this->tenant = Tenant::factory()->create();
-    $this->user = User::factory()->create(['tenant_id' => $this->tenant->id]);
-    Artisan::call('db:seed', ['--class' => 'RolesAndPermissionsSeeder']);
+    $this->user = User::factory()->create();
+    $this->membership = createTenantTestMembership($this->tenant, $this->user, ['qualification.read']);
+    bindTenantTestMembership($this->membership);
 });
 
 afterEach(function (): void {
-    app(PermissionRegistrar::class)->setPermissionsTeamId(null);
     cleanupTestKekFile();
     TenantKey::setKekPath(null);
 });
 
 test('Internal Cost Center policy maps exactly the accepted capabilities', function (string $ability, string $permission): void {
-    givePermissionWithTenant($this->user, $this->tenant->id, $permission);
-    app(PermissionRegistrar::class)->setPermissionsTeamId($this->tenant->id);
+    grantTenantTestPermission($this->membership, $permission);
     $center = InternalCostCenter::factory()->forTenant($this->tenant->id)->create();
     $target = in_array($ability, ['viewAny', 'create'], true) ? InternalCostCenter::class : $center;
 
@@ -48,18 +45,16 @@ test('Internal Cost Center policy maps exactly the accepted capabilities', funct
 ]);
 
 test('Internal Cost Center policy rejects foreign tenant models and legacy permission aliases', function (): void {
-    givePermissionWithTenant($this->user, $this->tenant->id, 'internal_cost_centers.update');
-    givePermissionWithTenant($this->user, $this->tenant->id, 'cost-centers.update');
+    grantTenantTestPermission($this->membership, 'internal_cost_centers.update');
+    grantTenantTestPermission($this->membership, 'cost-centers.update');
     $foreignTenant = Tenant::factory()->create();
     $foreign = InternalCostCenter::factory()->forTenant($foreignTenant->id)->create();
-    app(PermissionRegistrar::class)->setPermissionsTeamId($this->tenant->id);
 
     expect(Gate::forUser($this->user)->allows('update', $foreign))->toBeFalse();
 });
 
 test('allocation policy uses only the two accepted dedicated capabilities', function (string $ability, string $permission): void {
-    givePermissionWithTenant($this->user, $this->tenant->id, $permission);
-    app(PermissionRegistrar::class)->setPermissionsTeamId($this->tenant->id);
+    grantTenantTestPermission($this->membership, $permission);
 
     expect(Gate::forUser($this->user)->allows($ability, CostCenterAllocation::class))->toBeTrue();
 })->with([

@@ -5,9 +5,6 @@
 
 namespace App\Http\Requests\Api\V1;
 
-use App\Models\Activity;
-use Illuminate\Foundation\Http\FormRequest;
-
 /**
  * Request validation for activity log index filtering.
  *
@@ -15,7 +12,6 @@ use Illuminate\Foundation\Http\FormRequest;
  * - Date range (from_date, to_date)
  * - Log name (log_name)
  * - Search (description + persisted subject metadata)
- * - Organizational unit (organizational_unit_id)
  * - Causer type and ID
  * - Subject type and ID
  *
@@ -24,15 +20,9 @@ use Illuminate\Foundation\Http\FormRequest;
  * @see \App\Http\Controllers\Api\V1\ActivityLogController
  * @see \App\Policies\ActivityPolicy
  */
-class IndexActivityLogRequest extends FormRequest
+class IndexActivityLogRequest extends ResourcePermissionRequest
 {
-    /**
-     * Determine if the user is authorized to make this request.
-     */
-    public function authorize(): bool
-    {
-        return $this->user()?->can('viewAny', Activity::class) ?? false;
-    }
+    protected const string PERMISSION = 'activity_log.read';
 
     /**
      * Get the validation rules that apply to the request.
@@ -51,12 +41,6 @@ class IndexActivityLogRequest extends FormRequest
 
             // Search in description and persisted subject metadata (case-insensitive)
             'search' => ['nullable', 'string', 'max:255'],
-
-            // Organizational unit filtering (tenant-scoped)
-            'organizational_unit_id' => [
-                'nullable',
-                'uuid',
-            ],
 
             // Causer filtering
             'causer_type' => ['nullable', 'string', 'max:255'],

@@ -4,12 +4,12 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 use App\Http\Middleware\SetLocaleFromHeader;
-use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\App;
 use Illuminate\Support\Facades\Route;
+use Tests\Support\RebuildsTestDatabase;
 
-uses(RefreshDatabase::class);
+uses(RebuildsTestDatabase::class)->group('serial');
 
 test('middleware sets locale from Accept-Language header to German', function (): void {
     $response = $this->withHeaders([

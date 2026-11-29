@@ -6,7 +6,7 @@
 use App\Models\Activity;
 use App\Models\Customer;
 use App\Models\Employee;
-use App\Models\Site;
+use App\Models\Organization\Site;
 use App\Models\Tenant;
 use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
@@ -19,15 +19,9 @@ uses(RefreshDatabase::class);
 
 beforeEach(function (): void {
     $this->tenant = Tenant::factory()->create();
-    $this->user = User::factory()->create([
-        'tenant_id' => $this->tenant->id,
-    ]);
+    $this->user = User::factory()->create();
     $this->actingAs($this->user);
 
-    // Set tenant context
-    request()->merge([
-        'organizational_unit_id' => null,
-    ]);
 });
 
 test('employee creation triggers activity log with 3-year retention', function (): void {
@@ -181,6 +175,7 @@ test('customer and site deletion logs keep searchable identifiers', function ():
     Activity::whereIn('log_name', ['customer_changes', 'site_management'])->delete();
 
     $site->delete();
+    $customer->customerEstablishments()->sole()->delete();
     $customer->delete();
 
     $siteActivity = Activity::where('log_name', 'site_management')
@@ -262,7 +257,7 @@ test('empty updates do not create activity logs', function (): void {
 
 test('employee update with sensitive and non-sensitive fields creates properly chained logs', function (): void {
     // This test specifically addresses the race condition bug where:
-    // - Spatie LogsActivity creates log for non-sensitive fields (e.g., management_level)
+    // - Spatie LogsActivity creates log for non-sensitive fields (e.g., employee_number)
     // - Employee.booted() creates GDPR log for sensitive fields (e.g., email)
     // - Both logs are created in the same request
     // - Without proper synchronization, the second log could get NULL previous_hash
@@ -274,17 +269,17 @@ test('employee update with sensitive and non-sensitive fields creates properly c
     $employee = Employee::factory()->create([
         'tenant_id' => $this->tenant->id,
         'email' => 'original@example.com',
-        'management_level' => 5,
+        'employee_number' => 'EMP-5',
     ]);
 
     // Clear creation log
     Activity::where('log_name', 'employee_changes')->delete();
 
-    // Update BOTH sensitive (email) AND non-sensitive (management_level) fields
+    // Update BOTH sensitive (email) AND non-sensitive (employee_number) fields
     // This triggers both Spatie LogsActivity and Employee GDPR observer
     $employee->update([
         'email' => 'updated@example.com',
-        'management_level' => 6,
+        'employee_number' => 'EMP-6',
     ]);
 
     // Fetch the two logs created
@@ -294,11 +289,11 @@ test('employee update with sensitive and non-sensitive fields creates properly c
 
     expect($activities)->toHaveCount(2);
 
-    // First log: Spatie's "updated" log for management_level
+    // First log: Spatie's "updated" log for employee_number
     $spatieLog = $activities[0];
     expect($spatieLog->description)->toBe('updated')
         ->and($spatieLog->attribute_changes)->toHaveKey('attributes')
-        ->and($spatieLog->attribute_changes['attributes'])->toHaveKey('management_level')
+        ->and($spatieLog->attribute_changes['attributes'])->toHaveKey('employee_number')
         ->and($spatieLog->event_hash)->not->toBeNull('Spatie log should have event_hash');
 
     // Second log: GDPR log for email change

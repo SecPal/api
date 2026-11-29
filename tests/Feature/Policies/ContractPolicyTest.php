@@ -10,9 +10,7 @@ use App\Models\Tenant;
 use App\Models\TenantKey;
 use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
-use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\Gate;
-use Spatie\Permission\PermissionRegistrar;
 
 uses(RefreshDatabase::class);
 
@@ -22,19 +20,18 @@ beforeEach(function (): void {
     TenantKey::generateKek();
     $this->tenant = Tenant::factory()->create();
     $this->foreignTenant = Tenant::factory()->create();
-    $this->actor = User::factory()->create(['tenant_id' => $this->tenant->id]);
-    Artisan::call('db:seed', ['--class' => 'RolesAndPermissionsSeeder']);
+    $this->actor = User::factory()->create();
+    $this->membership = createTenantTestMembership($this->tenant, $this->actor, ['customers.read']);
 });
 
 afterEach(function (): void {
-    app(PermissionRegistrar::class)->setPermissionsTeamId(null);
     cleanupTestKekFile();
     TenantKey::setKekPath(null);
 });
 
 test('Contract policy maps abilities one-to-one to accepted capabilities', function (string $permission, string $ability): void {
-    givePermissionWithTenant($this->actor, $this->tenant->id, $permission);
-    app(PermissionRegistrar::class)->setPermissionsTeamId($this->tenant->id);
+    grantTenantTestPermission($this->membership, $permission);
+    bindTenantTestMembership($this->membership);
     $contract = Contract::factory()->retired()->create(['tenant_id' => $this->tenant->id]);
     $arguments = in_array($ability, ['viewAny', 'create'], true) ? Contract::class : $contract;
 
@@ -48,16 +45,16 @@ test('Contract policy maps abilities one-to-one to accepted capabilities', funct
 ]);
 
 test('Contract policy requires active actor tenant context', function (): void {
-    givePermissionWithTenant($this->actor, $this->tenant->id, 'contracts.read');
-    app(PermissionRegistrar::class)->setPermissionsTeamId($this->foreignTenant->id);
+    grantTenantTestPermission($this->membership, 'contracts.read');
+    bindTenantTestMembership(null);
 
     expect(Gate::forUser($this->actor)->allows('viewAny', Contract::class))->toBeFalse();
 });
 
 test('instance policy enforces tenant equality but not lifecycle state', function (string $ability): void {
     $permission = $ability === 'view' ? 'contracts.read' : 'contracts.'.$ability;
-    givePermissionWithTenant($this->actor, $this->tenant->id, $permission);
-    app(PermissionRegistrar::class)->setPermissionsTeamId($this->tenant->id);
+    grantTenantTestPermission($this->membership, $permission);
+    bindTenantTestMembership($this->membership);
     $localRetired = Contract::factory()->retired()->create(['tenant_id' => $this->tenant->id]);
     $foreign = Contract::factory()->create(['tenant_id' => $this->foreignTenant->id]);
 

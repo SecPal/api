@@ -5,6 +5,8 @@
 
 namespace App\Http\Requests;
 
+use App\Http\Middleware\BindActiveMembership;
+use App\Models\Employee;
 use Illuminate\Foundation\Http\FormRequest;
 use Illuminate\Validation\Rule;
 
@@ -20,8 +22,10 @@ class SubmitOnboardingFormRequest extends FormRequest
      */
     public function authorize(): bool
     {
-        // Authorization is handled by OnboardingFormSubmissionPolicy
-        return true;
+        $actor = BindActiveMembership::get($this);
+
+        return Employee::query()->where('tenant_id', $actor->tenant_id)
+            ->whereKey($actor->employee_id)->where('status', Employee::STATUS_PRE_CONTRACT)->exists();
     }
 
     /**
@@ -31,26 +35,16 @@ class SubmitOnboardingFormRequest extends FormRequest
      */
     public function rules(): array
     {
-        /** @var int|null $tenantId */
-        $tenantId = $this->user()?->tenant_id;
+        $tenantId = BindActiveMembership::get($this)->tenant_id;
 
         return [
             'form_template_id' => [
-                'required',
-                Rule::exists('onboarding_form_templates', 'id')->where(function (\Illuminate\Database\Query\Builder $query) use ($tenantId): void {
-                    $query->whereNull('deleted_at');
-
-                    if ($tenantId === null) {
-                        $query->whereNull('tenant_id');
-
-                        return;
-                    }
-
-                    $query->where(function (\Illuminate\Database\Query\Builder $templateQuery) use ($tenantId): void {
-                        $templateQuery->whereNull('tenant_id')
-                            ->orWhere('tenant_id', $tenantId);
-                    });
-                }),
+                'bail', 'required', 'uuid',
+                Rule::exists('onboarding_form_templates', 'id')->where(
+                    static fn (\Illuminate\Database\Query\Builder $query) => $query->whereNull('deleted_at')
+                        ->where(static fn (\Illuminate\Database\Query\Builder $templates) => $templates
+                            ->whereNull('tenant_id')->orWhere('tenant_id', $tenantId)),
+                ),
             ],
             'form_data' => ['present', 'array'],
             'status' => ['required', 'in:draft,submitted'],

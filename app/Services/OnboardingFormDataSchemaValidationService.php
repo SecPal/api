@@ -23,6 +23,8 @@ final class OnboardingFormDataSchemaValidationService
 {
     private const CONTRACT_START_DATE_FIELD = 'contract_start_date';
 
+    private const RETIRED_UPLOAD_FIELDS = ['id_document_upload_now', 'residence_permit_upload_now'];
+
     private const RESIDENCE_PERMIT_EXPIRY_FIELD = 'residence_permit_expiry';
 
     private const RESIDENCE_PERMIT_TITLE_FIELD = 'residence_permit_title';
@@ -72,6 +74,8 @@ final class OnboardingFormDataSchemaValidationService
         'SK',
     ];
 
+    public function __construct(private readonly EmploymentService $employment) {}
+
     /**
      * @param  array<string, mixed>  $formData
      *
@@ -85,6 +89,12 @@ final class OnboardingFormDataSchemaValidationService
     ): void {
         if (! $forSubmittedStatus) {
             return;
+        }
+
+        foreach (self::RETIRED_UPLOAD_FIELDS as $field) {
+            if (strtolower($this->normalizedNonEmptyString($formData[$field] ?? null) ?? '') === 'yes') {
+                throw ValidationException::withMessages([$field => [__('Personnel evidence is handled through the dedicated evidence workflow.')]]);
+            }
         }
 
         $schema = $template->form_schema ?? [];
@@ -519,19 +529,17 @@ final class OnboardingFormDataSchemaValidationService
         array $formData,
         ?Employee $employee,
     ): ?string {
-        $formValue = $this->normalizedNonEmptyString(
-            $formData[self::CONTRACT_START_DATE_FIELD] ?? null
-        );
-        if ($formValue !== null && preg_match('/^\d{4}-\d{2}-\d{2}$/', $formValue) === 1) {
-            return $formValue;
+        if ($employee !== null) {
+            $basis = $this->employment->basis($employee->tenant_id, $employee->id, now());
+            $period = $basis['current'] ?? $basis['future'];
+            if ($period !== null) {
+                return $period->valid_from->toDateString();
+            }
         }
 
-        $employeeStartDate = $employee?->contract_start_date?->toDateString();
-        if (is_string($employeeStartDate) && preg_match('/^\d{4}-\d{2}-\d{2}$/', $employeeStartDate) === 1) {
-            return $employeeStartDate;
-        }
+        $proposal = $this->normalizedNonEmptyString($formData[self::CONTRACT_START_DATE_FIELD] ?? null);
 
-        return null;
+        return $proposal !== null && preg_match('/^\d{4}-\d{2}-\d{2}$/', $proposal) === 1 ? $proposal : null;
     }
 
     /**

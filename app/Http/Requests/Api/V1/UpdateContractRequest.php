@@ -7,7 +7,6 @@ declare(strict_types=1);
 
 namespace App\Http\Requests\Api\V1;
 
-use App\Http\Middleware\InjectTenantId;
 use App\Models\Contract;
 use Illuminate\Support\Str;
 use Illuminate\Validation\Validator;
@@ -35,12 +34,9 @@ final class UpdateContractRequest extends ContractRequest
         return [
             function (Validator $validator): void {
                 $this->rejectMutationQueryParameters($validator);
-                $originalBodyKeys = $this->attributes->get(
-                    InjectTenantId::ORIGINAL_BODY_KEYS_ATTRIBUTE,
-                    [],
-                );
+                $originalBodyKeys = $this->getInputSource()->keys();
 
-                if (is_array($originalBodyKeys) && $originalBodyKeys === []) {
+                if ($originalBodyKeys === []) {
                     $validator->errors()->add('contract', 'At least one Contract property is required.');
                 }
 

@@ -35,17 +35,15 @@ return Application::configure(basePath: dirname(__DIR__))
         ]);
 
         $middleware->alias([
-            'tenant' => App\Http\Middleware\SetTenant::class,
-            'tenant.inject' => App\Http\Middleware\InjectTenantId::class,
-            'check.organizational.scope' => App\Http\Middleware\CheckOrganizationalScope::class,
+            'membership.active' => App\Http\Middleware\BindActiveMembership::class,
             'health.throttle' => App\Http\Middleware\HealthThrottle::class,
             'abilities' => Laravel\Sanctum\Http\Middleware\CheckAbilities::class,
             'ability' => Laravel\Sanctum\Http\Middleware\CheckForAnyAbility::class,
-            'permission' => Spatie\Permission\Middleware\PermissionMiddleware::class,
-            'role' => Spatie\Permission\Middleware\RoleMiddleware::class,
-            'ensure.pre_contract' => App\Http\Middleware\EnsurePreContract::class,
-            'ensure.not_pre_contract' => App\Http\Middleware\EnsureNotPreContract::class,
         ]);
+        $middleware->prependToPriorityList(
+            Illuminate\Routing\Middleware\SubstituteBindings::class,
+            App\Http\Middleware\BindActiveMembership::class,
+        );
 
         // Apply security headers globally to all requests (including API routes and Sanctum routes like /sanctum/csrf-cookie)
         $middleware->append(App\Http\Middleware\SecurityHeaders::class);
@@ -68,7 +66,6 @@ return Application::configure(basePath: dirname(__DIR__))
         $middleware->api(append: [
             // Run locale resolution again after Sanctum's stateful pipeline so authenticated users can override Accept-Language.
             App\Http\Middleware\SetLocaleFromHeader::class,
-            App\Http\Middleware\InjectTenantId::class,
         ]);
 
         // Configure CSRF protection
@@ -83,6 +80,8 @@ return Application::configure(basePath: dirname(__DIR__))
             return $request->is('v1', 'v1/*') || $request->expectsJson();
         };
 
+        $exceptions->dontFlash(['employee_proof', 'token']);
+        $exceptions->dontReport([DuplicateResourceException::class]);
         $exceptions->render(function (CustomerTransactionalEditException $e, Request $request) use ($shouldRenderApiJson) {
             if (! $shouldRenderApiJson($request)) {
                 return null;

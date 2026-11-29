@@ -9,50 +9,20 @@ use App\Http\Resources\EmployeeResource;
 use App\Models\Employee;
 use App\Models\EmployeeAddress;
 use Illuminate\Foundation\Testing\RefreshDatabase;
-use Illuminate\Http\Request;
 
 uses(RefreshDatabase::class)->group('bewachv', 'resource', 'unit');
-
-function employeeResourceRequest(bool $canReadSensitive = false, bool $canReadSalary = false): Request
-{
-    $request = Request::create('/v1/employees/test', 'GET');
-
-    $request->setUserResolver(static fn (): object => new class($canReadSensitive, $canReadSalary)
-    {
-        public function __construct(
-            private readonly bool $canReadSensitive,
-            private readonly bool $canReadSalary,
-        ) {}
-
-        public function can(string $permission): bool
-        {
-            return match ($permission) {
-                'employees.read_sensitive' => $this->canReadSensitive,
-                'employees.read_salary' => $this->canReadSalary,
-                default => false,
-            };
-        }
-    });
-
-    return $request;
-}
 
 test('EmployeeResource includes all BewachV fields', function () {
     $employee = Employee::factory()->withCompleteBewachvData()->create();
     $employee->load('addresses');
-    $resource = new EmployeeResource($employee);
-    $array = $resource->toArray(employeeResourceRequest(true));
+    $resource = new EmployeeResource($employee, true);
+    $array = $resource->toArray(request());
 
     // BWR tracking
     expect($array)->toHaveKey('bwr_id')
         ->and($array)->toHaveKey('bwr_status')
         ->and($array)->toHaveKey('bwr_registered_at')
-        ->and($array)->toHaveKey('bwr_submission_date')
-        ->and($array)->toHaveKey('bwr_notes');
-
-    // Retention
-    expect($array)->toHaveKey('employment_end_date')
-        ->and($array)->toHaveKey('retention_period_end');
+        ->and($array)->toHaveKey('bwr_submission_date');
 
     // Identity
     expect($array)->toHaveKey('gender')
@@ -76,9 +46,7 @@ test('EmployeeResource includes all BewachV fields', function () {
     // ID document
     expect($array)->toHaveKey('id_document_type')
         ->and($array)->toHaveKey('id_document_number')
-        ->and($array)->toHaveKey('id_document_expiry')
-        ->and($array)->toHaveKey('id_document_copy_path')
-        ->and($array)->toHaveKey('id_document_copy_deleted_at');
+        ->and($array)->toHaveKey('id_document_expiry');
 
     // Sachkunde
     expect($array)->toHaveKey('sachkunde_ihk_number')
@@ -90,8 +58,6 @@ test('EmployeeResource includes all BewachV fields', function () {
         ->and($array)->toHaveKey('work_permit_number')
         ->and($array)->toHaveKey('work_permit_expiry')
         ->and($array)->toHaveKey('work_permit_issued_by')
-        ->and($array)->toHaveKey('work_permit_copy_path')
-        ->and($array)->toHaveKey('work_permit_copy_deleted_at')
         ->and($array)->toHaveKey('requires_work_permit')
         ->and($array)->toHaveKey('has_valid_work_authorization')
         ->and($array)->toHaveKey('expiring_documents');
@@ -108,6 +74,11 @@ test('EmployeeResource includes all BewachV fields', function () {
         ->and($array)->toHaveKey('evacuation_cert_date')
         ->and($array)->toHaveKey('evacuation_cert_expiry')
         ->and($array)->toHaveKey('additional_certifications');
+    expect($array)->not->toHaveKeys([
+        'bwr_notes', 'employment_end_date', 'retention_period_end',
+        'id_document_copy_path', 'id_document_copy_deleted_at',
+        'work_permit_copy_path', 'work_permit_copy_deleted_at',
+    ]);
 });
 
 test('EmployeeResource serializes emergency contacts', function () {
@@ -125,8 +96,8 @@ test('EmployeeResource serializes emergency contacts', function () {
         'emergency_contacts' => $emergencyContacts,
     ]);
 
-    $resource = new EmployeeResource($employee);
-    $array = $resource->toArray(employeeResourceRequest(true));
+    $resource = new EmployeeResource($employee, true);
+    $array = $resource->toArray(request());
 
     expect($array['emergency_contacts'])->toBeArray()
         ->and($array['emergency_contacts'])->toEqual($emergencyContacts);
@@ -139,8 +110,8 @@ test('EmployeeResource formats dates consistently', function () {
         'id_document_expiry' => '2030-12-31',
     ]);
 
-    $resource = new EmployeeResource($employee);
-    $array = $resource->toArray(employeeResourceRequest(true));
+    $resource = new EmployeeResource($employee, true);
+    $array = $resource->toArray(request());
 
     // Dates should be serialized as strings or Carbon instances
     expect($array['bwr_registered_at'])->not->toBeNull()
@@ -167,7 +138,7 @@ test('EmployeeResource omits regulated identifiers without employees.read_sensit
     $employee = Employee::factory()->withCompleteBewachvData()->create();
 
     $resource = new EmployeeResource($employee);
-    $array = $resource->resolve(employeeResourceRequest(false));
+    $array = $resource->resolve(request());
 
     expect($array)->not->toHaveKeys([
         'tax_id',
@@ -185,8 +156,8 @@ test('EmployeeResource omits salary fields without employees.read_salary', funct
         'hourly_rate' => '24.50',
     ]);
 
-    $resource = new EmployeeResource($employee);
-    $array = $resource->resolve(employeeResourceRequest(true, false));
+    $resource = new EmployeeResource($employee, true);
+    $array = $resource->resolve(request());
 
     expect($array)->not->toHaveKey('hourly_rate');
 });
@@ -196,8 +167,8 @@ test('EmployeeResource includes work authorization compliance context', function
         'work_permit_expiry' => now()->addDays(5)->toDateString(),
     ]);
 
-    $resource = new EmployeeResource($employee);
-    $array = $resource->resolve(employeeResourceRequest(true));
+    $resource = new EmployeeResource($employee, true);
+    $array = $resource->resolve(request());
 
     expect($array['requires_work_permit'])->toBeTrue()
         ->and($array['has_valid_work_authorization'])->toBeTrue()
@@ -220,8 +191,8 @@ test('EmployeeResource includes certification expiry context', function () {
         ],
     ]);
 
-    $resource = new EmployeeResource($employee);
-    $array = $resource->resolve(employeeResourceRequest(true));
+    $resource = new EmployeeResource($employee, true);
+    $array = $resource->resolve(request());
 
     expect($array['firearms_license_number'])->toBe($employee->firearms_license_number)
         ->and($array['additional_certifications'])->toBeArray()
@@ -268,8 +239,8 @@ test('EmployeeResource preserves BWR-ID leading zeros', function () {
 test('EmployeeResource does not expose encrypted field names', function () {
     $employee = Employee::factory()->withCompleteBewachvData()->create();
     $employee->load('addresses');
-    $resource = new EmployeeResource($employee);
-    $array = $resource->toArray(employeeResourceRequest(true));
+    $resource = new EmployeeResource($employee, true);
+    $array = $resource->toArray(request());
 
     // Encrypted fields should not have _enc suffix in API
     expect($array)->not->toHaveKey('birth_name_enc')
