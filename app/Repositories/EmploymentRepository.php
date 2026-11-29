@@ -73,8 +73,11 @@ final class EmploymentRepository
         return EmploymentPeriod::query()->create($attributes)->refresh();
     }
 
-    public function end(EmploymentPeriod $period, DateTimeInterface $until, string $evidenceId): EmploymentPeriod
+    public function end(EmploymentPeriod $period, DateTimeInterface $until, string $evidenceId, ?string $verificationId = null): EmploymentPeriod
     {
+        if ($verificationId !== null) {
+            $period->forceFill(['end_verification' => $verificationId]);
+        }
         $period->update(['valid_until' => $until, 'end_evidence_id' => $evidenceId]);
 
         return $period->refresh();

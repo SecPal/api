@@ -8,7 +8,9 @@ namespace App\Services;
 use App\Exceptions\EmployeeDocumentFileNotFoundException;
 use App\Models\Employee;
 use App\Models\EmployeeDocument;
+use App\Services\PersonnelEvidence\PrivacyRecovery;
 use Illuminate\Http\UploadedFile;
+use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
 
@@ -20,6 +22,7 @@ class EmployeeDocumentStorageService
     public function __construct(
         private readonly TenantPayloadCipher $cipher,
         private readonly TenantFilePublication $publication,
+        private readonly PrivacyRecovery $personnel,
     ) {}
 
     /**
@@ -86,6 +89,10 @@ class EmployeeDocumentStorageService
      */
     public function retrieve(EmployeeDocument $document): string
     {
+        $classified = $document->getAttribute('evidence_class') !== null;
+        if ($classified) {
+            $this->personnel->assertContentAvailable($document);
+        }
         $storage = Storage::disk('local');
 
         if (! $storage->exists($document->file_path)) {
@@ -97,7 +104,9 @@ class EmployeeDocumentStorageService
             throw new \RuntimeException('Failed to read encrypted employee document blob');
         }
 
-        $employee = $document->employee;
+        $employee = $classified
+            ? Employee::withTrashed()->where('tenant_id', $document->tenant_id)->find($document->employee_id)
+            : $document->employee;
         if ($employee === null) {
             throw new \RuntimeException('Employee document is missing its employee relation');
         }
@@ -115,6 +124,9 @@ class EmployeeDocumentStorageService
      */
     public function delete(EmployeeDocument $document): void
     {
+        if ($document->getAttribute('evidence_class') !== null) {
+            throw new \LogicException('Classified personnel evidence requires authorized storage custody for physical destruction.');
+        }
         $storage = Storage::disk('local');
 
         if ($storage->exists($document->file_path) && $storage->delete($document->file_path) === false) {
@@ -126,10 +138,22 @@ class EmployeeDocumentStorageService
     public function deleteUnreferenced(string $path, \Throwable $failure): void
     {
         $this->publication->reconcile($path, static function () use ($path, $failure): void {
-            if (! EmployeeDocument::withTrashed()->useWritePdo()->where('file_path', $path)->exists()
+            $references = EmployeeDocument::withTrashed()->useWritePdo()->where('file_path', $path);
+            if (Schema::hasColumn('employee_documents', 'privacy_object_version')) {
+                $references->orWhere('privacy_object_version', hash('sha256', $path));
+            }
+            if (! $references->exists()
                 && Storage::disk('local')->delete($path) === false) {
                 throw new \RuntimeException('Failed to remove unreferenced encrypted employee document', previous: $failure);
             }
         });
+    }
+
+    public static function safeFilename(string $fileName): string
+    {
+        $sanitized = preg_replace('/[\x00-\x1F\x7F]+/', '', $fileName) ?? '';
+        $sanitized = trim(str_replace(['\\', '/', '"', ';'], '_', $sanitized));
+
+        return $sanitized === '' ? 'document' : $sanitized;
     }
 }

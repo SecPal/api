@@ -7,6 +7,8 @@ declare(strict_types=1);
 
 namespace App\Services\Access;
 
+use App\Services\PersonnelEvidence\EvidencePermissions;
+
 /** Explicit actions in the clean Tenant authorization contract. */
 final class AccessPermissionCatalog
 {
@@ -67,7 +69,7 @@ final class AccessPermissionCatalog
     {
         return [
             ...self::ADMINISTRATION, ...array_values(self::SELF_SERVICE_DELEGATION), ...self::TENANT_WIDE, ...self::SELF_SERVICE,
-            ...self::ESTABLISHMENT, ...self::CUSTOMER, ...self::CONTRACT, 'sites.create', ...self::SITE,
+            ...self::ESTABLISHMENT, ...self::CUSTOMER, ...self::CONTRACT, 'sites.create', ...self::SITE, ...EvidencePermissions::codes(),
         ];
     }
 
@@ -80,7 +82,8 @@ final class AccessPermissionCatalog
             in_array($permission, self::ESTABLISHMENT, true) => in_array($scope, [AccessScopeType::Tenant, AccessScopeType::Establishment], true),
             $permission === 'sites.create' || in_array($permission, self::CUSTOMER, true) => in_array($scope, [AccessScopeType::Tenant, AccessScopeType::Establishment, AccessScopeType::Customer], true),
             in_array($permission, self::CONTRACT, true) => in_array($scope, [AccessScopeType::Tenant, AccessScopeType::Customer], true),
-            default => $scope !== AccessScopeType::LinkedEmployee && in_array($permission, self::SITE, true),
+            default => EvidencePermissions::applies($permission, $scope)
+                || ($scope !== AccessScopeType::LinkedEmployee && in_array($permission, self::SITE, true)),
         };
     }
 
@@ -96,6 +99,6 @@ final class AccessPermissionCatalog
 
     public static function delegationCeiling(string $permission): string
     {
-        return self::SELF_SERVICE_DELEGATION[$permission] ?? $permission;
+        return self::SELF_SERVICE_DELEGATION[$permission] ?? EvidencePermissions::delegationCeiling($permission);
     }
 }

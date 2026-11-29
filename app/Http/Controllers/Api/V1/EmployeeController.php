@@ -323,7 +323,7 @@ class EmployeeController extends Controller
             abort(Response::HTTP_UNPROCESSABLE_ENTITY);
         }
 
-        if ($oldStatus !== $newStatus && ! $this->isAllowedBwrStatusTransition($oldStatus, $newStatus)) {
+        if (! BwrReportingReadiness::permitsTransition($oldStatus, $newStatus)) {
             return response()->json([
                 'message' => sprintf('BWR status transition from %s to %s is not allowed.', $oldStatus, $newStatus),
             ], Response::HTTP_UNPROCESSABLE_ENTITY);
@@ -580,18 +580,5 @@ class EmployeeController extends Controller
         }
 
         return $prefix.str_pad((string) $nextNumber, 4, '0', STR_PAD_LEFT);
-    }
-
-    private function isAllowedBwrStatusTransition(string $currentStatus, string $newStatus): bool
-    {
-        $allowedTransitions = [
-            'not_registered' => ['pending'],
-            'pending' => ['active', 'suspended', 'revoked'],
-            'active' => ['suspended', 'revoked'],
-            'suspended' => ['active', 'revoked'],
-            'revoked' => ['active'],
-        ];
-
-        return in_array($newStatus, $allowedTransitions[$currentStatus] ?? [], true);
     }
 }

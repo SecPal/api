@@ -15,6 +15,19 @@ use Illuminate\Support\Collection;
 
 final class BwrReportingReadiness
 {
+    public static function permitsTransition(string $current, string $next): bool
+    {
+        $allowed = [
+            'not_registered' => ['pending'],
+            'pending' => ['active', 'suspended', 'revoked'],
+            'active' => ['suspended', 'revoked'],
+            'suspended' => ['active', 'revoked'],
+            'revoked' => ['active'],
+        ];
+
+        return isset($allowed[$current]) && ($next === $current || in_array($next, $allowed[$current], true));
+    }
+
     /** @return list<string> */
     public function errors(Employee $employee): array
     {
