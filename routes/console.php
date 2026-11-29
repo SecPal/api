@@ -80,16 +80,6 @@ Schedule::command('activity:apply-retention')
     ->onOneServer()
     ->withoutOverlapping(180);
 
-// Schedule: Delete expired terminated employee data daily at 02:30
-// Runs after activity retention so the deletion event itself starts a fresh retention window.
-// OVERLAP_PROTECTED: database and object-storage deletion must not overlap;
-// retention_period_end remains durable catch-up authority.
-Schedule::command('employees:delete-expired')
-    ->dailyAt('02:30')
-    ->name('employee-retention-deletion')
-    ->onOneServer()
-    ->withoutOverlapping(180);
-
 // Schedule: Monitor OpenTimestamp health every 6 hours
 // Checks library version, calendar server availability, and functionality
 // Logs warnings if configured calendar/provider operations are unavailable

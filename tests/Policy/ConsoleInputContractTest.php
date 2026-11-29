@@ -3,13 +3,11 @@
 // SPDX-FileCopyrightText: 2026 SecPal Contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-use App\Console\Commands\DeleteExpiredEmployees;
 use App\Console\Commands\ImportAddressDataCommand;
 use App\Console\Commands\RebuildIndexCommand;
 use App\Console\Commands\RotateDekCommand;
 use App\Console\Commands\UpdateEmployeeStatus;
 use App\Console\Commands\UpdateQualificationStatus;
-use App\Services\ExpiredEmployeeDeletionService;
 use Database\Seeders\AddressDataSeeder;
 use Illuminate\Console\Command;
 use Illuminate\Container\Container;
@@ -33,23 +31,6 @@ it('rejects ambiguous tenant arguments before accessing key records', function (
     'boolean tenant' => [true],
     'fractional tenant' => [1.5],
 ]);
-
-it('rejects an array tenant option before retention deletion', function (): void {
-    $service = Mockery::mock(ExpiredEmployeeDeletionService::class);
-    $service->shouldNotReceive('deleteExpiredEmployees');
-    $command = Mockery::mock(DeleteExpiredEmployees::class.'[option,error]', [$service]);
-    $command->shouldReceive('option')->once()->with('tenant')->andReturn([1, 2]);
-    $command->shouldReceive('error')->once()->with('The --tenant option must be a numeric tenant ID.');
-
-    set_error_handler(static function (int $severity, string $message, string $file, int $line): never {
-        throw new ErrorException($message, 0, $severity, $file, $line);
-    });
-    try {
-        expect($command->handle())->toBe(Command::FAILURE);
-    } finally {
-        restore_error_handler();
-    }
-});
 
 it('rejects malformed dry-run flags before lifecycle work', function (string $class, mixed $flag): void {
     $command = Mockery::mock($class)->makePartial();

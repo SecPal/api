@@ -38,6 +38,7 @@ final class EmploymentSchema
                 $table->timestampTz('valid_from', 6);
                 $table->timestampTz('valid_until', 6)->nullable();
                 $table->uuid('end_evidence_id')->nullable();
+                $table->uuid('end_verification')->nullable();
 
                 $table->unique(['tenant_id', 'employee_id', 'id'], 'employment_periods_owner_unique');
                 $table->foreign(['tenant_id', 'employee_id'], 'employment_periods_employee_foreign')
@@ -53,9 +54,10 @@ final class EmploymentSchema
                 $table->uuid('employee_id');
                 $table->uuid('employment_period_id');
                 $table->uuid('evidence_id');
+                $table->uuid('verification_id')->nullable();
                 $table->timestampTz('valid_until', 6);
                 $table->timestampTz('recorded_at', 6);
-                $table->unique(['tenant_id', 'employment_period_id', 'valid_until'], 'employment_ends_boundary_unique');
+                $table->unique('verification_id', 'employment_ends_verified_unique');
                 $table->foreign(['tenant_id', 'employee_id', 'employment_period_id'], 'employment_ends_period_foreign')
                     ->references(['tenant_id', 'employee_id', 'id'])->on('employment_periods')->restrictOnDelete();
                 $table->foreign(['employee_id', 'evidence_id'], 'employment_ends_evidence_foreign')
@@ -89,7 +91,7 @@ final class EmploymentSchema
                     ADD CONSTRAINT employment_periods_valid_interval
                         CHECK (isfinite(valid_from) AND (valid_until IS NULL OR (isfinite(valid_until) AND valid_until > valid_from))),
                     ADD CONSTRAINT employment_periods_end_evidence_required
-                        CHECK ((valid_until IS NULL) = (end_evidence_id IS NULL)),
+                        CHECK ((valid_until IS NULL) = (end_evidence_id IS NULL) AND (end_verification IS NULL OR valid_until IS NOT NULL)),
                     ADD CONSTRAINT employment_periods_no_overlap EXCLUDE USING gist (
                         employee_id WITH =, tstzrange(valid_from, valid_until, '[)') WITH &&
                     ),
@@ -98,20 +100,47 @@ final class EmploymentSchema
                         REFERENCES employment_terms_versions (tenant_id, employment_period_id, effective_from, id)
                         DEFERRABLE INITIALLY DEFERRED;
 
+                CREATE UNIQUE INDEX employment_ends_boundary_unique ON employment_period_ends (tenant_id, employment_period_id, valid_until)
+                    WHERE verification_id IS NULL;
+
                 CREATE FUNCTION enforce_employment_period_history() RETURNS trigger
                 LANGUAGE plpgsql SET search_path TO pg_catalog, pg_temp AS $$
+                DECLARE
+                    approval_matches boolean;
                 BEGIN
+                    IF TG_OP = 'INSERT' AND NEW.end_verification IS NULL THEN
+                        RETURN NEW;
+                    END IF;
                     IF TG_OP <> 'UPDATE' THEN
                         RAISE EXCEPTION 'Employment periods are retained' USING ERRCODE = '23514';
                     END IF;
 
                     IF (OLD.id, OLD.tenant_id, OLD.employee_id, OLD.valid_from, OLD.initial_terms_id)
                         IS DISTINCT FROM (NEW.id, NEW.tenant_id, NEW.employee_id, NEW.valid_from, NEW.initial_terms_id)
-                        OR (OLD.valid_until IS NOT NULL AND (
+                        OR (OLD.end_verification IS NOT NULL AND (
+                            NEW.end_verification IS NULL OR (NEW.end_verification = OLD.end_verification
+                                AND (NEW.valid_until, NEW.end_evidence_id) IS DISTINCT FROM (OLD.valid_until, OLD.end_evidence_id))
+                        ))
+                        OR (OLD.valid_until IS NOT NULL AND NEW.end_verification IS NULL AND (
                             NEW.valid_until IS NULL OR NEW.valid_until > OLD.valid_until
                             OR (NEW.valid_until = OLD.valid_until AND NEW.end_evidence_id <> OLD.end_evidence_id)
                         )) THEN
                         RAISE EXCEPTION 'Employment period history cannot be replaced' USING ERRCODE = '23514';
+                    END IF;
+                    IF NEW.end_verification IS NOT NULL AND NEW.end_verification IS DISTINCT FROM OLD.end_verification THEN
+                        IF to_regclass(format('%I.personnel_employment_end_approvals', TG_TABLE_SCHEMA)) IS NULL THEN
+                            RAISE EXCEPTION 'Verified employment end authority is unavailable' USING ERRCODE = '23514';
+                        END IF;
+                        EXECUTE format(
+                            'SELECT EXISTS (SELECT 1 FROM %I.personnel_employment_end_approvals
+                             WHERE tenant_id = $1 AND employee_id = $2 AND period_id = $3 AND id = $4
+                               AND effective_at = $5 AND evidence_id = $6 AND previous_approval_id IS NOT DISTINCT FROM $7)',
+                            TG_TABLE_SCHEMA
+                        ) INTO approval_matches USING NEW.tenant_id, NEW.employee_id, NEW.id, NEW.end_verification,
+                            NEW.valid_until, NEW.end_evidence_id, OLD.end_verification;
+                        IF NOT approval_matches THEN
+                            RAISE EXCEPTION 'Employment end approval does not match the exact period and predecessor' USING ERRCODE = '23514';
+                        END IF;
                     END IF;
 
                     RETURN NEW;
@@ -119,7 +148,7 @@ final class EmploymentSchema
                 $$;
 
                 CREATE TRIGGER employment_periods_history
-                    BEFORE UPDATE OR DELETE ON employment_periods
+                    BEFORE INSERT OR UPDATE OR DELETE ON employment_periods
                     FOR EACH ROW EXECUTE FUNCTION enforce_employment_period_history();
 
                 CREATE TRIGGER employment_periods_no_truncate
@@ -130,12 +159,13 @@ final class EmploymentSchema
                 LANGUAGE plpgsql SET search_path TO pg_catalog, pg_temp AS $$
                 BEGIN
                     IF NEW.valid_until IS NOT NULL
-                        AND (TG_OP = 'INSERT' OR NEW.valid_until IS DISTINCT FROM OLD.valid_until) THEN
+                        AND (TG_OP = 'INSERT' OR (NEW.valid_until, NEW.end_verification)
+                            IS DISTINCT FROM (OLD.valid_until, OLD.end_verification)) THEN
                         EXECUTE format(
                             'INSERT INTO %I.employment_period_ends
-                             (tenant_id, employee_id, employment_period_id, valid_until, evidence_id)
-                             VALUES ($1, $2, $3, $4, $5)', TG_TABLE_SCHEMA
-                        ) USING NEW.tenant_id, NEW.employee_id, NEW.id, NEW.valid_until, NEW.end_evidence_id;
+                             (tenant_id, employee_id, employment_period_id, valid_until, evidence_id, verification_id)
+                             VALUES ($1, $2, $3, $4, $5, $6)', TG_TABLE_SCHEMA
+                        ) USING NEW.tenant_id, NEW.employee_id, NEW.id, NEW.valid_until, NEW.end_evidence_id, NEW.end_verification;
                     END IF;
 
                     RETURN NEW;
@@ -158,10 +188,10 @@ final class EmploymentSchema
                         'SELECT EXISTS (
                              SELECT 1 FROM %I.employment_periods
                              WHERE tenant_id = $1 AND employee_id = $2 AND id = $3
-                               AND valid_until = $4 AND end_evidence_id = $5
+                               AND valid_until = $4 AND end_evidence_id = $5 AND end_verification IS NOT DISTINCT FROM $6
                          )', TG_TABLE_SCHEMA
                     ) INTO current_end USING NEW.tenant_id, NEW.employee_id, NEW.employment_period_id,
-                        NEW.valid_until, NEW.evidence_id;
+                        NEW.valid_until, NEW.evidence_id, NEW.verification_id;
                     IF NOT current_end THEN
                         RAISE EXCEPTION 'Employment end must match the accepted period boundary' USING ERRCODE = '23514';
                     END IF;
@@ -172,7 +202,7 @@ final class EmploymentSchema
                 $$;
 
                 CREATE TRIGGER employment_periods_record_end
-                    AFTER INSERT OR UPDATE OF valid_until, end_evidence_id ON employment_periods
+                    AFTER INSERT OR UPDATE OF valid_until, end_evidence_id, end_verification ON employment_periods
                     FOR EACH ROW EXECUTE FUNCTION record_employment_period_end();
 
                 CREATE TRIGGER employment_ends_history

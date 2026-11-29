@@ -184,27 +184,38 @@ final readonly class TenantMembershipService
      * @param  Closure(): T  $write
      * @return T
      */
-    public function changeEmployment(int $tenantId, string $employeeId, Closure $write, bool $requiredActive = true): mixed
-    {
+    public function changeEmployment(
+        int $tenantId,
+        string $employeeId,
+        Closure $write,
+        bool $requiredActive = true,
+        ?string $decisionActorId = null,
+    ): mixed {
         if (! Str::isUuid($employeeId)) {
             throw (new ModelNotFoundException)->setModel(Employee::class);
         }
 
+        $actor = $decisionActorId === null ? [] : [$this->accountId($decisionActorId)];
+        $discovery = fn (): array => [...$this->memberships->usersForEmployee($tenantId, $employeeId), ...$actor];
+
         return $this->lifecycle->run(
-            fn (): array => $this->memberships->usersForEmployee($tenantId, $employeeId),
-            function (array $accounts) use ($tenantId, $employeeId, $write, $requiredActive): mixed {
+            $discovery,
+            function (array $accounts) use ($tenantId, $employeeId, $write, $requiredActive, $actor): mixed {
                 foreach ($accounts as $account) {
                     if (! $this->memberships->fenceUser($account)) {
                         throw new DeadlockException('The employment membership transaction must be retried.', 40001);
                     }
                 }
                 $this->employment->lockEmployee($tenantId, $employeeId, $requiredActive);
-                if ($this->memberships->usersForEmployee($tenantId, $employeeId) !== $accounts) {
+                $linked = $this->memberships->usersForEmployee($tenantId, $employeeId);
+                $current = array_unique([...$linked, ...$actor]);
+                sort($current, SORT_STRING);
+                if ($current !== $accounts) {
                     throw new DeadlockException('The employment membership transaction must be retried.', 40001);
                 }
 
                 $memberships = [];
-                foreach ($accounts as $account) {
+                foreach ($linked as $account) {
                     $membership = $this->memberships->find($tenantId, $account) ?? throw new LogicException('Locked membership is unavailable.');
                     $this->reconcilePriorBasis($membership);
                     $memberships[] = $membership;
@@ -219,6 +230,7 @@ final readonly class TenantMembershipService
                 return $result;
             },
             attempts: 2,
+            wait: $decisionActorId === null || DB::transactionLevel() === 0,
         );
     }
 
