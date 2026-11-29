@@ -33,7 +33,7 @@ return new class extends Migration
                 WHERE operation_type = 'invitation' AND NOT quarantined AND NOT delivery_enqueued
                     AND delivery_state IN ('pending', 'retryable_failed');
 
-            CREATE FUNCTION global_identity_attempt_recipient_immutable() RETURNS trigger
+            CREATE OR REPLACE FUNCTION global_identity_attempt_recipient_immutable() RETURNS trigger
             LANGUAGE plpgsql AS $$
             BEGIN
                 IF OLD.delivery_attempt_id IS NOT NULL AND NEW.delivery_attempt_id IS NOT NULL

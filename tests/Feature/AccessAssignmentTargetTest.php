@@ -129,6 +129,16 @@ it('stores only tenant-bound invitation plans before an operation is accepted', 
     ]))->toThrow(QueryException::class, 'tenant_invitations_inviter_foreign');
 });
 
+it('rebuilds identity delivery constraints with migrate fresh in the same isolated schema', function (): void {
+    expect(DB::scalar('SELECT current_schema()'))->toBe($this->schema);
+    $this->artisan('migrate:fresh', ['--force' => true])->assertSuccessful();
+    expect(Schema::hasColumns('global_identity_operations', ['delivery_enqueued', 'delivery_recipient_email_version']))->toBeTrue()
+        ->and(DB::scalar(<<<'SQL'
+            SELECT count(*) FROM pg_trigger
+            WHERE tgrelid = 'global_identity_operations'::regclass AND tgname = 'global_identity_attempt_recipient_binding'
+            SQL))->toBe(1);
+});
+
 it('provisions a named tenant and one initial invitation only with the exact deployment approval', function (): void {
     $this->artisan('migrate:rollback', [
         '--force' => true,
