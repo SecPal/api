@@ -10,6 +10,7 @@ namespace App\Services\GlobalIdentity;
 use App\Exceptions\GlobalIdentityDeliveryKeyUnavailable;
 use App\Exceptions\GlobalIdentityKeyException;
 use App\Models\GlobalIdentityOperation;
+use App\Models\User;
 use Carbon\CarbonImmutable;
 use Closure;
 use Illuminate\Database\Eloquent\Collection;
@@ -56,6 +57,10 @@ final readonly class GlobalIdentityOperationService
     {
         $accounts = $observed->map(static fn (GlobalIdentityOperation $operation): ?string => $operation->user_id)
             ->filter(static fn (?string $account): bool => $account !== null)->unique()->values()->all();
+        if ($this->subject instanceof GlobalIdentityInvitationReissue) {
+            $ids = $observed->map(static fn (GlobalIdentityOperation $operation): string => $operation->id)->values()->all();
+            $accounts = [...$accounts, ...$this->subject->replacementIssuerAccounts(array_values($ids))];
+        }
 
         return $this->lifecycle->run(array_values($accounts), static fn (): mixed => $action(
             GlobalIdentityOperation::query()->whereKey($observed->modelKeys())->orderBy('id')->lockForUpdate()->get(),
@@ -137,9 +142,17 @@ final readonly class GlobalIdentityOperationService
 
                 return null;
             }
+            $bound = $this->boundInvitationUser($operation);
+            $recipientVersion = $bound === null ? null : User::query()->find($bound)?->email_version;
+            if ($bound !== null && $recipientVersion === null) {
+                $this->terminalize($operation, GlobalIdentityTerminalReason::Superseded);
+
+                return null;
+            }
             $this->save($operation, [
                 'delivery_state' => GlobalIdentityDeliveryState::Claimed,
                 'delivery_attempt_id' => (string) Str::uuid(),
+                'delivery_recipient_email_version' => $recipientVersion,
                 'delivery_fence_version' => $operation->delivery_fence_version + 1,
                 'delivery_attempt_count' => $operation->delivery_attempt_count + 1,
                 'lease_expires_at' => now()->addSeconds(self::LEASE_SECONDS),
@@ -158,7 +171,7 @@ final readonly class GlobalIdentityOperationService
 
     public function commitDispatch(#[SensitiveParameter] GlobalIdentityOperation $claim, bool $usesIdempotencyKey = false): bool
     {
-        return $this->locked($claim->id, function (GlobalIdentityOperation $operation) use ($claim, $usesIdempotencyKey): bool {
+        return $this->withRecipientFence($claim, fn (): bool => $this->locked($claim->id, function (GlobalIdentityOperation $operation) use ($claim, $usesIdempotencyKey): bool {
             if (! $this->matches($operation, $claim) || ! $this->active($operation)
                 || $operation->delivery_state !== GlobalIdentityDeliveryState::Claimed
                 || ($operation->dispatch_committed_at !== null && $operation->uses_idempotency_key !== $usesIdempotencyKey)) {
@@ -174,6 +187,15 @@ final readonly class GlobalIdentityOperationService
 
                 return false;
             }
+            if (! $this->hasCurrentRecipient($operation)) {
+                if ($operation->dispatch_committed_at === null) {
+                    $this->retryable($operation, 'recipient_changed');
+                } else {
+                    $this->terminalize($operation, GlobalIdentityTerminalReason::Superseded);
+                }
+
+                return false;
+            }
             $this->save($operation, [
                 'delivery_state' => GlobalIdentityDeliveryState::DispatchCommitted,
                 'dispatch_committed_at' => $operation->dispatch_committed_at ?? now(),
@@ -182,7 +204,7 @@ final readonly class GlobalIdentityOperationService
             $this->audit($operation, 'dispatch_committed');
 
             return true;
-        }) ?? false;
+        }) ?? false);
     }
 
     public function preparationFailed(#[SensitiveParameter] GlobalIdentityOperation $claim, bool $keyUnavailable = false): void
@@ -257,13 +279,13 @@ final readonly class GlobalIdentityOperationService
             return null;
         }
 
-        return $this->locked($claim->id, function (GlobalIdentityOperation $operation) use ($claim): ?GlobalIdentityOperation {
+        return $this->withRecipientFence($claim, fn (): ?GlobalIdentityOperation => $this->locked($claim->id, function (GlobalIdentityOperation $operation) use ($claim): ?GlobalIdentityOperation {
             if (! $this->matches($operation, $claim) || ! $this->active($operation)
                 || $operation->delivery_state !== GlobalIdentityDeliveryState::Unknown
                 || $operation->dispatch_committed_at === null || ! $operation->uses_idempotency_key) {
                 return null;
             }
-            if (! $this->subject->isCurrent($operation->context())) {
+            if (! $this->subject->isCurrent($operation->context()) || ! $this->hasCurrentRecipient($operation)) {
                 $this->terminalize($operation, GlobalIdentityTerminalReason::Superseded);
 
                 return null;
@@ -276,7 +298,7 @@ final readonly class GlobalIdentityOperationService
             $this->audit($operation, 'replay_claimed');
 
             return $operation;
-        });
+        }));
     }
 
     public function invalidate(string $id, GlobalIdentityTerminalReason $reason): void
@@ -352,6 +374,29 @@ final readonly class GlobalIdentityOperationService
         } catch (QueryException) {
             throw new GlobalIdentityKeyException('Global identity restore replay unavailable.');
         }
+    }
+
+    /** A cheap observation before out-of-transaction work. Consumption remains authoritative. */
+    public function observesLiveProof(
+        string $id,
+        GlobalIdentityOperationType $type,
+        #[SensitiveParameter] string $token,
+    ): bool {
+        if (! GlobalIdentityOperationContext::isCanonicalId($id)) {
+            return false;
+        }
+        try {
+            $hash = GlobalIdentityOperationCodec::hashToken($token);
+        } catch (GlobalIdentityKeyException) {
+            return false;
+        }
+        $operation = GlobalIdentityOperation::query()->find($id);
+
+        return $operation !== null && $operation->operation_type === $type && ! $operation->quarantined
+            && $operation->delivery_state !== GlobalIdentityDeliveryState::Terminal && $operation->expires_at->isFuture()
+            && $operation->token_hash !== null && hash_equals($operation->token_hash, $hash)
+            && $this->deliveryKeyPermitsProof($operation)
+            && $this->subject->isCurrent($operation->context());
     }
 
     /** @param null|Closure(GlobalIdentityOperation): void $apply */
@@ -464,9 +509,7 @@ final readonly class GlobalIdentityOperationService
         if ($operation->quarantined || $operation->delivery_state === GlobalIdentityDeliveryState::Terminal) {
             return false;
         }
-        $block = $this->keys->deliveryBlockReason($operation->delivery_key_id, $operation->delivery_key_version);
-        if ($block === GlobalIdentityTerminalReason::SecurityRevoked
-            || ($block === GlobalIdentityTerminalReason::KeyUnavailable && $operation->delivery_state !== GlobalIdentityDeliveryState::Delivered)) {
+        if (! $this->deliveryKeyPermitsProof($operation)) {
             return false;
         }
         if (! $operation->expires_at->isFuture()) {
@@ -476,6 +519,14 @@ final readonly class GlobalIdentityOperationService
         }
 
         return $operation->token_hash !== null;
+    }
+
+    private function deliveryKeyPermitsProof(GlobalIdentityOperation $operation): bool
+    {
+        $block = $this->keys->deliveryBlockReason($operation->delivery_key_id, $operation->delivery_key_version);
+
+        return $block !== GlobalIdentityTerminalReason::SecurityRevoked
+            && ($block !== GlobalIdentityTerminalReason::KeyUnavailable || $operation->delivery_state === GlobalIdentityDeliveryState::Delivered);
     }
 
     private function terminalize(GlobalIdentityOperation $operation, GlobalIdentityTerminalReason $reason, bool $keepReservation = false): void
@@ -540,7 +591,7 @@ final readonly class GlobalIdentityOperationService
             'delivery_state' => GlobalIdentityDeliveryState::Delivered,
             'delivered_at' => now(),
             'delivery_token_enc' => null,
-            'recipient_enc' => $operation->operation_type === GlobalIdentityOperationType::PendingEmailChange
+            'recipient_enc' => $operation->operation_type->recipientPurpose() !== null
                 ? $operation->recipient_enc
                 : null,
             'provider_message_reference' => $reference,
@@ -553,6 +604,7 @@ final readonly class GlobalIdentityOperationService
         $this->save($operation, [
             ...$this->clearAttempt(),
             'delivery_state' => GlobalIdentityDeliveryState::Retryable,
+            'delivery_enqueued' => false,
             'delivery_fence_version' => $operation->delivery_fence_version + 1,
             'last_delivery_error_class' => $reason,
         ]);
@@ -575,6 +627,7 @@ final readonly class GlobalIdentityOperationService
     {
         return [
             'delivery_attempt_id' => null,
+            'delivery_recipient_email_version' => null,
             'transport_idempotency_key' => null,
             'transport_identity' => null,
             'uses_idempotency_key' => false,
@@ -582,6 +635,30 @@ final readonly class GlobalIdentityOperationService
             'provider_message_reference' => null,
             'last_delivery_error_class' => null,
         ];
+    }
+
+    private function boundInvitationUser(GlobalIdentityOperation $operation): ?string
+    {
+        return $operation->operation_type === GlobalIdentityOperationType::Invitation ? $operation->user_id : null;
+    }
+
+    /** @template T
+     * @param  Closure(): T  $action
+     * @return T
+     */
+    private function withRecipientFence(GlobalIdentityOperation $claim, Closure $action): mixed
+    {
+        $userId = $this->boundInvitationUser($claim);
+
+        return $userId === null ? $action() : $this->forAccount($userId, $action);
+    }
+
+    private function hasCurrentRecipient(GlobalIdentityOperation $operation): bool
+    {
+        $bound = $this->boundInvitationUser($operation);
+        $version = $operation->delivery_recipient_email_version;
+
+        return $bound === null || ($version !== null && $this->email->checkEmailVersionForDispatch($bound, $version));
     }
 
     private function matches(GlobalIdentityOperation $current, GlobalIdentityOperation $snapshot): bool

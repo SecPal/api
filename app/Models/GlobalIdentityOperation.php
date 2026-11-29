@@ -11,6 +11,7 @@ use App\Services\GlobalIdentity\GlobalIdentityDeliveryState;
 use App\Services\GlobalIdentity\GlobalIdentityOperationContext;
 use App\Services\GlobalIdentity\GlobalIdentityOperationType;
 use Carbon\CarbonImmutable;
+use Carbon\CarbonInterface;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Query\Builder as QueryBuilder;
@@ -29,7 +30,9 @@ use Illuminate\Database\Query\Builder as QueryBuilder;
  * @property string $delivery_key_id
  * @property int $delivery_key_version
  * @property GlobalIdentityDeliveryState $delivery_state
+ * @property bool $delivery_enqueued
  * @property ?string $delivery_attempt_id
+ * @property ?int $delivery_recipient_email_version
  * @property int $delivery_fence_version
  * @property int $delivery_attempt_count
  * @property ?CarbonImmutable $lease_expires_at
@@ -64,6 +67,8 @@ final class GlobalIdentityOperation extends Model
             'recipient_enc' => 'array',
             'delivery_key_version' => 'integer',
             'delivery_state' => GlobalIdentityDeliveryState::class,
+            'delivery_enqueued' => 'boolean',
+            'delivery_recipient_email_version' => 'integer',
             'delivery_fence_version' => 'integer',
             'delivery_attempt_count' => 'integer',
             'lease_expires_at' => 'immutable_datetime',
@@ -95,5 +100,20 @@ final class GlobalIdentityOperation extends Model
                         ->whereColumn('operation_id', 'global_identity_operations.id');
                 });
         });
+    }
+
+    /** @param Builder<self> $query */
+    public function scopePendingInvitationPublication(Builder $query, ?CarbonInterface $dueBefore = null): void
+    {
+        $query->where('operation_type', GlobalIdentityOperationType::Invitation)
+            ->where('expires_at', '>', now())->where('quarantined', false)->where('delivery_enqueued', false);
+        if ($dueBefore === null) {
+            $query->where('delivery_state', GlobalIdentityDeliveryState::Pending);
+
+            return;
+        }
+
+        $query->whereIn('delivery_state', [GlobalIdentityDeliveryState::Pending, GlobalIdentityDeliveryState::Retryable])
+            ->where('updated_at', '<=', $dueBefore);
     }
 }

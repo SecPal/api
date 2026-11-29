@@ -38,9 +38,9 @@ final readonly class CredentialMembershipService
     ) {}
 
     /** @return array{User, PersonalAccessToken|Store} */
-    public function requestCredential(Request $request): array
+    public function requestCredential(Request $request, ?string $guard = null): array
     {
-        $user = $request->user();
+        $user = $request->user($guard);
         if (! $user instanceof User) {
             throw new AuthenticationException;
         }
@@ -53,6 +53,16 @@ final readonly class CredentialMembershipService
         }
 
         throw new AuthenticationException;
+    }
+
+    /** Revalidate the presented global credential inside the caller's account transaction. */
+    public function assertRequestCredential(Request $request, User $expected, string $guard): void
+    {
+        [$user, $credential] = $this->requestCredential($request, $guard);
+        if ($user->id !== $expected->id || DB::transactionLevel() === 0) {
+            throw new AuthenticationException;
+        }
+        $this->binding($user, $credential);
     }
 
     /** @return array{token: string, membership_context: MembershipContext} */

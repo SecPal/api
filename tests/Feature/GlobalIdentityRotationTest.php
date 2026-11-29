@@ -398,6 +398,10 @@ it('delegates current invitation replacements independently to the tenant domain
     $other = User::factory()->create();
     $statuses = [];
     $subject = Mockery::mock(GlobalIdentityInvitationReissue::class);
+    $subject->shouldReceive('replacementIssuerAccounts')->andReturn([]);
+    $subject->shouldReceive('permitsReplacement')->andReturnUsing(function (GlobalIdentityOperationContext $context) use (&$statuses): bool {
+        return ($statuses[$context->id] ?? null) === 'current';
+    });
     $subject->shouldReceive('isCurrent')->andReturnUsing(function (GlobalIdentityOperationContext $context) use (&$statuses): bool {
         return ($statuses[$context->id] ?? null) === 'current';
     });
@@ -557,6 +561,8 @@ it('obtains a delivered invitation replacement from its owning domain', function
     $oldContext = new GlobalIdentityOperationContext(GlobalIdentityOperationType::Invitation, $oldId, null, null, $oldId, $tenantId);
     $address = 'Invitation@secpal.dev';
     $subject = Mockery::mock(GlobalIdentityInvitationReissue::class);
+    $subject->shouldReceive('replacementIssuerAccounts')->andReturn([]);
+    $subject->shouldReceive('permitsReplacement')->withArgs(fn (GlobalIdentityOperationContext $context): bool => $context->id === $oldId)->andReturnTrue();
     $subject->shouldReceive('isCurrent')->withArgs(fn (GlobalIdentityOperationContext $context): bool => $context->id === $oldId)->andReturnTrue();
     $subject->shouldReceive('authorizeReplacement')->once()->andReturnUsing(function (GlobalIdentityOperationContext $prior, GlobalIdentityOperationContext $next) use ($oldContext, $address): string {
         expect($prior)->toEqual($oldContext)
@@ -571,7 +577,7 @@ it('obtains a delivered invitation replacement from its owning domain', function
     $claim = $ops->claim($oldId, 'fixture');
     expect($claim)->not->toBeNull()->and($ops->commitDispatch($claim))->toBeTrue();
     $ops->recordResult($claim, new GlobalIdentityDeliveryResult(GlobalIdentityDeliveryOutcome::Accepted));
-    expect(GlobalIdentityOperation::query()->findOrFail($oldId)->recipient_enc)->toBeNull();
+    expect(GlobalIdentityOperation::query()->findOrFail($oldId)->recipient_enc)->not->toBeNull();
 
     $registry = app(GlobalIdentityWorkingKeyRegistry::class);
     $purpose = GlobalIdentityWorkingKeyPurpose::OperationDeliverySecret;

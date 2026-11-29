@@ -65,38 +65,22 @@ final readonly class AccessAssignmentService
         }
     }
 
-    public function grant(TenantMembership $actor, TenantMembership $recipient, AccessAssignmentInput $input): AccessAssignment
-    {
-        return $this->withAuthority($actor, $recipient, function (TenantMembership $authority, CarbonImmutable $at) use ($recipient, $input): AccessAssignment {
+    /** @param list<string>|null $approvedRolePermissions */
+    public function grant(
+        TenantMembership $actor,
+        TenantMembership $recipient,
+        AccessAssignmentInput $input,
+        ?array $approvedRolePermissions = null,
+    ): AccessAssignment {
+        return $this->withAuthority($actor, $recipient, function (TenantMembership $authority, CarbonImmutable $at) use ($recipient, $input, $approvedRolePermissions): AccessAssignment {
             $roleCeiling = $input->roleId === null ? [] : $this->assignments->rolePermissions($authority->tenant_id, $input->roleId, forIssue: true);
-            $rights = $input->permission === null ? $roleCeiling : [$input->permission];
-            if (! AccessPermissionCatalog::permitsAll($rights, $input->targets)) {
+            if ($approvedRolePermissions !== null && $roleCeiling !== $approvedRolePermissions) {
                 throw new AuthorizationException;
             }
             $ceiling = iterator_to_array($this->grants->effective($authority, $at), preserve_keys: false);
-            $controls = [
-                $input->roleId === null ? AccessPermissionCatalog::ASSIGN_PERMISSION : AccessPermissionCatalog::ASSIGN_ROLE,
-                AccessPermissionCatalog::ASSIGN_SCOPE,
-                ...array_map(AccessPermissionCatalog::delegationCeiling(...), $rights),
-            ];
             $assignment = null;
-            $this->changeRecipient($recipient, function (TenantMembership $current) use ($authority, $input, $roleCeiling, $ceiling, $controls, &$assignment): void {
-                foreach ($input->targets as $scope) {
-                    if (! $this->scopes->isApplicable($current, $scope, forIssue: true)) {
-                        throw new AuthorizationException;
-                    }
-                }
-                $issuedAt = now()->toImmutable();
-                if ($input->until !== null && $input->until <= $issuedAt) {
-                    throw new AuthorizationException;
-                }
-                foreach ($input->targets as $scope) {
-                    foreach ($controls as $permission) {
-                        if (! array_any($ceiling, static fn (EffectiveAccessAssignment $grant): bool => $grant->covers($permission, $scope, $issuedAt, $input))) {
-                            throw new AuthorizationException;
-                        }
-                    }
-                }
+            $this->changeRecipient($recipient, function (TenantMembership $current) use ($authority, $input, $roleCeiling, $ceiling, &$assignment): void {
+                $this->confirmDelegation($current, $input, $roleCeiling, $ceiling, forIssue: true);
                 $assignment = $this->assignments->issue($current, $authority->id, $input, $roleCeiling);
             });
             if ($assignment === null) {
@@ -106,6 +90,59 @@ final readonly class AccessAssignmentService
 
             return $assignment;
         });
+    }
+
+    /** @return list<string> The role permissions approved by the inviter. */
+    public function authorizePlannedGrant(TenantMembership $actor, AccessAssignmentInput $input): array
+    {
+        $userId = $actor->user_id ?? throw new AuthorizationException;
+
+        return $this->memberships->forAccount($userId, function () use ($actor, $input, $userId): array {
+            $authority = $this->memberships->reconcile($actor->tenant_id, $userId);
+            if ($authority->id !== $actor->id || $authority->state !== TenantMembershipState::Active) {
+                throw new AuthorizationException;
+            }
+            $roleCeiling = $input->roleId === null ? [] : $this->assignments->rolePermissions($actor->tenant_id, $input->roleId);
+            $ceiling = iterator_to_array($this->grants->effective($authority, now()->toImmutable()), preserve_keys: false);
+            // An invitation alone cannot establish a local Employee link.
+            $recipient = (new TenantMembership)->forceFill(['tenant_id' => $actor->tenant_id]);
+            $this->confirmDelegation($recipient, $input, $roleCeiling, $ceiling, forIssue: false);
+
+            return $roleCeiling;
+        });
+    }
+
+    /**
+     * @param  list<string>  $roleCeiling
+     * @param  list<EffectiveAccessAssignment>  $ceiling
+     */
+    private function confirmDelegation(TenantMembership $recipient, AccessAssignmentInput $input, array $roleCeiling, array $ceiling, bool $forIssue): void
+    {
+        $rights = $input->permission === null ? $roleCeiling : [$input->permission];
+        if (! AccessPermissionCatalog::permitsAll($rights, $input->targets)) {
+            throw new AuthorizationException;
+        }
+        $controls = [
+            $input->roleId === null ? AccessPermissionCatalog::ASSIGN_PERMISSION : AccessPermissionCatalog::ASSIGN_ROLE,
+            AccessPermissionCatalog::ASSIGN_SCOPE,
+            ...array_map(AccessPermissionCatalog::delegationCeiling(...), $rights),
+        ];
+        foreach ($input->targets as $scope) {
+            if (! $this->scopes->isApplicable($recipient, $scope, $forIssue)) {
+                throw new AuthorizationException;
+            }
+        }
+        $issuedAt = now()->toImmutable();
+        if ($input->until !== null && $input->until <= $issuedAt) {
+            throw new AuthorizationException;
+        }
+        foreach ($input->targets as $scope) {
+            foreach ($controls as $permission) {
+                if (! array_any($ceiling, static fn (EffectiveAccessAssignment $grant): bool => $grant->covers($permission, $scope, $issuedAt, $input))) {
+                    throw new AuthorizationException;
+                }
+            }
+        }
     }
 
     public function revoke(TenantMembership $actor, TenantMembership $recipient, string $assignmentId): bool
