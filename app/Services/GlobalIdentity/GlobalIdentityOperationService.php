@@ -604,7 +604,7 @@ final readonly class GlobalIdentityOperationService
         $this->save($operation, [
             ...$this->clearAttempt(),
             'delivery_state' => GlobalIdentityDeliveryState::Retryable,
-            'delivery_enqueued' => $reason !== 'recipient_changed' && $operation->delivery_enqueued,
+            'delivery_enqueued' => false,
             'delivery_fence_version' => $operation->delivery_fence_version + 1,
             'last_delivery_error_class' => $reason,
         ]);

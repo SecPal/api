@@ -129,6 +129,59 @@ it('runs the operation through the database queue after commit with injected ada
         ->and(DB::table('jobs')->where('queue', $name)->exists())->toBeFalse();
 });
 
+it('requeues a safely retryable invitation and leaves ambiguous transport outcomes for reconciliation', function (?Outcome $outcome): void {
+    app()->instance(GlobalIdentityDeliveryWorker::class, $this->worker);
+    $id = (string) Str::uuid7();
+    $tenant = App\Models\Tenant::factory()->create();
+    $context = new GlobalIdentityOperationContext(Operation::Invitation, $id, null, null, $id, $tenant->id);
+    $this->operations->create($context, now()->toImmutable()->addHour(), 'invitation-fixture@example.test');
+    $this->travel(2)->minutes();
+    $overlappingRecoveryCutoff = now()->subMinute();
+    DeliverGlobalIdentityOperation::dispatchInvitation($id);
+    $queue = Queue::connection('database');
+    $first = $queue->pop();
+    expect($first)->not->toBeNull();
+
+    $rootPath = $this->directory.'/root.1.key';
+    if ($outcome === null) {
+        rename($rootPath, $rootPath.'.held');
+    } else {
+        $this->transport->sendOutcome = $outcome;
+    }
+    try {
+        $first->fire();
+    } finally {
+        if ($outcome === null) {
+            rename($rootPath.'.held', $rootPath);
+        }
+    }
+    $operation = GlobalIdentityOperation::query()->findOrFail($id);
+    $ambiguous = $outcome === Outcome::Unknown;
+    expect($operation->delivery_state)->toBe($ambiguous ? State::Unknown : State::Retryable)
+        ->and($queue->size())->toBe(0);
+    DeliverGlobalIdentityOperation::publishInvitation($id, $overlappingRecoveryCutoff);
+    expect($queue->size())->toBe(0);
+
+    $this->travel(2)->minutes();
+    $this->artisan('identity:expire-operations', ['--dispatch-pending-invitations' => true])->assertSuccessful();
+    $second = $queue->pop();
+    if ($ambiguous) {
+        expect($second === null)->toBeTrue()->and($operation->refresh()->delivery_state)->toBe(State::Unknown);
+
+        return;
+    }
+    expect($second)->not->toBeNull();
+    $this->transport->sendOutcome = Outcome::Accepted;
+    $second->fire();
+    expect($operation->refresh()->delivery_state)->toBe(State::Delivered)
+        ->and($operation->delivery_attempt_count)->toBe(2)
+        ->and($queue->size())->toBe(0);
+})->with([
+    'temporarily unavailable exact key' => [null],
+    'provider confirmed no acceptance' => [Outcome::RetryableRejection],
+    'ambiguous provider handoff' => [Outcome::Unknown],
+]);
+
 it('retains the protected token for controlled retry when the exact custody key is unavailable', function (): void {
     $this->operations->create($this->context, now()->toImmutable()->addMinutes(10));
     $rootPath = $this->directory.'/root.1.key';

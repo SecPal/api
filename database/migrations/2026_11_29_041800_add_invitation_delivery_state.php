@@ -31,8 +31,7 @@ return new class extends Migration
 
             CREATE INDEX global_identity_invitation_publication_pending ON global_identity_operations (updated_at, id)
                 WHERE operation_type = 'invitation' AND NOT quarantined AND NOT delivery_enqueued
-                    AND (delivery_state = 'pending'
-                        OR (delivery_state = 'retryable_failed' AND last_delivery_error_class = 'recipient_changed'));
+                    AND delivery_state IN ('pending', 'retryable_failed');
 
             CREATE FUNCTION global_identity_attempt_recipient_immutable() RETURNS trigger
             LANGUAGE plpgsql AS $$

@@ -11,6 +11,7 @@ use App\Services\GlobalIdentity\GlobalIdentityDeliveryState;
 use App\Services\GlobalIdentity\GlobalIdentityOperationContext;
 use App\Services\GlobalIdentity\GlobalIdentityOperationType;
 use Carbon\CarbonImmutable;
+use Carbon\CarbonInterface;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Query\Builder as QueryBuilder;
@@ -102,16 +103,17 @@ final class GlobalIdentityOperation extends Model
     }
 
     /** @param Builder<self> $query */
-    public function scopePendingInvitationPublication(Builder $query): void
+    public function scopePendingInvitationPublication(Builder $query, ?CarbonInterface $dueBefore = null): void
     {
         $query->where('operation_type', GlobalIdentityOperationType::Invitation)
-            ->where('expires_at', '>', now())->where('quarantined', false)->where('delivery_enqueued', false)
-            ->where(static function (Builder $states): void {
-                $states->where('delivery_state', GlobalIdentityDeliveryState::Pending)
-                    ->orWhere(static function (Builder $retry): void {
-                        $retry->where('delivery_state', GlobalIdentityDeliveryState::Retryable)
-                            ->where('last_delivery_error_class', 'recipient_changed');
-                    });
-            });
+            ->where('expires_at', '>', now())->where('quarantined', false)->where('delivery_enqueued', false);
+        if ($dueBefore === null) {
+            $query->where('delivery_state', GlobalIdentityDeliveryState::Pending);
+
+            return;
+        }
+
+        $query->whereIn('delivery_state', [GlobalIdentityDeliveryState::Pending, GlobalIdentityDeliveryState::Retryable])
+            ->where('updated_at', '<=', $dueBefore);
     }
 }

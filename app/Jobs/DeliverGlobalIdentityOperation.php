@@ -11,6 +11,7 @@ use App\Exceptions\GlobalIdentityKeyException;
 use App\Models\GlobalIdentityOperation;
 use App\Services\GlobalIdentity\GlobalIdentityDeliveryWorker;
 use App\Services\GlobalIdentity\GlobalIdentityOperationContext;
+use Carbon\CarbonInterface;
 use Illuminate\Contracts\Bus\Dispatcher;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Queue\Queueable;
@@ -53,12 +54,12 @@ final class DeliverGlobalIdentityOperation implements ShouldQueue
     }
 
     /** Publish on the canonical PostgreSQL queue together with the operation's publication state. */
-    public static function publishInvitation(string $operationId): void
+    public static function publishInvitation(string $operationId, ?CarbonInterface $dueBefore = null): void
     {
         $job = new self($operationId);
-        DB::transaction(static function () use ($job): void {
+        DB::transaction(static function () use ($job, $dueBefore): void {
             $updated = GlobalIdentityOperation::query()->whereKey($job->operationId)
-                ->pendingInvitationPublication()->update(['delivery_enqueued' => true]);
+                ->pendingInvitationPublication($dueBefore)->update(['delivery_enqueued' => true]);
             if ($updated === 1) {
                 // Insert into the same PostgreSQL transaction. A worker can
                 // see the job only after both writes commit.

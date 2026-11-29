@@ -28,12 +28,12 @@ final class ExpireIdentityOperations extends Command
                 $operations->invalidate($operation->id, GlobalIdentityTerminalReason::Expired);
             });
         if ($this->option('dispatch-pending-invitations')) {
-            $pending = GlobalIdentityOperation::query()->pendingInvitationPublication()
-                ->where('updated_at', '<=', now()->subMinute())
+            $dueBefore = now()->subMinute();
+            $pending = GlobalIdentityOperation::query()->pendingInvitationPublication($dueBefore)
                 ->orderBy('updated_at')->orderBy('id')->limit(100)->get(['id']);
             try {
                 foreach ($pending as $operation) {
-                    DeliverGlobalIdentityOperation::publishInvitation($operation->id);
+                    DeliverGlobalIdentityOperation::publishInvitation($operation->id, $dueBefore);
                 }
             } catch (Throwable) {
                 $this->error('Pending invitation delivery could not be recovered.');
