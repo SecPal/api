@@ -165,6 +165,11 @@ final readonly class TenantInvitationService
             || ($authenticated === null && $request?->bearerToken() !== null)) {
             return false;
         }
+        // The sorted account lock set must already include the operation's
+        // immutable recipient before consumption can acquire its row.
+        if ($observed->bound_to_user && ($authenticated === null || $observed->intended_user_id !== $authenticated->id)) {
+            return false;
+        }
         // The configured password verifier may use network I/O. Require an
         // eligible proof first, then keep verification outside all row locks.
         if ($registration !== null && ($authenticated !== null || $observed->bound_to_user

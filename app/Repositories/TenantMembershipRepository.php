@@ -61,13 +61,14 @@ final class TenantMembershipRepository
         ?CarbonImmutable $boundary,
         ?CarbonImmutable $authorityUntil,
         bool $authorityLapsed,
+        bool $basisDirty,
     ): TenantMembership {
         $membership->forceFill([
             'state' => $state,
             'next_boundary_at' => $boundary,
             'authority_until' => $authorityUntil,
             'authority_generation' => $membership->authority_generation + (int) $authorityLapsed,
-            'basis_dirty' => false,
+            'basis_dirty' => $basisDirty,
         ])->save();
 
         return $membership;
@@ -89,5 +90,11 @@ final class TenantMembershipRepository
         return TenantMembership::query()->whereNotNull('user_id')
             ->where(fn ($query) => $query->where('basis_dirty', true)->orWhere('next_boundary_at', '<=', $at->format('Y-m-d H:i:s.uP')))
             ->orderBy('next_boundary_at')->orderBy('id')->limit($limit)->get();
+    }
+
+    public function detachEndedUser(string $userId): void
+    {
+        TenantMembership::query()->where('user_id', $userId)->where('state', TenantMembershipState::Ended)
+            ->update(['user_id' => null, 'is_suspended' => false]);
     }
 }

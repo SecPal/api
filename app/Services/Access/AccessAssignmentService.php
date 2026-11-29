@@ -86,7 +86,7 @@ final readonly class AccessAssignmentService
             if ($assignment === null) {
                 throw new LogicException('The authorized assignment was not recorded.');
             }
-            $this->audit($assignment, 'granted', $authority);
+            $this->audit($assignment, 'granted', $authority->id, User::query()->findOrFail($authority->user_id));
 
             return $assignment;
         });
@@ -153,9 +153,14 @@ final readonly class AccessAssignmentService
 
         return $this->withAuthority($actor, $recipient, function (TenantMembership $authority, CarbonImmutable $at) use ($recipient, $assignmentId): bool {
             $ceiling = iterator_to_array($this->grants->effective($authority, $at), preserve_keys: false);
+            $current = $this->membershipRecords->byId($recipient->tenant_id, $recipient->id);
+            if ($current === null || ($current->user_id !== null && $current->user_id !== $recipient->user_id)) {
+                throw new AuthorizationException;
+            }
+            $causer = User::query()->findOrFail($authority->user_id);
             $auditEvent = null;
             $assignment = null;
-            $this->changeRecipient($recipient, function (TenantMembership $current) use ($assignmentId, $ceiling, &$assignment, &$auditEvent): void {
+            $revoke = function (TenantMembership $current) use ($assignmentId, $ceiling, &$assignment, &$auditEvent): void {
                 $assignment = $this->assignments->lock($current->tenant_id, $current->id, $assignmentId) ?? throw new AuthorizationException;
                 $targets = $this->assignments->targets($assignment);
                 if ($targets === []) {
@@ -167,6 +172,13 @@ final readonly class AccessAssignmentService
                         throw new AuthorizationException;
                     }
                 }
+                if ($current->user_id === null) {
+                    if ($assignment->revoked_at === null && ($assignment->valid_until === null || $assignment->valid_until > $at)) {
+                        throw new AuthorizationException;
+                    }
+
+                    return;
+                }
                 if ($assignment->valid_until !== null && $assignment->valid_until <= $at) {
                     if ($this->expireIfDue($assignment, $at)) {
                         $auditEvent = 'expired';
@@ -175,13 +187,21 @@ final readonly class AccessAssignmentService
                     $this->assignments->revoke($assignment, $at);
                     $auditEvent = 'revoked';
                 }
-            });
+            };
+            if ($current->user_id === null) {
+                $revoke($current);
+            } else {
+                $this->changeRecipient($current, $revoke);
+            }
             if ($assignment !== null && $auditEvent !== null) {
-                $this->audit($assignment, $auditEvent, $auditEvent === 'revoked' ? $authority : null);
+                $this->audit($assignment, $auditEvent,
+                    $auditEvent === 'revoked' ? $authority->id : null,
+                    $auditEvent === 'revoked' ? $causer : null,
+                );
             }
 
             return $auditEvent === 'revoked';
-        });
+        }, allowDetached: true);
     }
 
     /** The shared lifecycle scheduler can observe a bounded batch of expired assignments. */
@@ -227,7 +247,7 @@ final readonly class AccessAssignmentService
         if ($expired === null) {
             return false;
         }
-        $this->audit($expired, 'expired', null);
+        $this->audit($expired, 'expired');
 
         return true;
     }
@@ -249,17 +269,19 @@ final readonly class AccessAssignmentService
      * @param  Closure(TenantMembership, CarbonImmutable): T  $action
      * @return T
      */
-    private function withAuthority(TenantMembership $actor, TenantMembership $recipient, Closure $action): mixed
+    private function withAuthority(TenantMembership $actor, TenantMembership $recipient, Closure $action, bool $allowDetached = false): mixed
     {
         $actorId = $actor->user_id;
         $recipientId = $recipient->user_id;
-        if ($actorId === null || $recipientId === null || $actor->tenant_id !== $recipient->tenant_id) {
+        if ($actorId === null || ($recipientId === null && ! $allowDetached) || $actor->tenant_id !== $recipient->tenant_id) {
             throw new AuthorizationException;
         }
 
         try {
             // An enclosing action may already hold one account from an authorization check.
-            return $this->lifecycle->run([$actorId, $recipientId], function () use ($actor, $actorId, $action): mixed {
+            $accounts = $recipientId === null ? [$actorId] : [$actorId, $recipientId];
+
+            return $this->lifecycle->run($accounts, function () use ($actor, $actorId, $action): mixed {
                 $authority = $this->memberships->reconcile($actor->tenant_id, $actorId);
                 if ($authority->id !== $actor->id || $authority->state !== TenantMembershipState::Active) {
                     throw new AuthorizationException;
@@ -284,7 +306,7 @@ final readonly class AccessAssignmentService
         });
     }
 
-    private function audit(AccessAssignment $assignment, string $event, ?TenantMembership $actor): void
+    private function audit(AccessAssignment $assignment, string $event, ?string $actorMembershipId = null, ?User $causer = null): void
     {
         if (DB::scalar('SHOW transaction_isolation') !== 'read committed') {
             throw new LogicException('Access assignment auditing requires READ COMMITTED.');
@@ -292,13 +314,13 @@ final readonly class AccessAssignmentService
         // Append after membership projection. Other operations may already hold the chain.
         Activity::acquireHashChainLock($assignment->tenant_id, wait: false);
         $logger = activity('rbac_changes')->causedByAnonymous();
-        if ($actor !== null) {
-            $logger->causedBy(User::query()->findOrFail($actor->user_id));
+        if ($causer !== null) {
+            $logger->causedBy($causer);
         }
         $logged = $logger->performedOn($assignment)
             ->event('access_assignment.'.$event)->withProperties([
                 'membership_id' => $assignment->membership_id,
-                'actor_membership_id' => $actor?->id,
+                'actor_membership_id' => $actorMembershipId,
             ])->tap(function ($activity) use ($assignment): void {
                 /** @var Activity $activity */
                 $activity->tenant_id = $assignment->tenant_id;

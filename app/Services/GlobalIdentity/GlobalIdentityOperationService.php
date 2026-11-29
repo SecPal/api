@@ -125,7 +125,7 @@ final readonly class GlobalIdentityOperationService
             throw new GlobalIdentityKeyException('Invalid global identity transport identity.');
         }
 
-        return $this->locked($id, function (GlobalIdentityOperation $operation) use ($transportIdentity): ?GlobalIdentityOperation {
+        return $this->lockedForAccount($id, function (GlobalIdentityOperation $operation) use ($transportIdentity): ?GlobalIdentityOperation {
             if (! $this->active($operation)) {
                 return null;
             }
@@ -171,7 +171,7 @@ final readonly class GlobalIdentityOperationService
 
     public function commitDispatch(#[SensitiveParameter] GlobalIdentityOperation $claim, bool $usesIdempotencyKey = false): bool
     {
-        return $this->withRecipientFence($claim, fn (): bool => $this->locked($claim->id, function (GlobalIdentityOperation $operation) use ($claim, $usesIdempotencyKey): bool {
+        return $this->lockedForAccount($claim->id, function (GlobalIdentityOperation $operation) use ($claim, $usesIdempotencyKey): bool {
             if (! $this->matches($operation, $claim) || ! $this->active($operation)
                 || $operation->delivery_state !== GlobalIdentityDeliveryState::Claimed
                 || ($operation->dispatch_committed_at !== null && $operation->uses_idempotency_key !== $usesIdempotencyKey)) {
@@ -204,7 +204,7 @@ final readonly class GlobalIdentityOperationService
             $this->audit($operation, 'dispatch_committed');
 
             return true;
-        }) ?? false);
+        }) ?? false;
     }
 
     public function preparationFailed(#[SensitiveParameter] GlobalIdentityOperation $claim, bool $keyUnavailable = false): void
@@ -279,7 +279,7 @@ final readonly class GlobalIdentityOperationService
             return null;
         }
 
-        return $this->withRecipientFence($claim, fn (): ?GlobalIdentityOperation => $this->locked($claim->id, function (GlobalIdentityOperation $operation) use ($claim): ?GlobalIdentityOperation {
+        return $this->lockedForAccount($claim->id, function (GlobalIdentityOperation $operation) use ($claim): ?GlobalIdentityOperation {
             if (! $this->matches($operation, $claim) || ! $this->active($operation)
                 || $operation->delivery_state !== GlobalIdentityDeliveryState::Unknown
                 || $operation->dispatch_committed_at === null || ! $operation->uses_idempotency_key) {
@@ -298,7 +298,7 @@ final readonly class GlobalIdentityOperationService
             $this->audit($operation, 'replay_claimed');
 
             return $operation;
-        }));
+        });
     }
 
     public function invalidate(string $id, GlobalIdentityTerminalReason $reason): void
@@ -320,7 +320,7 @@ final readonly class GlobalIdentityOperationService
         GlobalIdentityTerminalReason $reason,
         ?Closure $preserveApprovedRecipient,
     ): void {
-        $this->locked($id, function (GlobalIdentityOperation $operation) use ($source, $reason, $preserveApprovedRecipient): void {
+        $this->lockedForAccount($id, function (GlobalIdentityOperation $operation) use ($source, $reason, $preserveApprovedRecipient): void {
             if ($operation->delivery_key_id !== $source->id || $operation->delivery_key_version !== $source->version
                 || $this->keys->deliveryBlockReason($source->id, $source->version) !== $reason) {
                 throw new GlobalIdentityKeyException('Delivery incident scope unavailable.');
@@ -408,7 +408,7 @@ final readonly class GlobalIdentityOperationService
             return false;
         }
 
-        return $this->locked($id, function (GlobalIdentityOperation $operation) use ($hash, $apply): bool {
+        return $this->lockedForAccount($id, function (GlobalIdentityOperation $operation) use ($hash, $apply): bool {
             if (! $this->active($operation) || $operation->token_hash === null || ! hash_equals($operation->token_hash, $hash)) {
                 return false;
             }
@@ -642,17 +642,6 @@ final readonly class GlobalIdentityOperationService
         return $operation->operation_type === GlobalIdentityOperationType::Invitation ? $operation->user_id : null;
     }
 
-    /** @template T
-     * @param  Closure(): T  $action
-     * @return T
-     */
-    private function withRecipientFence(GlobalIdentityOperation $claim, Closure $action): mixed
-    {
-        $userId = $this->boundInvitationUser($claim);
-
-        return $userId === null ? $action() : $this->forAccount($userId, $action);
-    }
-
     private function hasCurrentRecipient(GlobalIdentityOperation $operation): bool
     {
         $bound = $this->boundInvitationUser($operation);
@@ -675,6 +664,36 @@ final readonly class GlobalIdentityOperationService
         }
 
         return $operation->type->recipientPurpose();
+    }
+
+    /**
+     * Acquire the account fence before the operation row when both are needed.
+     * The stored account binding is immutable throughout the operation lifecycle.
+     *
+     * @template T
+     *
+     * @param  Closure(GlobalIdentityOperation): T  $action
+     * @return T|null
+     */
+    private function lockedForAccount(string $id, Closure $action): mixed
+    {
+        if (! GlobalIdentityOperationContext::isCanonicalId($id)) {
+            return null;
+        }
+        try {
+            $observed = GlobalIdentityOperation::query()->whereKey($id)->first(['user_id']);
+        } catch (QueryException) {
+            throw new GlobalIdentityKeyException('Global identity operation unavailable.');
+        }
+
+        if ($observed === null) {
+            return null;
+        }
+        $userId = $observed->user_id;
+
+        return $userId !== null
+            ? $this->forAccount($userId, fn (): mixed => $this->locked($id, $action))
+            : $this->locked($id, $action);
     }
 
     private function randomValue(): string

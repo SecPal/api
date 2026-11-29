@@ -15,11 +15,14 @@ use App\Models\User;
 use App\Repositories\EmploymentRepository;
 use App\Repositories\TenantMembershipRepository;
 use App\Services\GlobalIdentity\AccountLifecycleFence;
+use App\Services\GlobalIdentity\GlobalIdentityAccountDeprovisioner;
+use App\Services\MembershipContext\FunctionalUserSchema;
 use Carbon\CarbonImmutable;
 use Closure;
 use Illuminate\Database\DeadlockException;
 use Illuminate\Database\Eloquent\ModelNotFoundException;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Str;
 use InvalidArgumentException;
 use LogicException;
@@ -47,13 +50,16 @@ final readonly class TenantMembershipService
             foreach ($employees as $id) {
                 $this->employment->lockEmployee($tenantId, $id, requiredActive: $id === $employeeId);
             }
+            $removedLink = $existing?->employee_id !== null && $existing->employee_id !== $employeeId;
             if ($existing !== null) {
                 $this->reconcilePriorBasis($existing);
             }
 
             $membership = $this->memberships->setEmployee($tenantId, $userId, $existing, $employeeId);
 
-            return $this->evaluate($membership, now()->toImmutable());
+            $at = now()->toImmutable();
+
+            return $removedLink ? $this->finishBasisChange($membership, $at) : $this->evaluate($membership, $at);
         });
     }
 
@@ -79,7 +85,7 @@ final readonly class TenantMembershipService
             $this->reconcilePriorBasis($membership);
             $update($membership);
 
-            return $this->evaluate($membership->refresh(), now()->toImmutable());
+            return $this->finishBasisChange($membership->refresh(), now()->toImmutable());
         });
     }
 
@@ -138,7 +144,7 @@ final readonly class TenantMembershipService
                     || (! $live->basis_dirty && ($live->next_boundary_at === null || $live->next_boundary_at > $at))) {
                     return false;
                 }
-                $this->evaluate($live, $at);
+                $this->finishBasisChange($live, $at);
 
                 return true;
             });
@@ -207,7 +213,7 @@ final readonly class TenantMembershipService
                 $result = $write();
                 $at = now()->toImmutable();
                 foreach ($memberships as $membership) {
-                    $this->evaluate($membership, $at);
+                    $this->finishBasisChange($membership, $at);
                 }
 
                 return $result;
@@ -225,7 +231,35 @@ final readonly class TenantMembershipService
         }
     }
 
-    private function evaluate(TenantMembership $membership, CarbonImmutable $at): TenantMembership
+    /** Recheck every Tenant while the shared account fence still protects the change. */
+    private function finishBasisChange(TenantMembership $membership, CarbonImmutable $at): TenantMembership
+    {
+        $membership = $this->evaluate($membership, $at, checkStillDue: false);
+        if ($membership->state !== TenantMembershipState::Ended || $membership->user_id === null
+            || ! app(FunctionalUserSchema::class)->active()) {
+            return $membership;
+        }
+
+        $userId = $membership->user_id;
+        foreach ($this->memberships->forUser($userId) as $other) {
+            if ($other->id !== $membership->id
+                && $this->evaluate($other, $at, checkStillDue: false)->state !== TenantMembershipState::Ended) {
+                return $membership;
+            }
+        }
+
+        $user = User::query()->findOrFail($userId);
+        app(GlobalIdentityAccountDeprovisioner::class)->revokeCredentials($user);
+        $this->memberships->detachEndedUser($userId);
+        if (! $user->deleteOrFail()) {
+            throw new LogicException('Global User could not be deleted.');
+        }
+        DB::afterCommit(static fn () => Log::info('Global identity deleted after last membership basis.', ['user_id' => $userId]));
+
+        return $membership->refresh();
+    }
+
+    private function evaluate(TenantMembership $membership, CarbonImmutable $at, bool $checkStillDue = true): TenantMembership
     {
         $current = false;
         $boundary = null;
@@ -253,11 +287,26 @@ final readonly class TenantMembershipService
 
         // A resource or role change can erase the evidence of continuous authority
         // before the next projection. Require a fresh context in that case.
-        $authorityLapsed = $membership->state === TenantMembershipState::Active
+        $previous = $membership->state;
+        $authorityLapsed = $previous === TenantMembershipState::Active
             && ($membership->basis_dirty || ($membership->authority_until !== null && $membership->authority_until <= $at));
         $authorityUntil = $state === TenantMembershipState::Active ? $this->continuousAuthorityEnd($remaining, $at) : null;
+        // Request-side evaluation may deny an expired context before the due
+        // processor runs. Preserve the account check when it clears the deadline.
+        $basisDirty = $checkStillDue && $state === TenantMembershipState::Ended
+            && ($previous !== TenantMembershipState::Ended || $membership->basis_dirty);
+        if ($previous !== $state || $authorityLapsed) {
+            $audit = [
+                'tenant_id' => $membership->tenant_id,
+                'membership_id' => $membership->id,
+                'previous_state' => $previous->value,
+                'state' => $state->value,
+                'context_revoked' => $previous === TenantMembershipState::Active && ($state !== $previous || $authorityLapsed),
+            ];
+            DB::afterCommit(static fn () => Log::info('Tenant membership authority changed.', $audit));
+        }
 
-        return $this->memberships->project($membership, $state, $boundary, $authorityUntil, $authorityLapsed);
+        return $this->memberships->project($membership, $state, $boundary, $authorityUntil, $authorityLapsed, $basisDirty);
     }
 
     /** @param list<array{from: CarbonImmutable, until: ?CarbonImmutable}> $intervals */

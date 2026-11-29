@@ -6,12 +6,17 @@
 namespace App\Services;
 
 use App\Models\User;
+use App\Services\GlobalIdentity\AccountLifecycleFence;
 use Carbon\CarbonImmutable;
+use Illuminate\Auth\AuthenticationException;
 use Laragear\TwoFactor\Events\TwoFactorRecoveryCodesDepleted;
 
 class MfaService
 {
-    public function __construct(private ActivityLogService $activityLogService) {}
+    public function __construct(
+        private ActivityLogService $activityLogService,
+        private AccountLifecycleFence $lifecycle,
+    ) {}
 
     /**
      * Build the public MFA status payload for the authenticated user.
@@ -38,17 +43,23 @@ class MfaService
      */
     public function prepareEnrollment(User $user): array
     {
-        $secret = $user->createTwoFactorAuth();
-        $user->refresh();
+        return $this->lifecycle->run([$user->id], function () use ($user): array {
+            $current = User::query()->lockForUpdate()->findOrFail($user->id);
+            if ($current->email_version !== $user->email_version || ! hash_equals($current->password, $user->password)) {
+                throw new AuthenticationException;
+            }
+            $secret = $current->createTwoFactorAuth();
+            $user->refresh();
 
-        return [
-            'issuer' => $user->getTwoFactorIssuer(),
-            'account_name' => $user->getTwoFactorUserIdentifier(),
-            'manual_entry_key' => $secret->toString(),
-            'otpauth_uri' => $secret->toUri(),
-            'expires_at' => \App\Support\ApiTimestamp::nullable($this->pendingEnrollmentExpiresAt($user))
-                ?? \App\Support\ApiTimestamp::format(CarbonImmutable::now()),
-        ];
+            return [
+                'issuer' => $user->getTwoFactorIssuer(),
+                'account_name' => $user->getTwoFactorUserIdentifier(),
+                'manual_entry_key' => $secret->toString(),
+                'otpauth_uri' => $secret->toUri(),
+                'expires_at' => \App\Support\ApiTimestamp::nullable($this->pendingEnrollmentExpiresAt($user))
+                    ?? \App\Support\ApiTimestamp::format(CarbonImmutable::now()),
+            ];
+        });
     }
 
     /**
