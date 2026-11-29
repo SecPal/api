@@ -21,6 +21,8 @@ final class MembershipStartSession extends StartSession
 
     private const XSRF_COOKIE = 'XSRF-TOKEN';
 
+    private const CSRF_PUBLISHED = '_membership_csrf_published';
+
     /**
      * @param  Session  $session
      * @param  Closure(Request): Response  $next
@@ -31,14 +33,38 @@ final class MembershipStartSession extends StartSession
         $incomingId = $request->cookies->get($name);
         $csrfBootstrap = $request->routeIs('sanctum.csrf-cookie');
         $boundBootstrap = $csrfBootstrap && is_string($incomingId) && $this->hasCommittedBinding($incomingId);
-        if ($csrfBootstrap && is_string($incomingId) && ! $boundBootstrap) {
-            $next = $this->resumeAnonymousCsrf($next, $incomingId);
-        }
+        $publishedAnonymous = false;
         /** @var Response $response */
-        $response = parent::handleStatefulRequest($request, $session, $next);
+        $response = parent::handleStatefulRequest($request, $session,
+            static function (Request $request) use ($next, $incomingId, $csrfBootstrap, $boundBootstrap, &$publishedAnonymous): Response {
+                $session = $request->session();
+                if ($csrfBootstrap && is_string($incomingId) && $session->getId() === $incomingId && ! $boundBootstrap) {
+                    $publishedAnonymous = $session->get(self::CSRF_PUBLISHED) === true;
+                    if (! $publishedAnonymous) {
+                        // Recover the already-issued value without sending a replacement
+                        // from an anonymous session recreated after rotation or expiry.
+                        $previous = $request->cookies->get(self::XSRF_COOKIE);
+                        if (is_string($previous) && preg_match('/\A[a-zA-Z0-9]{40}\z/', $previous) === 1) {
+                            $session->put('_token', $previous);
+                        }
+                    }
+                }
+                $response = $next($request);
+                if (! is_string($incomingId) && $response->getStatusCode() < 400) {
+                    foreach ($response->headers->getCookies() as $cookie) {
+                        if ($cookie->getName() === self::XSRF_COOKIE) {
+                            $session->put(self::CSRF_PUBLISHED, true);
+                            break;
+                        }
+                    }
+                }
+
+                return $response;
+            });
         $sessionId = $session->getId();
         $newBinding = $sessionId !== $incomingId && $this->hasCommittedBinding($sessionId);
         $boundBootstrap = $boundBootstrap && $sessionId === $incomingId && $this->hasCommittedBinding($sessionId);
+        $keepBootstrapCsrf = $boundBootstrap || ($publishedAnonymous && $sessionId === $incomingId);
         $expireOnClose = ($this->manager->getSessionConfig()['expire_on_close'] ?? false) === true;
         foreach ($response->headers->getCookies() as $cookie) {
             $isSession = $cookie->getName() === $name && $cookie->getValue() === $sessionId;
@@ -46,7 +72,7 @@ final class MembershipStartSession extends StartSession
             if (! $isSession && ! $isXsrf) {
                 continue;
             }
-            if (! $newBinding && ! ($isXsrf && $boundBootstrap)
+            if (! $newBinding && ! ($isXsrf && $keepBootstrapCsrf)
                 && (is_string($incomingId) || $response->getStatusCode() >= 400)) {
                 // A delayed response must not overwrite either cookie from a successful rotation.
                 $response->headers->removeCookie($cookie->getName(), $cookie->getPath(), $cookie->getDomain());
@@ -59,26 +85,6 @@ final class MembershipStartSession extends StartSession
         }
 
         return $response;
-    }
-
-    /**
-     * Recover an anonymous session's existing CSRF value from the framework-decrypted
-     * cookie. A stale bootstrap response publishes neither cookie.
-     *
-     * @param  Closure(Request): Response  $next
-     * @return Closure(Request): Response
-     */
-    private function resumeAnonymousCsrf(Closure $next, string $incomingId): Closure
-    {
-        return static function (Request $request) use ($next, $incomingId): Response {
-            $session = $request->session();
-            $previous = $request->cookies->get(self::XSRF_COOKIE);
-            if ($session->getId() === $incomingId && is_string($previous) && preg_match('/\A[a-zA-Z0-9]{40}\z/', $previous) === 1) {
-                $session->put('_token', $previous);
-            }
-
-            return $next($request);
-        };
     }
 
     private function hasCommittedBinding(string $sessionId): bool

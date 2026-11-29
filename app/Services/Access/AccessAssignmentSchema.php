@@ -124,7 +124,7 @@ final class AccessAssignmentSchema
                 DECLARE
                     owner_tenant bigint;
                     owner_role uuid;
-                    changed_at timestamptz := clock_timestamp();
+                    changed_at timestamptz;
                 BEGIN
                     IF TG_OP = 'UPDATE' AND (OLD.tenant_id, OLD.role_id) IS DISTINCT FROM (NEW.tenant_id, NEW.role_id) THEN
                         RAISE EXCEPTION 'Access role permission ownership is immutable' USING ERRCODE = '23514';
@@ -138,6 +138,7 @@ final class AccessAssignmentSchema
                     END IF;
                     EXECUTE format('UPDATE %I.access_roles SET name = name WHERE tenant_id = $1 AND id = $2', TG_TABLE_SCHEMA)
                         USING owner_tenant, owner_role;
+                    changed_at := clock_timestamp();
                     EXECUTE format(
                         'WITH affected AS MATERIALIZED (
                             SELECT membership.id FROM %1$I.tenant_memberships membership

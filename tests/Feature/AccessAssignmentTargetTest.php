@@ -842,6 +842,20 @@ it('rechecks explicit rights and rejects queued work from a replaced credential 
         ->toThrow(AuthenticationException::class);
 });
 
+it('reissues a missing CSRF cookie for a previously published anonymous session', function (): void {
+    app(MembershipContextSchema::class)->apply();
+    config(['session.driver' => 'database']);
+    app()->bind(Illuminate\Session\Middleware\StartSession::class, App\Http\Middleware\MembershipStartSession::class);
+    $sessionCookie = config('session.cookie');
+    $initial = $this->withCredentials()->getJson('/sanctum/csrf-cookie')->assertNoContent();
+    $sessionId = $initial->getCookie($sessionCookie)->getValue();
+    $csrf = $initial->getCookie('XSRF-TOKEN')->getValue();
+
+    $refreshed = $this->withCookie($sessionCookie, $sessionId)->getJson('/sanctum/csrf-cookie')->assertNoContent();
+    expect($refreshed->getCookie($sessionCookie))->toBeNull()
+        ->and($refreshed->getCookie('XSRF-TOKEN')?->getValue())->toBe($csrf);
+});
+
 it('rolls back credential rotation if the audit chain is writing in another database session', function (): void {
     app(MembershipContextSchema::class)->apply();
     config(['session.driver' => 'database']);
