@@ -112,6 +112,27 @@ final readonly class EmploymentService
         return $this->employment->basis($tenantId, $employeeId, $at);
     }
 
+    /** @return array{status: 'available', date: string}|array{status: 'missing'|'ambiguous', date: null} */
+    public function onboardingStart(int $tenantId, string $employeeId, DateTimeInterface $at): array
+    {
+        $future = null;
+        foreach ($this->employment->basisPeriods($tenantId, $employeeId, $at) as $period) {
+            // The applicable current period is unique by the non-overlap constraint.
+            if ($period->valid_from <= $at) {
+                return ['status' => 'available', 'date' => $period->valid_from->toDateString()];
+            }
+
+            if ($future !== null) {
+                return ['status' => 'ambiguous', 'date' => null];
+            }
+            $future = $period;
+        }
+
+        return $future === null
+            ? ['status' => 'missing', 'date' => null]
+            : ['status' => 'available', 'date' => $future->valid_from->toDateString()];
+    }
+
     /**
      * @template T of EmploymentPeriod|EmploymentTermsVersion
      *

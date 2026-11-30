@@ -70,6 +70,7 @@ class OnboardingController extends Controller
             'data' => [
                 'employee_id' => $employee->id,
                 'status' => $employee->status,
+                'employment_start' => $this->employment->onboardingStart($employee->tenant_id, $employee->id, now()),
                 'onboarding_steps' => $employee->onboarding_steps,
                 'onboarding_started_at' => \App\Support\ApiTimestamp::nullable($employee->onboarding_started_at),
                 'onboarding_completed' => $employee->onboarding_completed,

@@ -146,7 +146,7 @@ final class OnboardingFormDataSchemaValidationService
             $this->assertResidencePermitExpiryNotInPast(
                 $formData,
                 $contractStartDate,
-                true
+                requiresAuthoritativeStart: $employee !== null,
             );
 
             if ($this->canAskEmploymentForResidenceTitle($formData, $contractStartDate)) {
@@ -280,6 +280,7 @@ final class OnboardingFormDataSchemaValidationService
         array $formData,
         ?string $contractStartDate,
         bool $enforceContractStartRule = true,
+        bool $requiresAuthoritativeStart = false,
     ): void {
         if ($this->isResidencePermitUnlimited($formData)) {
             return;
@@ -309,7 +310,17 @@ final class OnboardingFormDataSchemaValidationService
             ]);
         }
 
-        if (! $enforceContractStartRule || $contractStartDate === null) {
+        if (! $enforceContractStartRule) {
+            return;
+        }
+
+        if ($contractStartDate === null) {
+            if ($requiresAuthoritativeStart) {
+                throw ValidationException::withMessages([
+                    self::RESIDENCE_PERMIT_EXPIRY_FIELD => [__('The contractual employment start is unavailable. Please contact HR.')],
+                ]);
+            }
+
             return;
         }
 
@@ -530,11 +541,7 @@ final class OnboardingFormDataSchemaValidationService
         ?Employee $employee,
     ): ?string {
         if ($employee !== null) {
-            $basis = $this->employment->basis($employee->tenant_id, $employee->id, now());
-            $period = $basis['current'] ?? $basis['future'];
-            if ($period !== null) {
-                return $period->valid_from->toDateString();
-            }
+            return $this->employment->onboardingStart($employee->tenant_id, $employee->id, now())['date'];
         }
 
         $proposal = $this->normalizedNonEmptyString($formData[self::CONTRACT_START_DATE_FIELD] ?? null);
