@@ -3,7 +3,14 @@
 // SPDX-FileCopyrightText: 2025-2026 SecPal Contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
+use App\Models\Customer;
+use App\Models\Tenant;
 use App\Models\User;
+use App\Repositories\AccessAssignmentRepository;
+use App\Services\Access\AccessAssignmentInput;
+use App\Services\Access\AccessScope;
+use App\Services\TenantMembershipService;
+use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Hash;
 use Tests\Support\RebuildsTestDatabase;
 
@@ -58,6 +65,35 @@ describe('httpOnly Cookie Authentication Flow', function () {
                 'id' => $user->id,
                 'email' => 'test@example.com',
             ]);
+    });
+
+    test('projects the browser cookie session and leaves global identity independent', function (): void {
+        $tenant = Tenant::factory()->create();
+        $actor = User::factory()->create();
+        $customer = Customer::factory()->forTenant($tenant->id)->create();
+        $memberships = app(TenantMembershipService::class);
+        $membership = $memberships->link($tenant->id, $actor->id, null);
+        $memberships->change($tenant->id, $actor->id, function () use ($membership, $customer): void {
+            app(AccessAssignmentRepository::class)->issue($membership, null, AccessAssignmentInput::permission(
+                'customers.read', [AccessScope::customer($customer->id)], now()->toImmutable()->subDay(), null,
+            ), []);
+        });
+
+        $login = $this->withHeaders(spaHeaders(['X-XSRF-TOKEN' => issueSpaCsrfToken($this)]))
+            ->postJson('/v1/auth/login', [
+                'email' => $actor->emailForDisplay(),
+                'password' => 'password',
+            ])->assertOk()->assertJsonMissingPath('user.permissions');
+        $sessionCookie = (string) config('session.cookie');
+        $session = $login->getCookie($sessionCookie)->getValue();
+        Auth::forgetGuards();
+        $this->withCredentials()->withCookie($sessionCookie, $session)->withHeaders(spaHeaders())
+            ->getJson('/v1/auth/membership-context/ui-authorization')->assertOk()
+            ->assertJsonPath('authorization.context.membership_id', $membership->id)
+            ->assertJsonPath('authorization.collections.customers', 'scoped');
+        $this->getJson('/v1/me')->assertOk()->assertJsonMissingPath('permissions')
+            ->assertJsonMissingPath('ui_authorization')->assertJsonPath('id', $actor->id);
+        $this->getJson('/v1/customers')->assertOk()->assertJsonPath('data.0.id', $customer->id);
     });
 
     test('session-authenticated requests still succeed after token ability enforcement', function () {

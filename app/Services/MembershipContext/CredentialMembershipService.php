@@ -13,6 +13,7 @@ use App\Models\TenantMembership;
 use App\Models\User;
 use App\Repositories\CredentialMembershipRepository;
 use App\Services\TenantMembershipService;
+use Carbon\CarbonImmutable;
 use Closure;
 use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Auth\AuthenticationException;
@@ -209,6 +210,14 @@ final readonly class CredentialMembershipService
 
             return $context;
         });
+    }
+
+    /** Resolve the token deadline while the current credential is fenced. Browser session checks refresh their lifetime. */
+    public function currentExpiry(User $user, PersonalAccessToken|Store $credential): ?CarbonImmutable
+    {
+        return $credential instanceof PersonalAccessToken
+            ? $this->credentials->tokenExpiry($this->credentials->token($user, $credential))
+            : null;
     }
 
     public function setPreference(User $user, PersonalAccessToken|Store $credential, MembershipPreference $preference): void
