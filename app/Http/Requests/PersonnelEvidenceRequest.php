@@ -37,7 +37,7 @@ final class PersonnelEvidenceRequest extends FormRequest
     /** @return array<string, mixed> */
     public function validationData(): array
     {
-        $data = $this->isJson() ? $this->json()->all() : [...$this->request->all(), ...$this->allFiles()];
+        $data = array_filter($this->payload(), is_string(...), ARRAY_FILTER_USE_KEY);
         if (is_string($data['approvals'] ?? null) && ! $this->isJson()) {
             try {
                 $data['approvals'] = json_decode($data['approvals'], true, 16, JSON_THROW_ON_ERROR);
@@ -89,7 +89,7 @@ final class PersonnelEvidenceRequest extends FormRequest
     {
         $validator->after(function (Validator $validator): void {
             $fields = array_filter(array_keys($validator->getRules()), static fn (string $key): bool => ! str_contains($key, '.'));
-            if (array_diff(array_keys($this->validationData()), $fields) !== []) {
+            if (array_diff(array_keys($this->payload()), $fields) !== []) {
                 $validator->errors()->add('payload', 'The request contains unsupported fields.');
             }
             if (in_array($this->route()?->getActionMethod(), ['create', 'correct'], true)
@@ -97,6 +97,12 @@ final class PersonnelEvidenceRequest extends FormRequest
                 $validator->errors()->add('payload', 'A multipart document is required.');
             }
         });
+    }
+
+    /** @return array<array-key, mixed> */
+    private function payload(): array
+    {
+        return $this->isJson() ? $this->json()->all() : [...$this->request->all(), ...$this->allFiles()];
     }
 
     /** @return array<string, mixed> */

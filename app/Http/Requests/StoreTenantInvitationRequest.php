@@ -18,7 +18,7 @@ final class StoreTenantInvitationRequest extends FormRequest
     /** @return array<string, mixed> */
     public function validationData(): array
     {
-        return $this->json()->all();
+        return array_filter($this->json()->all(), is_string(...), ARRAY_FILTER_USE_KEY);
     }
 
     /** @return array<string, list<mixed>> */
@@ -46,7 +46,7 @@ final class StoreTenantInvitationRequest extends FormRequest
     {
         $validator->after(function (Validator $validator): void {
             $data = $this->validationData();
-            if (! $this->isJson() || array_diff(array_keys($data), ['email', 'employee_id', 'grants']) !== []) {
+            if (! $this->isJson() || array_diff($this->json()->keys(), ['email', 'employee_id', 'grants']) !== []) {
                 $validator->errors()->add('payload', 'The invitation contains unsupported fields.');
             }
             if (($data['grants'] ?? null) === [] && ! isset($data['employee_id'])) {

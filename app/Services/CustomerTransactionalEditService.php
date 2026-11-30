@@ -135,10 +135,15 @@ final readonly class CustomerTransactionalEditService
         }
     }
 
+    public function canEdit(User $actor, int $tenantId, string $customerId): bool
+    {
+        return $this->access->allows($actor, $tenantId, 'customers.update', ['customer' => $customerId])
+            && $this->access->allows($actor, $tenantId, 'customers.read', []);
+    }
+
     private function authorize(User $actor, int $tenantId, string $customerId): void
     {
-        if (! $this->access->allows($actor, $tenantId, 'customers.update', ['customer' => $customerId])
-            || ! $this->access->allows($actor, $tenantId, 'customers.read', [])) {
+        if (! $this->canEdit($actor, $tenantId, $customerId)) {
             throw CustomerTransactionalEditException::forbidden();
         }
     }

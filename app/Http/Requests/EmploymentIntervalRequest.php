@@ -21,7 +21,9 @@ final class EmploymentIntervalRequest extends FormRequest
     /** @return array<string, mixed> */
     public function validationData(): array
     {
-        return $this->isMethod('GET') ? $this->query->all() : ['interval' => $this->getInputSource()->all()];
+        return $this->isMethod('GET')
+            ? array_filter($this->query->all(), is_string(...), ARRAY_FILTER_USE_KEY)
+            : ['interval' => $this->getInputSource()->all()];
     }
 
     /** @return array<string, list<string>> */

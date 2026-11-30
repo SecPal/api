@@ -35,7 +35,7 @@ class StoreEmployeeRequest extends FormRequest
     /** @return array<string, mixed> */
     public function validationData(): array
     {
-        return $this->json()->all();
+        return array_filter($this->json()->all(), is_string(...), ARRAY_FILTER_USE_KEY);
     }
 
     public function withValidator(Validator $validator): void
@@ -43,7 +43,7 @@ class StoreEmployeeRequest extends FormRequest
         $validator->after(function (Validator $validator): void {
             $this->validateEmployeeAddressesPayload($validator);
             $fields = array_filter(array_keys($this->rules()), static fn (string $field): bool => ! str_contains($field, '.'));
-            if (! $this->isJson() || array_diff(array_keys($this->validationData()), $fields) !== []) {
+            if (! $this->isJson() || array_diff($this->json()->keys(), $fields) !== []) {
                 $validator->errors()->add('payload', 'The personnel record contains unsupported fields.');
             }
         });
