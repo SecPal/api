@@ -43,9 +43,6 @@ final readonly class AccessScopeRepository
         $resource = DB::table($table)->where('tenant_id', $membership->tenant_id)->where('id', $scope->id);
         if ($scope->type === AccessScopeType::RecipientMembership) {
             $resource->whereNotNull('user_id')->where('state', '<>', TenantMembershipState::Ended->value);
-            if (! $forIssue) {
-                return $resource->exists();
-            }
         }
         $columns = match ($scope->type) {
             AccessScopeType::Establishment, AccessScopeType::RecipientMembership => ['id'],

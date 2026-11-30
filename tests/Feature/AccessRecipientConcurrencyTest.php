@@ -13,7 +13,9 @@ use App\Repositories\AccessAssignmentRepository;
 use App\Services\Access\AccessAssignmentInput;
 use App\Services\Access\AccessPermissionCatalog;
 use App\Services\Access\AccessScope;
+use App\Services\Access\AccessScopeType;
 use App\Services\TenantMembershipService;
+use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
 
 uses()->group('serial');
@@ -32,6 +34,7 @@ it('returns a typed conflict under concurrent revocation without issuing a dupli
         $tenant = Tenant::factory()->create();
         $admin = User::factory()->create();
         $member = User::factory()->create();
+        $scopedAdmin = User::factory()->create();
         $memberships = app(TenantMembershipService::class);
         $actor = $memberships->link($tenant->id, $admin->id, null);
         $recipient = $memberships->link($tenant->id, $member->id, null);
@@ -45,11 +48,29 @@ it('returns a typed conflict under concurrent revocation without issuing a dupli
         $memberships->change($tenant->id, $member->id, fn (TenantMembership $current) => $records->issue(
             $current, null, AccessAssignmentInput::permission('reports.view', [AccessScope::tenant()], $start, null), [],
         ));
+        $memberships->link($tenant->id, $scopedAdmin->id, null);
+        $memberships->change($tenant->id, $scopedAdmin->id, fn (TenantMembership $current) => $records->issue(
+            $current, null, AccessAssignmentInput::permission(AccessPermissionCatalog::DISCOVER_RECIPIENTS, [
+                AccessScope::make(AccessScopeType::RecipientMembership, $recipient->id),
+            ], $start, null), [],
+        ));
+        $path = "/v1/access-administration/recipients?search={$recipient->id}";
+        $scopedToken = $this->postJson('/v1/auth/token', ['email' => $scopedAdmin->emailForDisplay(), 'password' => 'password'])
+            ->assertCreated()->json('token');
+        $this->withToken($scopedToken)->getJson($path)->assertOk()->assertJsonPath('data.0.membership_id', $recipient->id);
+        config(['database.connections.access_recipient_contender' => config('database.connections.pgsql')]);
+        $contender = DB::connection('access_recipient_contender');
+        $contender->transaction(function () use ($contender, $recipient, $path): void {
+            $contender->statement("SET LOCAL lock_timeout = '2s'");
+            $contender->table('tenant_memberships')->where('id', $recipient->id)->lock('for no key update')->first();
+            $this->getJson($path)->assertConflict()->assertJsonPath('code', 'ACCESS_ADMINISTRATION_CONFLICT');
+        });
+        Auth::forgetGuards();
+        $this->withoutHeader('Authorization');
         $basis = AccessAssignment::query()->where('membership_id', $recipient->id)->sole();
         $token = $this->postJson('/v1/auth/token', ['email' => $admin->emailForDisplay(), 'password' => 'password'])
             ->assertCreated()->json('token');
         $this->withToken($token);
-        $path = "/v1/access-administration/recipients?search={$recipient->id}";
         $this->getJson($path)->assertOk()->assertJsonPath('active_membership_id', $actor->id)
             ->assertJsonPath('data.0.membership_id', $recipient->id);
         $grantPath = "/v1/memberships/{$recipient->id}/access-assignments";
@@ -59,8 +80,6 @@ it('returns a typed conflict under concurrent revocation without issuing a dupli
             'valid_from' => now()->utc()->format('Y-m-d\TH:i:s\Z'),
             'valid_until' => null,
         ];
-        config(['database.connections.access_recipient_contender' => config('database.connections.pgsql')]);
-        $contender = DB::connection('access_recipient_contender');
         $contender->transaction(function () use ($contender, $member, $grantPath, $grant): void {
             $contender->statement("SET LOCAL lock_timeout = '2s'");
             $contender->select('SELECT pg_advisory_xact_lock(hashtextextended(?, 0))', ['global-identity-operation:'.$member->id]);
