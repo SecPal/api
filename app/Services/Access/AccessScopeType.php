@@ -14,6 +14,7 @@ enum AccessScopeType: string
     case Customer = 'customer';
     case Site = 'site';
     case LinkedEmployee = 'linked_employee';
+    case RecipientMembership = 'recipient_membership';
 
     public function column(): ?string
     {
@@ -23,6 +24,7 @@ enum AccessScopeType: string
             self::Customer => 'customer_id',
             self::Site => 'site_id',
             self::LinkedEmployee => 'employee_id',
+            self::RecipientMembership => 'recipient_membership_id',
         };
     }
 }

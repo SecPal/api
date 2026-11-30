@@ -13,6 +13,7 @@ use App\Models\TenantMembership;
 use App\Repositories\AccessAssignmentRepository;
 use App\Repositories\TenantMembershipRepository;
 use App\Services\Access\AccessAssignmentService;
+use App\Services\Access\AccessRecipientUnavailable;
 use App\Services\Access\AccessScope;
 use App\Services\Access\AccessScopeType;
 use App\Services\MembershipContext\CredentialMembershipService;
@@ -39,7 +40,10 @@ final class AccessAssignmentController extends Controller
     public function index(Request $request, string $membershipId): JsonResponse|Response
     {
         return $this->within($request, $membershipId, fn (TenantMembership $actor, TenantMembership $recipient) => response()->json([
-            'data' => array_map($this->projection(...), $this->assignments->visibleTo($actor, $recipient)),
+            'data' => array_map(
+                fn (array $visible): array => [...$this->projection($visible['assignment']), 'revocable' => $visible['revocable']],
+                $this->assignments->visibleTo($actor, $recipient),
+            ),
         ]));
     }
 
@@ -50,12 +54,12 @@ final class AccessAssignmentController extends Controller
 
         return $this->within($request, $membershipId, function (TenantMembership $actor, TenantMembership $recipient) use ($data): JsonResponse {
             try {
-                $input = $this->assignments->inputFor($actor, $recipient->employee_id, $data);
+                $assignment = $this->assignments->grantForAdministration($actor, $recipient, $data);
             } catch (InvalidArgumentException) {
                 throw ValidationException::withMessages(['scopes' => ['The access scope or interval is invalid.']]);
             }
 
-            return response()->json($this->projection($this->assignments->grant($actor, $recipient, $input)), 201);
+            return response()->json($this->projection($assignment), 201);
         });
     }
 
@@ -83,7 +87,7 @@ final class AccessAssignmentController extends Controller
 
                     return $action($actor, $recipient);
                 });
-        } catch (ModelNotFoundException) {
+        } catch (ModelNotFoundException|AccessRecipientUnavailable) {
             $response = response()->json(['message' => 'Resource not found', 'code' => 'NOT_FOUND'], 404);
         } catch (AuthorizationException) {
             $response = response()->json(['message' => 'Insufficient permissions', 'code' => 'FORBIDDEN'], 403);

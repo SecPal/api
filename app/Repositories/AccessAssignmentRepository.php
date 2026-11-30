@@ -123,13 +123,17 @@ final class AccessAssignmentRepository
             'valid_from' => $input->from,
             'valid_until' => $input->until,
         ])->save();
-        DB::table('access_assignment_targets')->insert(array_map(static function (AccessScope $target) use ($assignment): array {
+        $hasRecipient = array_any($input->targets, static fn (AccessScope $target): bool => $target->type === AccessScopeType::RecipientMembership);
+        DB::table('access_assignment_targets')->insert(array_map(static function (AccessScope $target) use ($assignment, $hasRecipient): array {
             $column = $target->type->column();
 
             $row = [
                 'tenant_id' => $assignment->tenant_id, 'assignment_id' => $assignment->id, 'scope' => $target->type->value,
                 'establishment_id' => null, 'customer_id' => null, 'site_id' => null, 'employee_id' => null,
             ];
+            if ($hasRecipient) {
+                $row['recipient_membership_id'] = null;
+            }
             if ($column !== null) {
                 $row[$column] = $target->id;
             }
