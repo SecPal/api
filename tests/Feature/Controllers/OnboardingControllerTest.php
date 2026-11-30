@@ -63,11 +63,11 @@ afterEach(function (): void {
     TenantKey::setKekPath(null);
 });
 
-function agreeOnboardingEmployment(Employee $employee, CarbonImmutable $starts): void
+function agreeOnboardingEmployment(Employee $employee, CarbonImmutable $starts, ?CarbonImmutable $ends = null): void
 {
     $document = EmployeeDocument::factory()->contract()->for($employee)->create();
     app(EmploymentService::class)->start(
-        $employee->tenant_id, $employee->id, $starts, null, $document->id,
+        $employee->tenant_id, $employee->id, $starts, $ends, $document->id,
         ['contract_type' => 'full_time', 'position' => 'Synthetic onboarding role', 'weekly_hours' => 38],
     );
 }
@@ -101,6 +101,56 @@ describe('GET /v1/onboarding/steps', function () {
             ]);
 
         expect($response->json('data.status'))->toBe(Employee::STATUS_PRE_CONTRACT);
+    });
+
+    test('returns the linked current start without granting access to employment history', function (): void {
+        $today = now()->toImmutable()->startOfDay();
+        $starts = $today->subDay();
+        agreeOnboardingEmployment($this->employee, $starts, $today->addDay());
+        agreeOnboardingEmployment($this->employee, $today->addDays(2));
+
+        $this->withToken($this->token)->getJson('/v1/onboarding/steps')
+            ->assertOk()->assertJsonPath('data.employee_id', $this->employee->id)
+            ->assertJsonPath('data.employment_start', ['status' => 'available', 'date' => $starts->toDateString()]);
+        $this->withToken($this->token)->getJson('/v1/employees/'.$this->employee->id.'/employment-periods')
+            ->assertForbidden();
+    });
+
+    test('returns the unique eligible future start', function (): void {
+        $starts = now()->toImmutable()->addDays(7)->startOfDay();
+        agreeOnboardingEmployment($this->employee, $starts, $starts->addMonth());
+
+        $this->withToken($this->token)->getJson('/v1/onboarding/steps')
+            ->assertOk()->assertJsonPath('data.employment_start', ['status' => 'available', 'date' => $starts->toDateString()]);
+    });
+
+    test('reports an ambiguous future start without exposing candidates', function (): void {
+        $first = now()->toImmutable()->addDay()->startOfDay();
+        $second = $first->addDays(2);
+        agreeOnboardingEmployment($this->employee, $first, $second);
+        agreeOnboardingEmployment($this->employee, $second);
+
+        $this->withToken($this->token)->getJson('/v1/onboarding/steps')
+            ->assertOk()->assertJsonPath('data.employment_start', ['status' => 'ambiguous', 'date' => null]);
+    });
+
+    test('reports a missing start and ignores foreign employee references', function (): void {
+        $foreignEmployee = Employee::factory()->for(Tenant::factory())->create();
+        agreeOnboardingEmployment($foreignEmployee, now()->toImmutable()->addDay()->startOfDay());
+
+        $this->withToken($this->token)->getJson('/v1/onboarding/steps?employee_id='.$foreignEmployee->id)
+            ->assertOk()->assertJsonPath('data.employee_id', $this->employee->id)
+            ->assertJsonPath('data.employment_start', ['status' => 'missing', 'date' => null]);
+    });
+
+    test('denies a linked employee without the explicit onboarding self-read grant', function (): void {
+        $user = User::factory()->create();
+        $employee = Employee::factory()->for($this->tenant)->create(['status' => Employee::STATUS_PRE_CONTRACT]);
+        createTenantTestMembership($this->tenant, $user, ['qualification.read'], $employee);
+        agreeOnboardingEmployment($employee, now()->toImmutable()->addWeek()->startOfDay());
+
+        $this->withToken(issueTenantTestToken($user))->getJson('/v1/onboarding/steps')
+            ->assertForbidden()->assertJsonMissingPath('data.employment_start');
     });
 
     test('does not promote invited employees when fetching onboarding steps', function (): void {
@@ -795,8 +845,17 @@ describe('POST /v1/onboarding/submissions', function () {
             ->assertJsonValidationErrors(['residence_permit_title']);
     });
 
-    test('rejects submitted onboarding data when a limited residence permit expires on or before contract start date', function (): void {
-        agreeOnboardingEmployment($this->employee, now()->toImmutable()->addWeeks(2));
+    test('rejects an invalid limited residence title or an unavailable authoritative contract start', function (string $basis): void {
+        $expiry = now()->toImmutable()->addWeeks(2)->startOfDay();
+        if ($basis === 'boundary') {
+            agreeOnboardingEmployment($this->employee, $expiry);
+        }
+        if ($basis === 'ambiguous') {
+            $first = $expiry->subWeek();
+            $second = $expiry->addWeek();
+            agreeOnboardingEmployment($this->employee, $first, $second);
+            agreeOnboardingEmployment($this->employee, $second);
+        }
 
         $template = OnboardingFormTemplate::factory()->create([
             'tenant_id' => $this->tenant->id,
@@ -831,14 +890,14 @@ describe('POST /v1/onboarding/submissions', function () {
                     'id_document_upload_now' => 'no',
                     'residence_permit_title' => 'Aufenthaltserlaubnis',
                     'residence_permit_unlimited' => false,
-                    'residence_permit_expiry' => now()->addWeeks(2)->toDateString(),
+                    'residence_permit_expiry' => $expiry->toDateString(),
                 ],
                 'status' => 'submitted',
             ]);
 
         $response->assertStatus(422)
             ->assertJsonValidationErrors(['residence_permit_expiry']);
-    });
+    })->with(['boundary', 'missing', 'ambiguous']);
 
     test('does not require identity upload decisions on templates that do not define that field', function (): void {
         $template = OnboardingFormTemplate::factory()->create([
