@@ -68,17 +68,45 @@ final readonly class AccessAssignmentService
     /** @return list<AccessScope> */
     public function scopesFor(TenantMembership $context, string $permission): array
     {
-        return $this->withAuthority($context, $context, function (TenantMembership $membership, CarbonImmutable $at) use ($permission): array {
-            $scopes = [];
+        return $this->scopeSnapshot($context, [$permission])['scopes'][$permission];
+    }
+
+    /**
+     * @param  list<string>  $permissions
+     * @return array{scopes: array<string, list<AccessScope>>, checked_at: CarbonImmutable, expires_at: CarbonImmutable}
+     */
+    public function scopeSnapshot(TenantMembership $context, array $permissions): array
+    {
+        return $this->withAuthority($context, $context, function (TenantMembership $membership, CarbonImmutable $at) use ($permissions): array {
+            $scopes = array_fill_keys($permissions, []);
+            $expires = $at->addSeconds(30);
+            foreach ([$membership->next_boundary_at, $membership->authority_until] as $boundary) {
+                if ($boundary !== null && $boundary < $expires) {
+                    $expires = $boundary;
+                }
+            }
             foreach ($this->grants->effective($membership, $at) as $grant) {
-                foreach ($grant->targets as $target) {
-                    if ($grant->allows($permission, $target, $at)) {
-                        $scopes[$target->key()] = $target;
+                foreach ($grant->permissions as $permission) {
+                    if (! isset($scopes[$permission])) {
+                        continue;
+                    }
+                    foreach ($grant->targets as $target) {
+                        if ($grant->allows($permission, $target, $at)) {
+                            $scopes[$permission][$target->key()] = $target;
+                            $until = $grant->assignment->valid_until;
+                            if ($until !== null && $until < $expires) {
+                                $expires = $until;
+                            }
+                        }
                     }
                 }
             }
 
-            return array_values($scopes);
+            return [
+                'scopes' => array_map(array_values(...), $scopes),
+                'checked_at' => $at,
+                'expires_at' => $expires,
+            ];
         });
     }
 

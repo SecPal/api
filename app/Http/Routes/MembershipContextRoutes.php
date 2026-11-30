@@ -8,6 +8,7 @@ declare(strict_types=1);
 namespace App\Http\Routes;
 
 use App\Http\Controllers\MembershipContextController;
+use App\Http\Controllers\MembershipUiAuthorizationController;
 use App\Models\User;
 use Illuminate\Support\Facades\Route;
 
@@ -19,6 +20,9 @@ final class MembershipContextRoutes
         Route::middleware(['auth:sanctum', 'ability:'.User::API_ACCESS_ABILITY])->group(static function (): void {
             Route::get('/auth/membership-context', [MembershipContextController::class, 'show']);
             Route::put('/auth/membership-context', [MembershipContextController::class, 'selectBrowser']);
+            Route::get('/auth/membership-context/ui-authorization', [MembershipUiAuthorizationController::class, 'show']);
+            Route::get('/auth/membership-context/ui-authorization/{resourceKind}/{resourceId}', [MembershipUiAuthorizationController::class, 'resource'])
+                ->whereIn('resourceKind', ['customer', 'site', 'employee'])->whereUuid('resourceId');
             Route::put('/auth/token/membership-context', [MembershipContextController::class, 'selectNative']);
             Route::put('/me/membership-preference', [MembershipContextController::class, 'updatePreference']);
         });

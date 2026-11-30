@@ -9,6 +9,7 @@ namespace App\Repositories;
 
 use App\Models\User;
 use App\Services\MembershipContext\MembershipPreference;
+use Carbon\CarbonImmutable;
 use Illuminate\Auth\AuthenticationException;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
@@ -84,19 +85,29 @@ final class CredentialMembershipRepository
     public function token(User $user, PersonalAccessToken $presented): PersonalAccessToken
     {
         $token = $user->tokens()->lockForUpdate()->find($presented->getKey());
-        $ttl = config('sanctum.expiration');
-        if ($ttl !== null && (! is_numeric($ttl) || (int) $ttl < 0)) {
-            throw new AuthenticationException;
-        }
         if (! $token instanceof PersonalAccessToken || ! hash_equals($token->token, $presented->token)
-            || $token->abilities === null || $token->created_at === null
-            || ! $token->can(User::API_ACCESS_ABILITY)
-            || (is_numeric($ttl) && (int) $ttl > 0 && $token->created_at->lte(now()->subMinutes((int) $ttl)))
-            || ($token->expires_at !== null && $token->expires_at->lte(now()))) {
+            || $token->abilities === null || ! $token->can(User::API_ACCESS_ABILITY)
+            || $this->tokenExpiry($token)?->lte(now()) === true) {
             throw new AuthenticationException;
         }
 
         return $token;
+    }
+
+    public function tokenExpiry(PersonalAccessToken $token): ?CarbonImmutable
+    {
+        $ttl = config('sanctum.expiration');
+        if (($ttl !== null && (! is_numeric($ttl) || (int) $ttl < 0)) || $token->created_at === null) {
+            throw new AuthenticationException;
+        }
+        $explicit = $token->expires_at?->toImmutable();
+        if ($ttl === null || (int) $ttl === 0) {
+            return $explicit;
+        }
+
+        $configured = $token->created_at->toImmutable()->addMinutes((int) $ttl);
+
+        return $explicit !== null && $explicit < $configured ? $explicit : $configured;
     }
 
     /** @return array{generation: string, membership_id: ?string} */
