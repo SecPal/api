@@ -40,7 +40,7 @@ return new class extends Migration
                 ON access_assignment_targets (tenant_id, recipient_membership_id)
                 WHERE recipient_membership_id IS NOT NULL;
 
-            CREATE FUNCTION invalidate_recipient_membership_access_basis() RETURNS trigger
+            CREATE OR REPLACE FUNCTION invalidate_recipient_membership_access_basis() RETURNS trigger
             LANGUAGE plpgsql SET search_path TO pg_catalog, pg_temp AS $$
             BEGIN
                 EXECUTE format(

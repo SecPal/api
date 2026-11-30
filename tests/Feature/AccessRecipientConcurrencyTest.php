@@ -27,6 +27,8 @@ it('returns a typed conflict under concurrent revocation without issuing a dupli
         config(['database.connections.pgsql.search_path' => $schema]);
         DB::purge('pgsql');
         $this->artisan('migrate', ['--force' => true])->assertSuccessful();
+        // Rebuilding tables retains PostgreSQL functions in this schema.
+        $this->artisan('migrate:fresh', ['--force' => true])->assertSuccessful();
         $tenant = Tenant::factory()->create();
         $admin = User::factory()->create();
         $member = User::factory()->create();
