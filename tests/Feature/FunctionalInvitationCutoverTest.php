@@ -112,6 +112,8 @@ it('durably retires an eligible Employee invitation after incorrect proof before
     Auth::forgetGuards();
     $this->withoutToken();
     $this->postJson($path, [...$registration, 'employee_proof' => ['first_name' => 'Erika']])->assertUnprocessable();
+    $this->postJson($path, [...$registration, 'employee_proof' => $this->proof, 0 => 'unexpected'])
+        ->assertUnprocessable()->assertJsonValidationErrors('payload');
     expect($operation->fresh()->token_hash)->not->toBeNull();
     $wrongProof = [...$this->proof, 'date_of_birth' => '1990-04-16'];
     $this->postJson($path, [...$registration, 'employee_proof' => $wrongProof])

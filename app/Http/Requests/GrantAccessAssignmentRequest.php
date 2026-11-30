@@ -17,7 +17,7 @@ final class GrantAccessAssignmentRequest extends FormRequest
     /** @return array<string, mixed> */
     public function validationData(): array
     {
-        return $this->json()->all();
+        return array_filter($this->json()->all(), is_string(...), ARRAY_FILTER_USE_KEY);
     }
 
     /** @return array<string, mixed> */
@@ -45,7 +45,7 @@ final class GrantAccessAssignmentRequest extends FormRequest
     public function withValidator(Validator $validator): void
     {
         $validator->after(function (Validator $validator): void {
-            if (! $this->isJson() || array_diff(array_keys($this->validationData()), ['right', 'scopes', 'valid_from', 'valid_until']) !== []) {
+            if (! $this->isJson() || array_diff($this->json()->keys(), ['right', 'scopes', 'valid_from', 'valid_until']) !== []) {
                 $validator->errors()->add('payload', 'The access grant contains unsupported fields.');
             }
         });

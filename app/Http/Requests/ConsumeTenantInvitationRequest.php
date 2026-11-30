@@ -18,7 +18,7 @@ final class ConsumeTenantInvitationRequest extends FormRequest
     /** @return array<string, mixed> */
     public function validationData(): array
     {
-        return $this->json()->all();
+        return array_filter($this->json()->all(), is_string(...), ARRAY_FILTER_USE_KEY);
     }
 
     /** @return array<string, list<string|Password>> */
@@ -45,7 +45,7 @@ final class ConsumeTenantInvitationRequest extends FormRequest
         $validator->after(function (Validator $validator): void {
             $fields = $this->routeIs('identity.invitations.register')
                 ? ['token', 'name', 'password', 'employee_proof'] : ['token', 'employee_proof'];
-            if (! $this->isJson() || array_diff(array_keys($this->validationData()), $fields) !== []) {
+            if (! $this->isJson() || array_diff($this->json()->keys(), $fields) !== []) {
                 $validator->errors()->add('payload', 'The invitation contains unsupported fields.');
             }
         });
