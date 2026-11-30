@@ -57,6 +57,7 @@ Route::prefix('v1')->group(function () {
         Route::post('/employees', [EmployeeController::class, 'store']);
         Route::get('/establishments', [App\Http\Controllers\EstablishmentController::class, 'index']);
         Route::get('/establishments/{establishment}', [App\Http\Controllers\EstablishmentController::class, 'show'])->whereUuid('establishment');
+        Route::get('/access-administration/recipients', [App\Http\Controllers\AccessRecipientController::class, 'index']);
         Route::get('/memberships/{membershipId}/access-assignments', [App\Http\Controllers\AccessAssignmentController::class, 'index']);
         Route::post('/memberships/{membershipId}/access-assignments', [App\Http\Controllers\AccessAssignmentController::class, 'store']);
         Route::delete('/memberships/{membershipId}/access-assignments/{assignmentId}', [App\Http\Controllers\AccessAssignmentController::class, 'destroy']);

@@ -224,7 +224,7 @@ function migrateBeforeTenantActivation(): int
 {
     $migrations = array_filter(
         glob(database_path('migrations/*.php')) ?: [],
-        static fn (string $path): bool => basename($path) !== '2026_11_29_150000_activate_functional_tenant_authorities.php',
+        static fn (string $path): bool => basename($path) < '2026_11_29_150000_activate_functional_tenant_authorities.php',
     );
 
     return Illuminate\Support\Facades\Artisan::call('migrate', [

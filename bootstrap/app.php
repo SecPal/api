@@ -10,6 +10,7 @@ use App\SecurityEvents\SecurityEventName;
 use App\Services\SecurityEventRecorder;
 use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Auth\AuthenticationException;
+use Illuminate\Database\DeadlockException;
 use Illuminate\Database\Eloquent\ModelNotFoundException;
 use Illuminate\Foundation\Application;
 use Illuminate\Foundation\Configuration\Exceptions;
@@ -293,6 +294,17 @@ return Application::configure(basePath: dirname(__DIR__))
             return response()->json([
                 'message' => __('Tenant key maintenance is in progress.'),
             ], $e->getStatusCode(), $e->getHeaders());
+        });
+
+        $exceptions->render(function (DeadlockException $e, Request $request) {
+            if (! $request->is('v1/access-administration/recipients', 'v1/memberships/*/access-assignments', 'v1/memberships/*/access-assignments/*')) {
+                return null;
+            }
+
+            return response()->json([
+                'message' => 'Access administration changed concurrently. Refresh and try again.',
+                'code' => 'ACCESS_ADMINISTRATION_CONFLICT',
+            ], 409, ['Cache-Control' => 'private, no-store']);
         });
 
         $exceptions->render(function (Throwable $e, Request $request) use ($shouldRenderApiJson) {

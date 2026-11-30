@@ -22,6 +22,8 @@ final class AccessPermissionCatalog
 
     public const READ = 'access_assignments.read';
 
+    public const DISCOVER_RECIPIENTS = 'access_assignments.discover_recipients';
+
     private const ADMINISTRATION = [self::ASSIGN_PERMISSION, self::ASSIGN_ROLE, self::ASSIGN_SCOPE, self::REVOKE, self::READ];
 
     // These ceilings allow explicit self-service grants to another member.
@@ -73,7 +75,7 @@ final class AccessPermissionCatalog
     public static function codes(): array
     {
         return [
-            ...self::ADMINISTRATION, ...array_values(self::SELF_SERVICE_DELEGATION), ...self::TENANT_WIDE, ...self::SELF_SERVICE,
+            ...self::ADMINISTRATION, self::DISCOVER_RECIPIENTS, ...array_values(self::SELF_SERVICE_DELEGATION), ...self::TENANT_WIDE, ...self::SELF_SERVICE,
             ...self::ESTABLISHMENT, ...self::CUSTOMER, ...self::CONTRACT, 'sites.create', ...self::SITE, ...EvidencePermissions::codes(),
         ];
     }
@@ -81,6 +83,8 @@ final class AccessPermissionCatalog
     public static function applies(string $permission, AccessScopeType $scope): bool
     {
         return match (true) {
+            $permission === self::DISCOVER_RECIPIENTS => in_array($scope, [AccessScopeType::Tenant, AccessScopeType::RecipientMembership], true),
+            $scope === AccessScopeType::RecipientMembership => in_array($permission, self::ADMINISTRATION, true),
             in_array($permission, self::ADMINISTRATION, true) || in_array($permission, self::SELF_SERVICE_DELEGATION, true) => true,
             in_array($permission, self::TENANT_WIDE, true) => $scope === AccessScopeType::Tenant,
             in_array($permission, self::SELF_SERVICE, true) => $scope === AccessScopeType::LinkedEmployee,

@@ -110,26 +110,42 @@ final readonly class AccessAssignmentService
         });
     }
 
-    /** @return list<AccessAssignment> */
+    /** @return list<array{assignment: AccessAssignment, revocable: bool}> */
     public function visibleTo(TenantMembership $actor, TenantMembership $recipient): array
     {
         return $this->withAuthority($actor, $recipient, function (TenantMembership $current, CarbonImmutable $at) use ($recipient): array {
-            $grants = array_values(array_filter(
-                iterator_to_array($this->grants->effective($current, $at), preserve_keys: false),
-                static fn (EffectiveAccessAssignment $grant): bool => in_array(AccessPermissionCatalog::READ, $grant->permissions, true),
-            ));
-            if ($grants === []) {
+            $grants = iterator_to_array($this->grants->effective($current, $at), preserve_keys: false);
+            if (! array_any($grants, static fn (EffectiveAccessAssignment $grant): bool => array_any(
+                $grant->targets, static fn (AccessScope $target): bool => $grant->allows(AccessPermissionCatalog::READ, $target, $at),
+            ))) {
                 throw new AuthorizationException;
             }
 
-            return array_values($this->assignments->forMembership($recipient)->filter(function (AccessAssignment $assignment) use ($grants, $at): bool {
+            $visible = [];
+            foreach ($this->assignments->forMembership($recipient) as $assignment) {
                 $targets = $this->assignments->targets($assignment);
+                if (self::coversTargets($grants, AccessPermissionCatalog::READ, $targets, $at)) {
+                    $visible[] = [
+                        'assignment' => $assignment,
+                        'revocable' => $recipient->user_id !== null && $assignment->revoked_at === null
+                            && ($assignment->valid_until === null || $assignment->valid_until > $at)
+                            && self::coversTargets($grants, AccessPermissionCatalog::REVOKE, $targets, $at),
+                    ];
+                }
+            }
 
-                return $targets !== [] && array_all($targets, static fn (AccessScope $target): bool => array_any(
-                    $grants, static fn (EffectiveAccessAssignment $grant): bool => $grant->allows(AccessPermissionCatalog::READ, $target, $at),
-                ));
-            })->all());
+            return $visible;
         }, allowDetached: true);
+    }
+
+    /** @param list<EffectiveAccessAssignment> $grants
+     * @param  list<AccessScope>  $targets
+     */
+    private static function coversTargets(array $grants, string $right, array $targets, CarbonImmutable $at): bool
+    {
+        return $targets !== [] && array_all($targets, static fn (AccessScope $target): bool => array_any(
+            $grants, static fn (EffectiveAccessAssignment $grant): bool => $grant->allows($right, $target, $at),
+        ));
     }
 
     /** @param list<string>|null $approvedRolePermissions */
@@ -139,24 +155,54 @@ final readonly class AccessAssignmentService
         AccessAssignmentInput $input,
         ?array $approvedRolePermissions = null,
     ): AccessAssignment {
-        return $this->withAuthority($actor, $recipient, function (TenantMembership $authority, CarbonImmutable $at) use ($recipient, $input, $approvedRolePermissions): AccessAssignment {
-            $roleCeiling = $input->roleId === null ? [] : $this->assignments->rolePermissions($authority->tenant_id, $input->roleId, forIssue: true);
-            if ($approvedRolePermissions !== null && $roleCeiling !== $approvedRolePermissions) {
-                throw new AuthorizationException;
-            }
-            $ceiling = iterator_to_array($this->grants->effective($authority, $at), preserve_keys: false);
-            $assignment = null;
-            $this->changeRecipient($recipient, function (TenantMembership $current) use ($authority, $input, $roleCeiling, $ceiling, &$assignment): void {
-                $this->confirmDelegation($current, $input, $roleCeiling, $ceiling, forIssue: true);
-                $assignment = $this->assignments->issue($current, $authority->id, $input, $roleCeiling);
-            });
-            if ($assignment === null) {
-                throw new LogicException('The authorized assignment was not recorded.');
-            }
-            $this->audit($assignment, 'granted', $authority->id, User::query()->findOrFail($authority->user_id));
+        return $this->withAuthority($actor, $recipient, fn (TenantMembership $authority, CarbonImmutable $at): AccessAssignment => $this->issueWithinAuthority(
+            $authority, $recipient, $input, $at, $approvedRolePermissions,
+        ));
+    }
 
-            return $assignment;
+    /** @param array{right: array{kind: string, name: string}, scopes: list<array{kind: string, target_id?: string}>, valid_from: string, valid_until: ?string} $grant */
+    public function grantForAdministration(TenantMembership $actor, TenantMembership $recipient, array $grant): AccessAssignment
+    {
+        $userId = $recipient->user_id ?? throw new AccessRecipientUnavailable;
+
+        return $this->withAuthority($actor, $recipient, function (TenantMembership $authority, CarbonImmutable $at) use ($recipient, $userId, $grant): AccessAssignment {
+            try {
+                $current = $this->memberships->reconcile($authority->tenant_id, $userId);
+            } catch (ModelNotFoundException) {
+                throw new AccessRecipientUnavailable;
+            }
+            if ($current->id !== $recipient->id || $current->state === TenantMembershipState::Ended) {
+                throw new AccessRecipientUnavailable;
+            }
+
+            return $this->issueWithinAuthority($authority, $current, $this->inputFor($authority, $current->employee_id, $grant), $at);
         });
+    }
+
+    /** @param list<string>|null $approvedRolePermissions */
+    private function issueWithinAuthority(
+        TenantMembership $authority,
+        TenantMembership $recipient,
+        AccessAssignmentInput $input,
+        CarbonImmutable $at,
+        ?array $approvedRolePermissions = null,
+    ): AccessAssignment {
+        $roleCeiling = $input->roleId === null ? [] : $this->assignments->rolePermissions($authority->tenant_id, $input->roleId, forIssue: true);
+        if ($approvedRolePermissions !== null && $roleCeiling !== $approvedRolePermissions) {
+            throw new AuthorizationException;
+        }
+        $ceiling = iterator_to_array($this->grants->effective($authority, $at), preserve_keys: false);
+        $assignment = null;
+        $this->changeRecipient($recipient, function (TenantMembership $current) use ($authority, $input, $roleCeiling, $ceiling, &$assignment): void {
+            $this->confirmDelegation($current, $input, $roleCeiling, $ceiling, forIssue: true);
+            $assignment = $this->assignments->issue($current, $authority->id, $input, $roleCeiling);
+        });
+        if ($assignment === null) {
+            throw new LogicException('The authorized assignment was not recorded.');
+        }
+        $this->audit($assignment, 'granted', $authority->id, User::query()->findOrFail($authority->user_id));
+
+        return $assignment;
     }
 
     /** @param array{right: array{kind: string, name: string}, scopes: list<array{kind: string, target_id?: string}>, valid_from: string, valid_until: ?string} $grant */
@@ -256,14 +302,9 @@ final readonly class AccessAssignmentService
             $revoke = function (TenantMembership $current) use ($assignmentId, $ceiling, &$assignment, &$auditEvent): void {
                 $assignment = $this->assignments->lock($current->tenant_id, $current->id, $assignmentId) ?? throw new AuthorizationException;
                 $targets = $this->assignments->targets($assignment);
-                if ($targets === []) {
-                    throw new AuthorizationException;
-                }
                 $at = now()->toImmutable();
-                foreach ($targets as $scope) {
-                    if (! array_any($ceiling, static fn (EffectiveAccessAssignment $grant): bool => $grant->allows(AccessPermissionCatalog::REVOKE, $scope, $at))) {
-                        throw new AuthorizationException;
-                    }
+                if (! self::coversTargets($ceiling, AccessPermissionCatalog::REVOKE, $targets, $at)) {
+                    throw new AuthorizationException;
                 }
                 if ($current->user_id === null) {
                     if ($assignment->revoked_at === null && ($assignment->valid_until === null || $assignment->valid_until > $at)) {
