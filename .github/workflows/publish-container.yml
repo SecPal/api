@@ -495,7 +495,7 @@ jobs:
       - name: Refresh exact source security without rebuilding
         if: ${{ !inputs.publish-retained }}
         id: source-scan
-        uses: SecPal/.github/.github/actions/trivy-repository-scan@2d02204e03a7d93132fcbcba45cdff1161017e11 # v1.1.0
+        uses: SecPal/.github/.github/actions/trivy-repository-scan@56f7ee88608c46e51da8641328d34cadcf299408 # v1.1.2
       - name: Read refreshed source evidence
         if: ${{ !inputs.publish-retained }}
         # v8.0.2
