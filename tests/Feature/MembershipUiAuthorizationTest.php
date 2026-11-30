@@ -102,6 +102,9 @@ it('follows credential switching and removes revoked actions while retaining unr
     $assignments->issue($initial, null, AccessAssignmentInput::permission(
         'reports.view', [AccessScope::tenant()], $from, null,
     ), []);
+    $invitation = $assignments->issue($selected, null, AccessAssignmentInput::permission(
+        'memberships.invite', [AccessScope::tenant()], $from, null,
+    ), []);
     foreach (['customers.read', 'customers.create', 'customers.update'] as $permission) {
         $assignments->issue($selected, null, AccessAssignmentInput::permission(
             $permission, [AccessScope::tenant()], $from, null,
@@ -123,7 +126,8 @@ it('follows credential switching and removes revoked actions while retaining unr
     Auth::forgetGuards();
     $this->withToken($firstToken)->getJson("$path?membership_id={$selected->id}")->assertOk()
         ->assertJsonPath('authorization.context.membership_id', $initial->id)
-        ->assertJsonPath('authorization.collections.customers', 'none');
+        ->assertJsonPath('authorization.collections.customers', 'none')
+        ->assertJsonPath('authorization.targetless_actions', []);
     $secondToken = $this->putJson('/v1/auth/token/membership-context', ['membership_id' => $selected->id])
         ->assertOk()->json('token');
 
@@ -133,18 +137,29 @@ it('follows credential switching and removes revoked actions while retaining unr
     $this->withToken($secondToken)->getJson($path)->assertOk()
         ->assertJsonPath('authorization.context.membership_id', $selected->id)
         ->assertJsonPath('authorization.collections.customers', 'tenant')
-        ->assertJsonPath('authorization.targetless_actions', ['customers.create'])
+        ->assertJsonPath('authorization.targetless_actions', ['customers.create', 'memberships.invite'])
         ->assertJsonPath('authorization.administration.read', 'scoped')
         ->assertJsonPath('authorization.administration.assign_permission', 'none');
+    $this->postJson('/v1/invitations', [
+        'email' => 'invitee@secpal.dev',
+        'grants' => [[
+            'right' => ['kind' => 'permission', 'name' => 'customers.read'],
+            'scopes' => [['kind' => 'tenant']],
+            'valid_from' => now()->format('Y-m-d\TH:i:s\Z'),
+            'valid_until' => null,
+        ]],
+    ])->assertForbidden();
     $this->getJson("$path/customer/{$customer->id}")->assertOk()
         ->assertJsonPath('authorization.actions', ['customers.transactional_edit']);
     $this->getJson("/v1/memberships/{$selected->id}/access-assignments")->assertOk();
 
-    $memberships->change($second->id, $user->id, function () use ($assignments, $administration): void {
+    $memberships->change($second->id, $user->id, function () use ($assignments, $administration, $invitation): void {
         $assignments->revoke($administration, now()->toImmutable());
+        $assignments->revoke($invitation, now()->toImmutable());
     });
     $this->getJson($path)->assertOk()
         ->assertJsonPath('authorization.collections.customers', 'tenant')
+        ->assertJsonPath('authorization.targetless_actions', ['customers.create'])
         ->assertJsonPath('authorization.administration.read', 'none');
     $this->getJson("/v1/memberships/{$selected->id}/access-assignments")->assertForbidden();
 });

@@ -32,7 +32,9 @@ final readonly class MembershipUiAuthorization
         'activity_logs' => 'activity_log.read',
     ];
 
-    private const TARGETLESS = ['customers.create', 'sites.create', 'employees.create'];
+    private const TARGETLESS_WITHOUT_VERIFIED_EMAIL = ['employees.create', 'memberships.invite'];
+
+    private const TARGETLESS = ['customers.create', 'sites.create', ...self::TARGETLESS_WITHOUT_VERIFIED_EMAIL];
 
     private const ADMINISTRATION = [
         'read' => AccessPermissionCatalog::READ,
@@ -63,7 +65,9 @@ final readonly class MembershipUiAuthorization
                 ? $this->coverage($snapshot['scopes'][$permission]) : 'none';
         }
 
-        $targetless = array_values(array_filter(self::TARGETLESS, fn (string $permission): bool => ($verified || $permission === 'employees.create') && $this->coverage($snapshot['scopes'][$permission]) === 'tenant'));
+        $targetless = array_values(array_filter(self::TARGETLESS, fn (string $permission): bool => (
+            $verified || in_array($permission, self::TARGETLESS_WITHOUT_VERIFIED_EMAIL, true)
+        ) && $this->coverage($snapshot['scopes'][$permission]) === 'tenant'));
 
         return [
             'context' => $this->context($membership, $snapshot['checked_at'], $snapshot['expires_at'], $credentialExpiry),
