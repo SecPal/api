@@ -125,25 +125,6 @@ final readonly class CredentialMembershipService
         }
     }
 
-    /** @return array{token: string, membership_context: MembershipContext} */
-    public function switchToken(User $user, PersonalAccessToken $presented, string $target): array
-    {
-        return $this->memberships->forAccount($user->id, function () use ($user, $presented, $target): array {
-            $current = $this->credentials->token($user, $presented);
-            $this->credentials->tokenBinding($current);
-            $context = $this->contexts->select($user->id, $this->credentials->preference($user->id), $target);
-            $this->credentials->tokenBinding($current->refresh());
-            $replacement = $user->createToken($current->name, $current->abilities ?? throw new AuthenticationException, $current->expires_at);
-            // Preserve the original absolute lifetime, including Sanctum's optional global TTL.
-            $replacement->accessToken->forceFill(['created_at' => $current->created_at]);
-            $this->credentials->bindToken($replacement->accessToken, $context->selectedId);
-            $current->deleteOrFail();
-            $this->auditSwitch($user, $target);
-
-            return ['token' => $replacement->plainTextToken, 'membership_context' => $context];
-        });
-    }
-
     public function switchSession(User $user, Store $session, string $target): MembershipContext
     {
         $this->requireDatabaseSession($user, $session);
@@ -372,7 +353,7 @@ final readonly class CredentialMembershipService
         }
     }
 
-    private function auditSwitch(User $user, string $target): void
+    public function auditSwitch(User $user, string $target): void
     {
         $membership = TenantMembership::query()->where('user_id', $user->id)->findOrFail($target);
         if (DB::scalar('SHOW transaction_isolation') !== 'read committed') {

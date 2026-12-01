@@ -311,11 +311,12 @@ final readonly class TenantMembershipService
             default => TenantMembershipState::Planned,
         };
 
-        // A resource or role change can erase the evidence of continuous authority
-        // before the next projection. Require a fresh context in that case.
+        // A state transition or a break in the underlying basis ends this
+        // authorization generation even if the membership becomes active again.
         $previous = $membership->state;
         $authorityLapsed = $previous === TenantMembershipState::Active
-            && ($membership->basis_dirty || ($membership->authority_until !== null && $membership->authority_until <= $at));
+            && ($state !== TenantMembershipState::Active || $membership->basis_dirty
+                || ($membership->authority_until !== null && $membership->authority_until <= $at));
         $authorityUntil = $state === TenantMembershipState::Active ? $this->continuousAuthorityEnd($remaining, $at) : null;
         // Request-side evaluation may deny an expired context before the due
         // processor runs. Preserve the account check when it clears the deadline.
@@ -327,7 +328,7 @@ final readonly class TenantMembershipService
                 'membership_id' => $membership->id,
                 'previous_state' => $previous->value,
                 'state' => $state->value,
-                'context_revoked' => $previous === TenantMembershipState::Active && ($state !== $previous || $authorityLapsed),
+                'context_revoked' => $authorityLapsed,
             ];
             DB::afterCommit(static fn () => Log::info('Tenant membership authority changed.', $audit));
         }
