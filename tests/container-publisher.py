@@ -483,6 +483,18 @@ class CandidateContinuation(unittest.TestCase):
             publisher.candidate_context(SHA,'42','1',api=self.api)
         self.assertEqual(publisher.candidate_context(SHA,'42','1',api=self.api,retained=True)['source_commit'],SHA)
 
+    def test_native_ci_reuses_only_an_original_native_build(self):
+        self.assertIsNone(publisher.candidate_context(SHA, '42', '1', api=self.api, native_reuse=True))
+        for arch in ('amd64', 'arm64'):
+            self.artifacts['artifacts'].append(
+                dict(name=f'api-native-{arch}-42-1', expired=False, digest='sha256:'+'b'*64))
+            self.artifacts['total_count'] += 1
+        self.assertEqual(
+            publisher.candidate_context(SHA, '42', '1', api=self.api, native_reuse=True)['source_commit'], SHA)
+        self.commit['commit']['verification']['verified'] = False
+        with self.assertRaisesRegex(ValueError, 'candidate-not-accepted-source'):
+            publisher.candidate_context(SHA, '42', '1', api=self.api, native_reuse=True)
+
     def test_runtime_pair_requires_explicit_event_and_both_component_attestation_jobs(self):
         self.origin['event']='push'
         with self.assertRaisesRegex(ValueError,'original-run-binding'):

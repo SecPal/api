@@ -425,7 +425,7 @@ def github(endpoint):
     return json.loads(run(['gh','api','--hostname','github.com','--method','GET',endpoint]))
 
 
-def candidate_context(commit, run_id, execution_attempt, *, api=github, retained=False):
+def candidate_context(commit, run_id, execution_attempt, *, api=github, retained=False, native_reuse=False):
     """Observe the one original candidate; failed-job retries do not select new builds."""
     if (not re.fullmatch(r'[a-f0-9]{40}',commit) or not re.fullmatch(r'[1-9][0-9]*',run_id)
             or not re.fullmatch(r'[1-9][0-9]*',execution_attempt)):
@@ -441,6 +441,11 @@ def candidate_context(commit, run_id, execution_attempt, *, api=github, retained
     attempt=prepared[0]['name'].rsplit('-',1)[1]
     if int(attempt)>int(execution_attempt):
         raise ValueError('publisher-candidate-attempt')
+    if native_reuse and not any(
+        a['name'] in (f'api-native-amd64-{run_id}-{attempt}', f'api-native-arm64-{run_id}-{attempt}')
+        for a in artifacts
+    ):
+        return None
     scans=[a for a in artifacts if re.fullmatch(r'api-scans-'+run_id+r'-[1-9][0-9]*',a['name'])]
     if not scans:
         raise ValueError('publisher-incomplete-candidate-artifacts')
