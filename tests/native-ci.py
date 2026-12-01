@@ -94,6 +94,11 @@ class ScopeTests(unittest.TestCase):
                         with self.assertRaises(ValueError):
                             ci.current_scope(self.root, False)
 
+            self.write('docker/php-fpm/Containerfile', 'FROM fixture\nRUN apk add libssl3 libcrypto3\n')
+            corrected = commit()
+            with patch.dict(os.environ, dict(environment, GITHUB_SHA=corrected), clear=True):
+                self.assertEqual(ci.current_scope(self.root, False)['mode'], 'build')
+
             self.write('app/a.php', '<?php // changed application\n')
             outside_scope = commit()
             with patch.dict(os.environ, dict(environment, GITHUB_SHA=outside_scope), clear=True):

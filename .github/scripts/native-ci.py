@@ -139,7 +139,7 @@ def current_scope(root, bootstrap):
         commit = os.environ['GITHUB_SHA']
         require(re.fullmatch('[0-9a-f]{40}', commit)
                 and git(root, 'rev-parse', 'HEAD').decode().strip() == commit)
-        require(git(root, 'rev-list', '--parents', '-n', '1', commit).decode().split() == [commit, HOTFIX_BASELINE])
+        require(git(root, 'merge-base', commit, HOTFIX_BASELINE).decode().strip() == HOTFIX_BASELINE)
         _, entries = changes(root, HOTFIX_BASELINE, commit)
         require(entries and all(item['path'] in HOTFIX_PATHS and item['status'] == 'M'
                                 and item['old_mode'] == item['new_mode'] for item in entries))
