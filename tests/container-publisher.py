@@ -489,6 +489,8 @@ class CandidateContinuation(unittest.TestCase):
             self.artifacts['artifacts'].append(
                 dict(name=f'api-native-{arch}-42-1', expired=False, digest='sha256:'+'b'*64))
             self.artifacts['total_count'] += 1
+            if arch == 'amd64':
+                self.assertIsNone(publisher.candidate_context(SHA, '42', '1', api=self.api, native_reuse=True))
         self.assertEqual(
             publisher.candidate_context(SHA, '42', '1', api=self.api, native_reuse=True)['source_commit'], SHA)
         self.commit['commit']['verification']['verified'] = False

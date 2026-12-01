@@ -441,10 +441,9 @@ def candidate_context(commit, run_id, execution_attempt, *, api=github, retained
     attempt=prepared[0]['name'].rsplit('-',1)[1]
     if int(attempt)>int(execution_attempt):
         raise ValueError('publisher-candidate-attempt')
-    if native_reuse and not any(
-        a['name'] in (f'api-native-amd64-{run_id}-{attempt}', f'api-native-arm64-{run_id}-{attempt}')
-        for a in artifacts
-    ):
+    if native_reuse and not {
+        f'api-native-{arch}-{run_id}-{attempt}' for arch in ('amd64', 'arm64')
+    } <= {a['name'] for a in artifacts}:
         return None
     scans=[a for a in artifacts if re.fullmatch(r'api-scans-'+run_id+r'-[1-9][0-9]*',a['name'])]
     if not scans:
