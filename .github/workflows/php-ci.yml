@@ -27,9 +27,6 @@ jobs:
     name: PHP Test Suite
     runs-on: ubuntu-26.04
     timeout-minutes: 30
-    concurrency:
-      group: php-tests-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
-      cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
     services:
       postgres:
