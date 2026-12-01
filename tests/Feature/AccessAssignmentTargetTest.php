@@ -59,7 +59,10 @@ beforeEach(function (): void {
     DB::statement('CREATE SCHEMA '.$this->schema);
     config(['database.connections.pgsql.search_path' => $this->schema]);
     DB::purge();
-    expect(migrateBeforeTenantActivation())->toBe(0)
+    // Current identity transitions use the terminal event source on this partial schema.
+    expect(migrateBeforeTenantActivation([
+        database_path('migrations/2026_12_01_100000_create_global_identity_terminal_event_source.php'),
+    ]))->toBe(0)
         ->and(DB::scalar('SELECT current_schema()'))->toBe($this->schema)
         ->and(Schema::hasTable('access_assignments'))->toBeFalse();
 

@@ -318,9 +318,10 @@ final readonly class GlobalIdentityOperationService
         string $id,
         GlobalIdentityKeyReference $source,
         GlobalIdentityTerminalReason $reason,
+        string $incidentId,
         ?Closure $preserveApprovedRecipient,
     ): void {
-        $this->lockedForAccount($id, function (GlobalIdentityOperation $operation) use ($source, $reason, $preserveApprovedRecipient): void {
+        $this->lockedForAccount($id, function (GlobalIdentityOperation $operation) use ($source, $reason, $incidentId, $preserveApprovedRecipient): void {
             if ($operation->delivery_key_id !== $source->id || $operation->delivery_key_version !== $source->version
                 || $this->keys->deliveryBlockReason($source->id, $source->version) !== $reason) {
                 throw new GlobalIdentityKeyException('Delivery incident scope unavailable.');
@@ -341,7 +342,7 @@ final readonly class GlobalIdentityOperationService
                 $preserveApprovedRecipient($operation);
                 $keepReservation = $operation->operation_type === GlobalIdentityOperationType::PendingEmailChange;
             }
-            $this->terminalize($operation, $reason, $keepReservation);
+            $this->terminalize($operation, $reason, $keepReservation, $incidentId);
         });
     }
 
@@ -550,7 +551,7 @@ final readonly class GlobalIdentityOperationService
             && ($block !== GlobalIdentityTerminalReason::KeyUnavailable || $operation->delivery_state === GlobalIdentityDeliveryState::Delivered);
     }
 
-    private function terminalize(GlobalIdentityOperation $operation, GlobalIdentityTerminalReason $reason, bool $keepReservation = false): void
+    private function terminalize(GlobalIdentityOperation $operation, GlobalIdentityTerminalReason $reason, bool $keepReservation = false, ?string $incidentId = null): void
     {
         if ($operation->operation_type === GlobalIdentityOperationType::PendingEmailChange && ! $keepReservation) {
             $this->email->release($operation->id);
@@ -560,6 +561,7 @@ final readonly class GlobalIdentityOperationService
             'delivery_state' => GlobalIdentityDeliveryState::Terminal,
             'delivery_fence_version' => $operation->delivery_fence_version + 1,
             'terminal_reason' => $reason->value,
+            'terminal_incident_id' => $incidentId,
             'token_hash' => null,
             'delivery_token_enc' => null,
             'recipient_enc' => null,

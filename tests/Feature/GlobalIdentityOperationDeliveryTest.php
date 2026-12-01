@@ -5,9 +5,11 @@
 
 declare(strict_types=1);
 
+use App\Contracts\GlobalIdentityRotationAuthority;
 use App\Exceptions\GlobalIdentityKeyException;
 use App\Jobs\DeliverGlobalIdentityOperation;
 use App\Models\GlobalIdentityOperation;
+use App\Models\User;
 use App\Services\GlobalIdentity\AccountLifecycleFence;
 use App\Services\GlobalIdentity\FileGlobalIdentityRootProvider;
 use App\Services\GlobalIdentity\GlobalIdentityDeliveryOutcome as Outcome;
@@ -24,12 +26,16 @@ use App\Services\GlobalIdentity\GlobalIdentityOperationRestore;
 use App\Services\GlobalIdentity\GlobalIdentityOperationService;
 use App\Services\GlobalIdentity\GlobalIdentityOperationSubject;
 use App\Services\GlobalIdentity\GlobalIdentityOperationType as Operation;
+use App\Services\GlobalIdentity\GlobalIdentityRotationKind;
+use App\Services\GlobalIdentity\GlobalIdentityRotationPlan;
 use App\Services\GlobalIdentity\GlobalIdentityTerminalJournalEntry;
 use App\Services\GlobalIdentity\GlobalIdentityTerminalReason;
+use App\Services\GlobalIdentity\GlobalIdentityWorkingKeyPurpose;
 use App\Services\GlobalIdentity\GlobalIdentityWorkingKeyRegistry;
 use Carbon\CarbonImmutable;
 use Illuminate\Database\QueryException;
 use Illuminate\Filesystem\Filesystem;
+use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Queue;
@@ -93,6 +99,177 @@ it('delivers a committed attempt from an operation ID and consumes only by the v
     Log::shouldHaveReceived('info')->with('Global identity operation.', Mockery::on(static fn (array $data): bool => array_keys($data) === ['operation_id', 'state', 'event']))->times(5);
 });
 
+it('exports minimal committed terminal events with a replayable fixed boundary', function (): void {
+    $this->operations->create($this->context, now()->toImmutable()->addMinutes(10));
+    $this->worker->deliver($this->context->id);
+    $this->operations->invalidate($this->context->id, GlobalIdentityTerminalReason::Cancelled);
+    $this->operations->invalidate($this->context->id, GlobalIdentityTerminalReason::Cancelled);
+    $operation = GlobalIdentityOperation::query()->findOrFail($this->context->id);
+
+    expect(Artisan::call('identity:terminal-events', ['--limit' => '1']))->toBe(0);
+    $first = json_decode(Artisan::output(), true, flags: JSON_THROW_ON_ERROR);
+    expect($first)->toMatchArray(['after' => '0', 'through' => '2', 'next_after' => '1'])
+        ->and($first['events'])->toHaveCount(1)
+        ->and($first['events'][0])->toBe([
+            'sequence' => '1',
+            'operation_id' => $operation->id,
+            'state' => State::Delivered->value,
+            'delivery_key_id' => $operation->delivery_key_id,
+            'delivery_key_version' => (string) $operation->delivery_key_version,
+            'recorded_at' => $first['events'][0]['recorded_at'],
+            'incident_reference' => null,
+        ])->and($first['events'][0]['recorded_at'])->toBeInt()->toBeGreaterThan(0);
+
+    $next = ['--after' => '1', '--through' => $first['through'], '--limit' => '1'];
+    expect(Artisan::call('identity:terminal-events', $next))->toBe(0);
+    $second = Artisan::output();
+    $page = json_decode($second, true, flags: JSON_THROW_ON_ERROR);
+    expect($page)->toMatchArray(['after' => '1', 'through' => '2', 'next_after' => '2'])
+        ->and($page['events'])->toHaveCount(1)
+        ->and($page['events'][0])->toMatchArray(['sequence' => '2', 'state' => State::Terminal->value]);
+    expect(Artisan::call('identity:terminal-events', $next))->toBe(0)
+        ->and(Artisan::output())->toBe($second);
+});
+
+it('exports the exact approved incident that terminated an already reissued operation', function (): void {
+    $user = User::factory()->create();
+    $operation = new GlobalIdentityOperationContext(Operation::PasswordReset, (string) Str::uuid(), $user->id, $user->email_version);
+    $priorIncident = (string) Str::uuid();
+    $this->operations->create($operation, now()->toImmutable()->addMinutes(10), incidentId: $priorIncident, replaces: (string) Str::uuid());
+
+    $purpose = GlobalIdentityWorkingKeyPurpose::OperationDeliverySecret;
+    $source = app(GlobalIdentityWorkingKeyRegistry::class)->activeReference($purpose);
+    $currentIncident = (string) Str::uuid();
+    $plan = new GlobalIdentityRotationPlan(
+        $currentIncident,
+        GlobalIdentityRotationKind::DeliveryCompromise,
+        $source,
+        new GlobalIdentityKeyReference($source->id, $source->version + 1),
+        $purpose,
+    );
+    $authority = Mockery::mock(GlobalIdentityRotationAuthority::class);
+    $authority->shouldReceive('approvedPlan')->with($currentIncident, Mockery::type('string'))->andReturn($plan);
+    app()->instance(GlobalIdentityRotationAuthority::class, $authority);
+
+    expect(Artisan::call('identity:rotation', ['operation' => $currentIncident, 'action' => 'start']))->toBe(0)
+        ->and(Artisan::call('identity:rotation', ['operation' => $currentIncident, 'action' => 'advance']))->toBe(0);
+    $row = GlobalIdentityOperation::query()->findOrFail($operation->id);
+    expect($row->incident_id)->toBe($priorIncident)
+        ->and($row->terminal_reason)->toBe(GlobalIdentityTerminalReason::SecurityRevoked->value)
+        ->and($row->token_hash)->toBeNull();
+
+    expect(Artisan::call('identity:terminal-events'))->toBe(0);
+    $page = json_decode(Artisan::output(), true, flags: JSON_THROW_ON_ERROR);
+    expect($page['events'])->toHaveCount(1)
+        ->and($page['events'][0])->toMatchArray([
+            'sequence' => '1',
+            'operation_id' => $operation->id,
+            'state' => State::Terminal->value,
+            'delivery_key_id' => $source->id,
+            'delivery_key_version' => (string) $source->version,
+            'incident_reference' => $currentIncident,
+        ]);
+});
+
+it('does not expose rollback or ambiguous delivery as a committed terminal event', function (): void {
+    $this->operations->create($this->context, now()->toImmutable()->addMinutes(10));
+    $this->transport->sendOutcome = Outcome::Unknown;
+    $this->worker->deliver($this->context->id);
+    expect(GlobalIdentityOperation::query()->findOrFail($this->context->id)->delivery_state)->toBe(State::Unknown);
+
+    DB::beginTransaction();
+    try {
+        $this->operations->invalidate($this->context->id, GlobalIdentityTerminalReason::Cancelled);
+    } finally {
+        DB::rollBack();
+    }
+
+    expect(Artisan::call('identity:terminal-events'))->toBe(0)
+        ->and(json_decode(Artisan::output(), true, flags: JSON_THROW_ON_ERROR))
+        ->toBe(['after' => '0', 'through' => '0', 'next_after' => '0', 'events' => []]);
+
+    $this->operations->invalidate($this->context->id, GlobalIdentityTerminalReason::Cancelled);
+    expect(Artisan::call('identity:terminal-events'))->toBe(0);
+    $page = json_decode(Artisan::output(), true, flags: JSON_THROW_ON_ERROR);
+    expect($page['events'])->toHaveCount(1)
+        ->and($page['events'][0]['sequence'])->toBe('1');
+});
+
+it('retains the terminal event after a failure immediately after commit', function (): void {
+    $this->operations->create($this->context, now()->toImmutable()->addMinutes(10));
+    $this->transport->inspect = static function (): void {
+        Log::shouldReceive('info')->once()
+            ->with('Global identity operation.', Mockery::on(static fn (array $fields): bool => $fields['event'] === 'delivered'))
+            ->andThrow(new RuntimeException('Synthetic failure after commit'));
+    };
+
+    expect(fn () => $this->worker->deliver($this->context->id))
+        ->toThrow(RuntimeException::class, 'Synthetic failure after commit');
+    DB::purge();
+
+    expect(GlobalIdentityOperation::query()->findOrFail($this->context->id)->delivery_state)->toBe(State::Delivered)
+        ->and(Artisan::call('identity:terminal-events'))->toBe(0);
+    $page = json_decode(Artisan::output(), true, flags: JSON_THROW_ON_ERROR);
+    expect($page['events'])->toHaveCount(1)
+        ->and($page['events'][0])->toMatchArray([
+            'sequence' => '1',
+            'operation_id' => $this->context->id,
+            'state' => State::Delivered->value,
+        ]);
+});
+
+it('orders concurrent commits and keeps the backup snapshot boundary stable', function (): void {
+    $early = $this->context;
+    $late = new GlobalIdentityOperationContext(Operation::PasswordReset, (string) Str::uuid(), (string) Str::uuid(), 1);
+    $this->operations->create($early, now()->toImmutable()->addMinutes(10));
+    $this->operations->create($late, now()->toImmutable()->addMinutes(10));
+    $config = DB::connection()->getConfig();
+    config([
+        'database.connections.terminal_event_writer' => $config,
+        'database.connections.terminal_event_backup' => $config,
+    ]);
+    $writer = DB::connection('terminal_event_writer');
+    $backup = DB::connection('terminal_event_backup');
+
+    DB::beginTransaction();
+    try {
+        $this->operations->invalidate($early->id, GlobalIdentityTerminalReason::Cancelled);
+        $writer->table('global_identity_operations')->where('id', $late->id)->update([
+            'delivery_state' => State::Terminal->value,
+            'terminal_reason' => GlobalIdentityTerminalReason::Cancelled->value,
+            'token_hash' => null,
+            'delivery_token_enc' => null,
+        ]);
+
+        $backup->beginTransaction();
+        $backup->statement('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY');
+        expect($backup->table('global_identity_terminal_event_head')->value('last_sequence'))->toBe(1)
+            ->and($backup->table('global_identity_terminal_events')->value('operation_id'))->toBe($late->id);
+
+        DB::commit();
+
+        expect($backup->table('global_identity_terminal_event_head')->value('last_sequence'))->toBe(1)
+            ->and($backup->table('global_identity_terminal_events')->count())->toBe(1);
+    } finally {
+        if (DB::transactionLevel() > 0) {
+            DB::rollBack();
+        }
+        if ($backup->transactionLevel() > 0) {
+            $backup->rollBack();
+        }
+        DB::purge('terminal_event_writer');
+        DB::purge('terminal_event_backup');
+    }
+
+    expect(Artisan::call('identity:terminal-events'))->toBe(0);
+    $rows = json_decode(Artisan::output(), true, flags: JSON_THROW_ON_ERROR)['events'];
+    expect(array_column($rows, 'sequence'))->toBe(['1', '2'])
+        ->and(array_column($rows, 'operation_id'))->toBe([$late->id, $early->id]);
+    expect(Artisan::call('identity:terminal-events', ['--after' => '3']))->toBe(1)
+        ->and(Artisan::output())->not->toContain($early->id, $late->id)
+        ->and(Artisan::call('identity:terminal-events', ['--through' => '9223372036854775808']))->toBe(1);
+});
+
 it('stops the transport when the dispatch write is rejected', function (): void {
     $this->operations->create($this->context, now()->toImmutable()->addMinutes(10));
     GlobalIdentityOperation::saving(static fn (GlobalIdentityOperation $operation): bool => $operation->delivery_state !== State::DispatchCommitted);
@@ -130,7 +307,7 @@ it('runs the operation through the database queue after commit with injected ada
 });
 
 it('locks the bound account before the operation row for delivery and consumption', function (): void {
-    $user = App\Models\User::factory()->create();
+    $user = User::factory()->create();
     $service = app(GlobalIdentityOperationService::class);
     $context = new GlobalIdentityOperationContext(Operation::PasswordReset, (string) Str::uuid7(), $user->id, $user->email_version);
     $service->create($context, now()->toImmutable()->addHour());

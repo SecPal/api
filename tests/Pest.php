@@ -219,8 +219,12 @@ function createTestEstablishment(App\Models\Tenant $tenant, string $name = 'Test
     return App\Models\Organization\Establishment::query()->findOrFail($version->establishment_id);
 }
 
-/** Migrate the persisted base for tests that install individual authorities explicitly. */
-function migrateBeforeTenantActivation(): int
+/**
+ * Migrate the persisted base for tests that install individual authorities explicitly.
+ *
+ * @param  list<string>  $additionalMigrations  Full paths for current components used by the fixture.
+ */
+function migrateBeforeTenantActivation(array $additionalMigrations = []): int
 {
     $migrations = array_filter(
         glob(database_path('migrations/*.php')) ?: [],
@@ -228,6 +232,6 @@ function migrateBeforeTenantActivation(): int
     );
 
     return Illuminate\Support\Facades\Artisan::call('migrate', [
-        '--force' => true, '--realpath' => true, '--path' => array_values($migrations),
+        '--force' => true, '--realpath' => true, '--path' => [...array_values($migrations), ...$additionalMigrations],
     ]);
 }
