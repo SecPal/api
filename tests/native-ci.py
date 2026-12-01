@@ -121,6 +121,21 @@ class ScopeTests(unittest.TestCase):
         self.write('tests/Unit/new.php', '<?php // another assertion\n')
         self.assertEqual(self.scope()['mode'], 'not-applicable')
 
+    def test_retained_publication_without_native_outputs_uses_the_existing_build(self):
+        self.write('.github/dependabot.yml', 'version: 2\nupdates: []\n')
+        scope = self.scope()
+        with tempfile.TemporaryDirectory() as temp:
+            proof = Path(temp)/'proof.json'
+            outputs = Path(temp)/'outputs'
+            with patch.object(ci, 'current_scope', side_effect=lambda *_: dict(scope)), \
+                    patch.object(ci, 'successful_runs', return_value=[dict(id=1, head_sha=self.base)]), \
+                    patch.object(ci, 'origin', return_value=None), \
+                    patch.object(sys, 'argv', ['native-ci.py', 'plan', '--root', str(self.root), '--proof', str(proof)]), \
+                    patch.dict(os.environ, GITHUB_OUTPUT=str(outputs)):
+                ci.main()
+                self.assertEqual(ci.verify(self.root, proof)['mode'], 'build')
+                self.assertEqual(outputs.read_text(), 'mode=build\n')
+
     def test_runtime_dependency_publisher_or_context_changes_require_new_native_builds(self):
         for path in ['app/a.php', 'composer.lock', 'scripts/publish-container.sh', 'docker/nginx/Containerfile', '.containerignore']:
             with self.subTest(path=path):
