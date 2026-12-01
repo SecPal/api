@@ -46,6 +46,41 @@ credential. Keep that setting for discoverable sign-in. An existing
 non-discoverable credential requires a supported sign-in flow and enrollment of
 a discoverable credential.
 
+## Global Identity terminal event source
+
+An authorized recovery operator can export committed source events using
+`php artisan identity:terminal-events --after=0 --limit=100`. The command runs
+read-only and returns one JSON object. The first page captures `through` from
+the same PostgreSQL snapshot as its events. Persist each validated page in the
+independently retained journal before advancing to `next_after`. Use the same
+`--through` and the new `--after` on every subsequent page. Bounds are exclusive
+after and inclusive through, and page limits range from 1 to 1000. Repeating
+the same bounded request returns the same committed facts. Invalid bounds or a
+gap fail the command without returning an interval.
+
+Sequences, cursors and key versions are decimal strings. The timestamp is
+UTC Unix seconds. Events contain the operation ID, delivered or terminal
+state, exact delivery-key ID and version, timestamp and applicable incident
+reference. Source records begin at installation of the migration. Keep the
+capture active whenever delivery is active, and retain source records while
+they are needed for backup and journal continuity.
+
+For a logical PostgreSQL backup, open a read-only repeatable-read transaction
+and read `last_sequence` from row `id = 1` in
+`global_identity_terminal_event_head`. Export the same transaction snapshot
+with `pg_export_snapshot()` and keep the transaction open until the
+`pg_dump --snapshot` process has completed. Record that sequence and the
+deployment-owned backup epoch with the successful backup. A separate export
+invocation has its own snapshot and cannot establish the backup cutoff.
+
+The deployment recovery owner independently retains and authenticates the
+journal and obtains its latest sequence outside the restored database.
+Reconcile in isolation before enabling identity or delivery. Restored source
+records are historical evidence. Keep the restored instance isolated until
+the deployment owner has established an authorized journal continuation.
+Restore reconciliation preserves quarantine whenever independent evidence is
+missing, stale, unauthenticated or incomplete.
+
 ## Health and lifecycle
 
 Check `/health/live` for Laravel process liveness and `/health/ready` for

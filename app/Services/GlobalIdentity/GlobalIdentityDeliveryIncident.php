@@ -41,6 +41,7 @@ final readonly class GlobalIdentityDeliveryIncident
                     $source->id,
                     $plan->from,
                     $reason,
+                    $plan->operationId,
                     in_array($source->id, $plan->replacementOperations, true)
                         ? fn (GlobalIdentityOperation $operation) => $this->preserveRecipient($plan, $operation)
                         : null,
