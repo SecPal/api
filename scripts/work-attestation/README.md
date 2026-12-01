@@ -7,9 +7,9 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 
 Run on 840G11 in the existing Linux Android qualification environment. Use the
 authorized physical Android device, JDK 21, Node 26, Android SDK Build Tools
-36.0.0, PHP 8.4 with PostgreSQL and sodium, Composer, and the disposable
-PostgreSQL 18.6 fixture. The device must be independently qualified for the
-Android Work profile. The existing runner verifies package isolation and
+36.0.0, PHP 8.4 with PostgreSQL and sodium, Composer, OpenSSL and rootless
+Podman for the disposable PostgreSQL 18.6 fixture. The device must be
+independently qualified for the Android Work profile. The existing runner verifies package isolation and
 selects exactly one authorized device. The API independently checks locked
 verified boot, Google-rooted attestation, package, signer and hardware key.
 
@@ -89,23 +89,58 @@ python3 "$ANDROID/scripts/work-qualification/qualify.py" --inspect-apks \
   --prepared "$trial/prepared" --build-tools "$ANDROID_SDK_ROOT/build-tools/36.0.0"
 ```
 
-In the API checkout, use the existing isolated API integration setup with
-fresh APP_KEY, Tenant KEK, and Global Identity test root. Set `APP_ENV=testing`,
-`DB_CONNECTION=pgsql`, `DB_DATABASE=secpal_work_qualification`, and an HTTPS
-`APP_URL` for the isolated authority. Use the database-backed cache and session
-stores and the array mail transport. Expose PostgreSQL only on the workstation
-loopback or the private container network. Keep the API route listener closed.
-Before connecting the device, install Composer dependencies, apply the
-migrations, bootstrap the exact synthetic root version, and seed only
-`test@example.com` with a fresh private password. The driver requires exactly
-one Tenant and one verified synthetic User in that named database.
+Prepare a fresh API checkout under the same private trial directory. The
+database uses the existing pinned PostgreSQL 18.6 image, an ephemeral
+loopback port, and fresh synthetic credentials. Keep the API route listener
+closed. The driver calls the real Laravel authority in this checkout and
+requires one Tenant and one verified synthetic User in the disposable
+database.
 
 ```bash
+git clone --quiet --no-checkout --no-hardlinks "$API" "$trial/api"
+git -C "$trial/api" checkout --quiet --detach "$API_SHA"
+API="$trial/api"
 cd "$API"
+
+unset APP_CONFIG_CACHE DB_URL DATABASE_URL SECPAL_TEST_DATABASE SECPAL_TEST_SCHEMA
+export APP_ENV=testing APP_DEBUG=false APP_URL=https://work-qualification.example.invalid
+export APP_KEY="base64:$(openssl rand -base64 32)"
+export CACHE_STORE=database SESSION_DRIVER=database QUEUE_CONNECTION=database
+export MAIL_MAILER=array GLOBAL_IDENTITY_MAILER=array
+export KEK_PATH="$trial/tenant.key" GLOBAL_IDENTITY_ROOT_DIRECTORY="$trial/identity"
+openssl rand -out "$KEK_PATH" 32
+export TENANT_KEK_ID=94809506-5191-4ace-ac35-c38a96579271 TENANT_KEK_GENERATION=1
+export TENANT_KEK_FINGERPRINT="$(sha256sum "$KEK_PATH" | cut -d ' ' -f1)"
+mkdir -m 0700 "$GLOBAL_IDENTITY_ROOT_DIRECTORY"
+openssl rand -out "$GLOBAL_IDENTITY_ROOT_DIRECTORY/work-fixture.1.key" 32
+chmod 0400 "$GLOBAL_IDENTITY_ROOT_DIRECTORY/work-fixture.1.key"
+chmod 0500 "$GLOBAL_IDENTITY_ROOT_DIRECTORY"
+
+export DB_CONNECTION=pgsql DB_HOST=127.0.0.1 DB_SSLMODE=prefer
+export DB_DATABASE=secpal_work_qualification DB_USERNAME=secpal_qualification
+export DB_PASSWORD="$(openssl rand -hex 32)"
+export POSTGRES_PASSWORD="$DB_PASSWORD"
+postgres_image=docker.io/library/postgres@sha256:1c59e2c3c818eaa0f0628f695b36e7c9e362d6b219b36a54a32df645cbd7e1af
+postgres_id="$(podman run --detach --rm --publish 127.0.0.1::5432 \
+  --env POSTGRES_DB="$DB_DATABASE" --env POSTGRES_USER="$DB_USERNAME" \
+  --env POSTGRES_PASSWORD "$postgres_image")"
+unset POSTGRES_PASSWORD
+trap 'podman stop --time 5 "$postgres_id" >/dev/null' EXIT
+postgres_port="$(podman port "$postgres_id" 5432/tcp)"
+[[ "$postgres_port" =~ ^127\.0\.0\.1:[1-9][0-9]{0,4}$ ]]
+export DB_PORT="${postgres_port##*:}"
+deadline=$((SECONDS + 45))
+until podman exec "$postgres_id" pg_isready -h 127.0.0.1 -U "$DB_USERNAME" -d "$DB_DATABASE" >/dev/null; do
+  (( SECONDS < deadline ))
+  sleep 1
+done
+
 composer install --no-interaction --prefer-dist
 php artisan migrate --force --no-interaction
-php artisan identity:bootstrap "$LAB_ROOT_ID" 1 --force
-php artisan identity:seed-preview < "$LAB_PASSWORD_FILE"
+php artisan identity:bootstrap work-fixture 1 --force
+openssl rand -hex 32 > "$trial/synthetic-password"
+php artisan identity:seed-preview < "$trial/synthetic-password"
+rm -- "$trial/synthetic-password"
 ```
 
 ## Physical proof and cleanup
@@ -125,7 +160,10 @@ python3 "$API/scripts/work-attestation/qualify-local.py" \
 
 Return the bounded receipt with the exact source revisions, APK digests,
 signer, model, proof outcome and verified device cleanup to PR #3206. Keep the
-APK pair in private custody through acceptance. The driver keeps the
+APK pair in private custody through acceptance. If a run fails, return the
+closed stage diagnostic. Stop the disposable database
+with `podman stop --time 5 "$postgres_id"` when the test ends and clear the
+exit trap with `trap - EXIT`. The driver keeps the
 attestation, challenges, bearer and signature out of the receipt. After
 acceptance, remove the disposable PostgreSQL state, synthetic keys, isolated
 signing material, APKs and runtime files. Keep only the accepted evidence.

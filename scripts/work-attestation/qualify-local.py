@@ -22,6 +22,14 @@ BUILD_FIELDS = {
     "work_source", "qualification_source", "attestation_verifier_source",
     "work_apk_sha256", "instrumentation_apk_sha256",
 }
+API_FAILURE_STAGES = frozenset({
+    "failed-environment", "failed-fixture", "failed-enrollment",
+    "failed-proof", "failed-revocation", "failed-cleanup",
+})
+
+
+class QualificationStageError(ValueError):
+    """A closed diagnostic from the private API qualification exchange."""
 
 
 def load_android_qualification(checkout):
@@ -47,13 +55,17 @@ def stage(process, expected, qualifier):
     with selectors.DefaultSelector() as selection:
         selection.register(process.stdout, selectors.EVENT_READ)
         if not selection.select(timeout=60):
-            raise ValueError("the isolated API stage timed out")
+            raise QualificationStageError(f"{expected}: timed out")
     line = process.stdout.readline(1024)
     if not line.endswith(b"\n"):
-        raise ValueError("the isolated API did not return a bounded stage")
+        raise QualificationStageError(f"{expected}: missing bounded response")
     result = qualifier.document(line)
+    if isinstance(result, dict) and set(result) == {"stage"}:
+        failure = result["stage"]
+        if isinstance(failure, str) and failure in API_FAILURE_STAGES:
+            raise QualificationStageError(failure)
     if not isinstance(result, dict) or result.get("stage") != expected:
-        raise ValueError("the isolated API did not reach " + expected)
+        raise QualificationStageError(f"{expected}: unexpected stage")
     if expected in {"enroll", "prove"}:
         nonce = result.get("nonce")
         if set(result) != {"stage", "nonce"} or len(qualifier.decode(nonce, 32)) != 32:
@@ -135,6 +147,8 @@ def main():
         for sig in (signal.SIGINT, signal.SIGTERM):
             signal.signal(sig, android.interrupt_trial)
         print(json.dumps(qualify(args, android), sort_keys=True))
+    except QualificationStageError as error:
+        parser.exit(1, f"Work endpoint API qualification stopped ({error}).\n")
     except Exception as error:
         parser.exit(1, f"Work endpoint API qualification stopped ({type(error).__name__}).\n")
 
