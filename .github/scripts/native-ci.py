@@ -29,6 +29,8 @@ HOTFIX_PATHS = {
     'docker/nginx/Containerfile',
     'docker/php-fpm/Containerfile',
     'docker/sqlite/build.sh',
+    'scripts/scan-container-artifact.sh',
+    'tests/docker/runtime-component.sh',
     'tests/native-ci.py',
 }
 
