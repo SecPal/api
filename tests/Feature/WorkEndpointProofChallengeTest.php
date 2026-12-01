@@ -9,11 +9,11 @@ use App\Services\Access\AccessScope;
 use App\Services\MembershipContext\AuthorizationGeneration;
 use App\Services\WorkEndpoints\WorkEndpointProofBinding;
 use App\Services\WorkEndpoints\WorkEndpointProofChallenges;
-use Illuminate\Foundation\Testing\DatabaseTruncation;
 use Illuminate\Support\Facades\Concurrency;
 use Illuminate\Support\Facades\DB;
+use Tests\Support\RebuildsTestDatabase;
 
-uses(DatabaseTruncation::class);
+uses(RebuildsTestDatabase::class)->group('serial');
 
 function workProofFixture(
     string $audience,
@@ -63,7 +63,7 @@ function workProofConsumer(WorkEndpointProofBinding $binding, string $challenge,
     };
 }
 
-it('binds a one-use proof to its exact authority and refuses consumption in a rollbackable operation', function (): void {
+it('binds a one-use proof to its exact authority and preserves consumption when the protected operation rolls back', function (): void {
     $key = openssl_pkey_new(['private_key_type' => OPENSSL_KEYTYPE_EC, 'curve_name' => 'prime256v1']);
     expect($key)->toBeInstanceOf(OpenSSLAsymmetricKey::class);
     $public = openssl_pkey_get_details($key)['key'];
@@ -73,10 +73,14 @@ it('binds a one-use proof to its exact authority and refuses consumption in a ro
     $signature = signWorkProofFixture($challenge, $key);
 
     expect($challenges->consume(workProofFixture('https://different.secpal.dev', $public), $challenge, $signature, $public))->toBeFalse()
-        ->and($challenges->consume(workProofFixture('https://test.secpal.dev', $public, 'rotated-credential'), $challenge, $signature, $public))->toBeFalse()
-        ->and(DB::transaction(fn (): bool => $challenges->consume($binding, $challenge, $signature, $public)))->toBeFalse()
-        ->and($challenges->consume($binding, $challenge, $signature, $public))->toBeTrue()
-        ->and($challenges->consume($binding, $challenge, $signature, $public))->toBeFalse();
+        ->and($challenges->consume(workProofFixture('https://test.secpal.dev', $public, 'rotated-credential'), $challenge, $signature, $public))->toBeFalse();
+
+    expect(fn () => DB::transaction(function () use ($challenges, $binding, $challenge, $signature, $public): void {
+        expect($challenges->consume($binding, $challenge, $signature, $public))->toBeTrue();
+        throw new RuntimeException('Protected operation rolled back');
+    }))->toThrow(RuntimeException::class, 'Protected operation rolled back');
+
+    expect($challenges->consume($binding, $challenge, $signature, $public))->toBeFalse();
 });
 
 it('expires a correctly signed challenge at its PostgreSQL deadline', function (): void {

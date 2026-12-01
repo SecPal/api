@@ -10,6 +10,7 @@ use App\Contracts\ProcessExecutor;
 use App\Contracts\SecurityEventEmitter;
 use App\Contracts\WebPushDeliveryServiceInterface;
 use App\Contracts\WebPushTransportInterface;
+use App\Contracts\WorkEndpointAuthority;
 use App\Models\Contract;
 use App\Models\CostCenter;
 use App\Models\Employee;
@@ -37,6 +38,7 @@ use App\Services\SystemProcessExecutor;
 use App\Services\TenantKekReference;
 use App\Services\WebPushDeliveryService;
 use App\Services\WebPushTransport;
+use App\Services\WorkEndpoints\NativeWorkEndpointAuthority;
 use App\Support\RuntimeInfrastructure;
 use Illuminate\Cache\RateLimiting\Limit;
 use Illuminate\Console\Events\CommandStarting;
@@ -96,6 +98,7 @@ class AppServiceProvider extends ServiceProvider
         $this->app->bind(ProcessExecutor::class, SystemProcessExecutor::class);
         $this->app->bind(SecurityEventEmitter::class, BoundedSecurityEventEmitter::class);
         $this->app->bind(WebPushTransportInterface::class, WebPushTransport::class);
+        $this->app->bind(WorkEndpointAuthority::class, NativeWorkEndpointAuthority::class);
         $this->app->bind(WebPushDeliveryServiceInterface::class, WebPushDeliveryService::class);
     }
 

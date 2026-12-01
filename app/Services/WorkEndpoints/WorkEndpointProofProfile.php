@@ -7,6 +7,7 @@ declare(strict_types=1);
 
 namespace App\Services\WorkEndpoints;
 
+use OpenSSLAsymmetricKey;
 use SodiumException;
 
 /**
@@ -29,18 +30,25 @@ final class WorkEndpointProofProfile
             return false;
         }
 
+        $key = $this->publicKey($attestedPublicKey);
+
+        return $key !== null && openssl_verify(self::PREFIX.$nonce, $der, $key, OPENSSL_ALGO_SHA256) === 1;
+    }
+
+    public function publicKey(string $attestedPublicKey): ?OpenSSLAsymmetricKey
+    {
         $key = openssl_pkey_get_public($attestedPublicKey);
         $details = $key === false ? false : openssl_pkey_get_details($key);
         $curve = $details === false ? null : ($details['ec'] ?? null);
         if ($key === false || $details === false || $details['type'] !== OPENSSL_KEYTYPE_EC
             || ! is_array($curve) || ($curve['curve_oid'] ?? null) !== self::P256_CURVE_OID) {
-            return false;
+            return null;
         }
 
-        return openssl_verify(self::PREFIX.$nonce, $der, $key, OPENSSL_ALGO_SHA256) === 1;
+        return $key;
     }
 
-    private function decode(string $input, int $minBytes, int $maxBytes): ?string
+    public function decode(string $input, int $minBytes, int $maxBytes): ?string
     {
         if (strlen($input) > intdiv($maxBytes * 4 + 2, 3)) {
             return null;
