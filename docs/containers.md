@@ -17,9 +17,12 @@ OpenTimestamps dependencies. It contains the application and the CLI used by que
 scheduling and migrations. Mount persistent private storage at
 `/app/storage/app/private` for roles that access uploads.
 Nginx uses the official Alpine 3.24 slim base and contains only public
-application files, HTTP configuration and the license. Its Containerfile also
-pins the patched Alpine OpenSSL runtime libraries. Both bases and Composer
-are pinned to immutable multi-platform digests in their Containerfiles.
+application files, HTTP configuration and the license. The PHP, SQLite build,
+and Nginx stages use a minimum patched OpenSSL revision from the signed Alpine
+3.24 repositories. Alpine's exact dependencies keep the OpenSSL package family
+on the same revision when the stable repository supersedes a package. Both
+bases and Composer are pinned to immutable multi-platform digests in their
+Containerfiles.
 
 Both processes run as UID/GID 10001 with read-only root filesystems, dropped
 capabilities, no-new-privileges and explicit writable paths. Share only a
