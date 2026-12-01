@@ -32,6 +32,7 @@ use App\Services\MembershipContext\MembershipContextService;
 use App\Services\MembershipContext\MembershipPreference;
 use App\Services\MembershipContext\MembershipRequestAuthorization;
 use App\Services\MembershipContext\MembershipUnavailable;
+use App\Services\MembershipContext\NativeMembershipAdoption;
 use App\Services\MembershipContext\ProtectedWorkAuthorization;
 use App\Services\PersonnelEvidence\PersonnelEvidenceSchema;
 use App\Services\TenantMembershipSchema;
@@ -62,6 +63,7 @@ beforeEach(function (): void {
     // Current identity transitions use the terminal event source on this partial schema.
     expect(migrateBeforeTenantActivation([
         database_path('migrations/2026_12_01_100000_create_global_identity_terminal_event_source.php'),
+        database_path('migrations/2026_12_01_220000_create_native_credential_adoptions.php'),
     ]))->toBe(0)
         ->and(DB::scalar('SELECT current_schema()'))->toBe($this->schema)
         ->and(Schema::hasTable('access_assignments'))->toBeFalse();
@@ -1456,16 +1458,21 @@ it('binds a replacement Sanctum token to the selected membership and denies stal
     $login = $service->issueToken($user, 'test-client');
     $old = PersonalAccessToken::findToken($login['token']);
     expect($old)->not->toBeNull()->and($login['membership_context']->selectedId)->toBeNull();
-    expect(fn () => $service->switchToken($user, $old, $this->recipient->id))->toThrow(MembershipUnavailable::class);
+    $adoption = app(NativeMembershipAdoption::class);
+    [, $revision] = $adoption->read($user, $old);
+    expect(fn () => $adoption->prepare($user, $old, $revision, $this->recipient->id))->toThrow(MembershipUnavailable::class);
     expect(PersonalAccessToken::findToken($login['token'])->id)->toBe($old->id);
 
-    $changed = $service->switchToken($user, $old, $second->id);
-    $replacement = PersonalAccessToken::findToken($changed['token']);
+    [, $revision] = $adoption->read($user, $old);
+    $candidate = $adoption->prepare($user, $old, $revision, $second->id)['token'];
+    expect(PersonalAccessToken::findToken($candidate))->toBeNull();
+    $adoption->confirm($revision, $candidate);
+    $replacement = PersonalAccessToken::findToken($candidate);
     expect($replacement)->not->toBeNull()
+        ->and($replacement->id)->not->toBe($old->id)
         ->and($replacement->abilities)->toBe($old->abilities)
-        ->and($changed['membership_context']->selectedId)->toBe($second->id)
         ->and(PersonalAccessToken::findToken($login['token']))->toBeNull();
-    expect(fn () => $service->switchToken($user, $old, $first->id))->toThrow(AuthenticationException::class);
+    expect(fn () => $adoption->prepare($user, $old, $revision, $first->id))->toThrow(AuthenticationException::class);
     expect($service->readToken($user, $replacement)->selectedId)->toBe($second->id);
 });
 
@@ -1516,21 +1523,123 @@ it('uses the MembershipSummary wire contract with real Sanctum credentials and r
     Auth::forgetGuards();
     $this->putJson('/v1/me/membership-preference', ['preference' => 'resume_last'])->assertNoContent();
     Auth::forgetGuards();
-    $this->getJson('/v1/auth/membership-context')->assertOk()
+    $current = $this->getJson('/v1/auth/membership-context')->assertOk()
         ->assertJsonPath('preference', 'resume_last')->assertJsonPath('memberships.0.membership_id', $member->id);
+    $revision = $current->headers->get('SecPal-Adoption-Revision');
+    expect($revision)->not->toBeNull();
+    $path = '/v1/auth/token/membership-context';
     Auth::forgetGuards();
-    $this->putJson('/v1/auth/token/membership-context', ['membership_id' => $member->id, 'tenant_id' => 999])
+    $this->putJson($path, ['membership_id' => $member->id, 'revision' => $revision, 'tenant_id' => 999])
         ->assertUnprocessable();
     Auth::forgetGuards();
-    $this->putJson('/v1/auth/token/membership-context', ['membership_id' => $this->recipient->id])
+    $this->putJson($path, ['membership_id' => $this->recipient->id, 'revision' => $revision])
         ->assertConflict()->assertExactJson(['message' => 'This membership is unavailable.', 'code' => 'MEMBERSHIP_UNAVAILABLE']);
     Auth::forgetGuards();
-    $result = $this->putJson('/v1/auth/token/membership-context', ['membership_id' => $member->id])->assertOk();
+    $fresh = $this->getJson('/v1/auth/membership-context')->assertOk()->headers->get('SecPal-Adoption-Revision');
+    expect($fresh)->not->toBeNull()->not->toBe($revision);
+    Auth::forgetGuards();
+    $result = $this->putJson($path, ['membership_id' => $member->id, 'revision' => $fresh])->assertOk();
+    $candidate = $result->json('token');
     expect($result->headers->get('Cache-Control'))->toContain('no-store');
+    $result->assertJsonStructure(['token', 'prepare_expires_at'])->assertJsonMissingPath('membership_context');
     Auth::forgetGuards();
-    $this->getJson('/v1/auth/membership-context')->assertUnauthorized();
+    $this->getJson('/v1/auth/membership-context')->assertOk()->assertHeaderMissing('SecPal-Adoption-Revision');
     Auth::forgetGuards();
-    $this->withToken($result->json('token'))->getJson('/v1/auth/membership-context')->assertOk();
+    $this->putJson($path, ['membership_id' => $member->id, 'revision' => $fresh])->assertConflict()
+        ->assertJsonPath('code', 'ADOPTION_CONFLICT')->assertJsonMissingPath('token');
+    Auth::forgetGuards();
+    $this->withToken($candidate)->getJson('/v1/auth/membership-context')->assertUnauthorized();
+    $confirm = $path.'/adoptions/'.$fresh.'/confirm';
+    Auth::forgetGuards();
+    $this->postJson($confirm)->assertNoContent();
+    Auth::forgetGuards();
+    $this->postJson($confirm)->assertNoContent();
+    Auth::forgetGuards();
+    $this->withToken($login['token'])->getJson('/v1/auth/membership-context')->assertUnauthorized();
+    Auth::forgetGuards();
+    $this->withToken($candidate)->getJson('/v1/auth/membership-context')->assertOk();
+});
+
+it('cancels a delayed preparation and releases only the exact adopted bearer', function (): void {
+    app(MembershipContextSchema::class)->apply();
+    Route::prefix('v1')->group(MembershipContextRoutes::register(...));
+    $member = $this->membership;
+    accessFixtureAuthority($member, ['employees.read'], AccessScope::tenant(), $this->at, null);
+    $user = $this->user;
+    $credentials = app(CredentialMembershipService::class);
+    $predecessor = $credentials->issueToken($user, 'same-name')['token'];
+    $sibling = $credentials->issueToken($user, 'same-name')['token'];
+    $path = '/v1/auth/token/membership-context';
+    $context = '/v1/auth/membership-context';
+    $ready = $this->withToken($predecessor)->getJson($context)->assertOk()->headers->get('SecPal-Adoption-Revision');
+    Auth::forgetGuards();
+    $this->withToken($sibling)->getJson($context)->assertOk();
+    Auth::forgetGuards();
+    $this->deleteJson($path.'/adoptions/'.$ready)->assertUnauthorized();
+    Auth::forgetGuards();
+    $this->withToken($predecessor)->deleteJson($path.'/adoptions/'.$ready)->assertNoContent();
+    Auth::forgetGuards();
+    $this->deleteJson($path.'/adoptions/'.$ready)->assertNoContent();
+    Auth::forgetGuards();
+    $this->putJson($path, ['membership_id' => $member->id, 'revision' => $ready])
+        ->assertConflict()->assertJsonPath('code', 'ADOPTION_CONFLICT');
+    Auth::forgetGuards();
+    $revision = $this->getJson($context)->assertOk()->headers->get('SecPal-Adoption-Revision');
+    Auth::forgetGuards();
+    $candidate = $this->putJson($path, ['membership_id' => $member->id, 'revision' => $revision])->assertOk()->json('token');
+    $attempt = $path.'/adoptions/'.$revision;
+    Auth::forgetGuards();
+    $this->withToken($candidate)->postJson($attempt.'/confirm')->assertNoContent();
+    Auth::forgetGuards();
+    $this->withToken($predecessor)->deleteJson($attempt)->assertUnauthorized();
+    Auth::forgetGuards();
+    $this->withToken($candidate)->postJson($attempt.'/confirm')->assertNoContent();
+    expect(Activity::query()->where('event', 'membership.switched')->count())->toBe(1);
+    Auth::forgetGuards();
+    $this->deleteJson($attempt)->assertNoContent();
+    Auth::forgetGuards();
+    $this->postJson($attempt.'/confirm')->assertUnauthorized();
+    Auth::forgetGuards();
+    $this->withToken($sibling)->getJson($context)->assertOk();
+    expect($user->tokens()->count())->toBe(1);
+});
+
+it('bounds native preparation by both deadlines and refuses stale membership generations', function (): void {
+    app(MembershipContextSchema::class)->apply();
+    $user = $this->user;
+    $source = $this->membership;
+    $memberships = app(TenantMembershipService::class);
+    $target = $memberships->link($this->other->id, $user->id, null);
+    foreach ([$source, $target] as $member) {
+        accessFixtureAuthority($member, ['employees.read'], AccessScope::tenant(), $this->at, null);
+    }
+
+    $at = $this->at->addSecond()->startOfSecond();
+    $this->travelTo($at);
+    config(['sanctum.expiration' => 3]);
+    $credentials = app(CredentialMembershipService::class);
+    $adoption = app(NativeMembershipAdoption::class);
+    $old = PersonalAccessToken::findToken($credentials->issueToken($user, 'android')['token']);
+    [, $revision] = $adoption->read($user, $old);
+    $first = $adoption->prepare($user, $old, $revision, $target->id);
+    expect($first['prepare_expires_at'])->toBe($at->addMinutes(2)->toIso8601ZuluString());
+    $this->travelTo($at->addMinutes(2));
+    expect(fn () => $adoption->confirm($revision, $first['token']))->toThrow(AuthenticationException::class);
+    [, $fresh] = $adoption->read($user, $old);
+    $second = $adoption->prepare($user, $old, $fresh, $target->id);
+    expect($second['prepare_expires_at'])->toBe($at->addMinutes(3)->toIso8601ZuluString());
+    $memberships->setSuspended($target->tenant_id, $user->id, true);
+    $memberships->setSuspended($target->tenant_id, $user->id, false);
+    expect(fn () => $adoption->confirm($fresh, $second['token']))->toThrow(AuthenticationException::class);
+    $adoption->cancel($fresh, $second['token']);
+    [, $newest] = $adoption->read($user, $old);
+    $candidate = $adoption->prepare($user, $old, $newest, $target->id)['token'];
+    $adoption->confirm($newest, $candidate);
+    $successor = PersonalAccessToken::findToken($candidate);
+    expect($successor->created_at->equalTo($old->created_at))->toBeTrue()
+        ->and($successor->expires_at->equalTo($at->addMinutes(3)))->toBeTrue();
+    $this->travelTo($at->addMinutes(3));
+    expect(fn () => $adoption->confirm($newest, $candidate))->toThrow(AuthenticationException::class);
 });
 
 it('publishes a new real browser session cookie when HTTP selection succeeds', function (): void {
@@ -1606,7 +1715,10 @@ it('rechecks explicit rights and rejects queued work from a replaced credential 
     expect(fn () => $authorization->runUser($foreignRequest, 'employees.read', $tenantScope, fn () => 'reached'))
         ->toThrow(AuthenticationException::class);
 
-    $service->switchToken($user, $original, $member->id);
+    $adoption = app(NativeMembershipAdoption::class);
+    [, $revision] = $adoption->read($user, $original);
+    $candidate = $adoption->prepare($user, $original, $revision, $member->id)['token'];
+    $adoption->confirm($revision, $candidate);
     expect(fn () => $authorization->runQueuedUser($generation, 'employees.read', $tenantScope, fn () => 'reached'))
         ->toThrow(AuthenticationException::class);
 });
@@ -1657,11 +1769,14 @@ it('rolls back credential rotation if the audit chain is writing in another data
     $service->bindSession($user, $session);
     $oldSession = $session->getId();
     $oldCsrf = $session->token();
+    $adoption = app(NativeMembershipAdoption::class);
+    [, $revision] = $adoption->read($user, $token);
+    $candidate = $adoption->prepare($user, $token, $revision, $member->id)['token'];
     $observer = DB::build([...config('database.connections.pgsql'), 'name' => 'switch-audit-contention']);
     $observer->beginTransaction();
     try {
         $observer->select('SELECT pg_advisory_xact_lock(?)', [$member->tenant_id]);
-        expect(fn () => $service->switchToken($user, $token, $member->id))->toThrow(DeadlockException::class);
+        expect(fn () => $adoption->confirm($revision, $candidate))->toThrow(DeadlockException::class);
         expect(fn () => $service->switchSession($user, $session, $member->id))->toThrow(DeadlockException::class);
         expect($session->getId())->toBe($oldSession)
             ->and($session->token())->toBe($oldCsrf)
@@ -1674,7 +1789,8 @@ it('rolls back credential rotation if the audit chain is writing in another data
         $observer->disconnect();
     }
     expect($service->switchSession($user, $session, $member->id)->selectedId)->toBe($member->id);
-    expect($service->switchToken($user, $token, $member->id)['membership_context']->selectedId)->toBe($member->id);
+    $adoption->confirm($revision, $candidate);
+    expect($service->readToken($user, PersonalAccessToken::findToken($candidate))->selectedId)->toBe($member->id);
 });
 
 it('invalidates the old credential generation when a membership ends and later returns', function (): void {
@@ -1872,11 +1988,14 @@ it('resumes only the authenticated native context and shares account serializati
     }
     $service = app(CredentialMembershipService::class);
     $native = PersonalAccessToken::findToken($service->issueToken($user, 'same-client-label')['token']);
-    $switched = $service->switchToken($user, $native, $second->id);
-    $current = PersonalAccessToken::findToken($switched['token']);
+    $adoption = app(NativeMembershipAdoption::class);
+    [, $revision] = $adoption->read($user, $native);
+    $candidate = $adoption->prepare($user, $native, $revision, $second->id)['token'];
+    $adoption->confirm($revision, $candidate);
+    $current = PersonalAccessToken::findToken($candidate);
     $service->setPreference($user, $current, MembershipPreference::ResumeLast);
     expect($service->issueToken($user, 'same-client-label')['membership_context']->selectedId)->toBeNull();
-    $prior = Request::create('/auth/token', server: ['HTTP_AUTHORIZATION' => 'Bearer '.$switched['token']]);
+    $prior = Request::create('/auth/token', server: ['HTTP_AUTHORIZATION' => 'Bearer '.$candidate]);
     $prior->setUserResolver(static fn (): User => $user->withAccessToken($current));
     $resumed = $service->issueToken($user, 'same-client-label', $prior);
     expect($resumed['membership_context']->selectedId)->toBe($second->id);

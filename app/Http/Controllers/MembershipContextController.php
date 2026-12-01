@@ -10,6 +10,8 @@ namespace App\Http\Controllers;
 use App\Services\MembershipContext\CredentialMembershipService;
 use App\Services\MembershipContext\MembershipPreference;
 use App\Services\MembershipContext\MembershipUnavailable;
+use App\Services\MembershipContext\NativeAdoptionConflict;
+use App\Services\MembershipContext\NativeMembershipAdoption;
 use Illuminate\Auth\AuthenticationException;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -22,16 +24,22 @@ use Laravel\Sanctum\PersonalAccessToken;
 
 final class MembershipContextController extends Controller
 {
-    public function __construct(private readonly CredentialMembershipService $credentials) {}
+    public function __construct(
+        private readonly CredentialMembershipService $credentials,
+        private readonly NativeMembershipAdoption $adoption,
+    ) {}
 
     public function show(Request $request): JsonResponse
     {
         [$user, $credential] = $this->credentials->requestCredential($request);
-        $context = $credential instanceof PersonalAccessToken
-            ? $this->credentials->readToken($user, $credential)
-            : $this->credentials->readSession($user, $credential);
+        if ($credential instanceof PersonalAccessToken) {
+            [$context, $revision] = $this->adoption->read($user, $credential);
+            $response = $this->noStore($context->wire());
 
-        return $this->noStore($context->wire());
+            return $revision === null ? $response : $response->header('SecPal-Adoption-Revision', $revision);
+        }
+
+        return $this->noStore($this->credentials->readSession($user, $credential)->wire());
     }
 
     public function selectBrowser(Request $request): JsonResponse
@@ -50,22 +58,45 @@ final class MembershipContextController extends Controller
         return $this->noStore($context->wire());
     }
 
-    public function selectNative(Request $request): JsonResponse
+    public function prepareNative(Request $request): JsonResponse
     {
         [$user, $credential] = $this->credentials->requestCredential($request);
         if (! $credential instanceof PersonalAccessToken) {
             throw new AuthenticationException;
         }
 
-        try {
-            $result = $this->credentials->switchToken($user, $credential, $this->membershipId($request));
-        } catch (MembershipUnavailable) {
-            return $this->unavailable();
+        $body = $request->json()->all();
+        if (array_diff(array_keys($body), ['membership_id', 'revision']) !== []) {
+            throw ValidationException::withMessages(['membership_id' => ['The request contains unsupported fields.']]);
+        }
+        $values = Validator::make($body, ['membership_id' => ['required', 'uuid'], 'revision' => ['required', 'uuid']])->validate();
+        $target = $values['membership_id'];
+        $revision = $values['revision'];
+        if (! is_string($target) || ! is_string($revision)) {
+            throw ValidationException::withMessages(['membership_id' => ['A UUID string is required.']]);
         }
 
-        return $this->noStore([
-            'token' => $result['token'], 'membership_context' => $result['membership_context']->wire(),
-        ]);
+        try {
+            return $this->noStore($this->adoption->prepare($user, $credential, strtolower($revision), strtolower($target)));
+        } catch (MembershipUnavailable) {
+            return $this->unavailable();
+        } catch (NativeAdoptionConflict) {
+            return $this->noStore(['message' => 'This credential adoption revision is unavailable.', 'code' => 'ADOPTION_CONFLICT'], 409);
+        }
+    }
+
+    public function confirmNative(Request $request, string $revision): Response
+    {
+        $this->adoption->confirm(strtolower($revision), $request->bearerToken());
+
+        return response()->noContent()->header('Cache-Control', 'no-store');
+    }
+
+    public function cancelNative(Request $request, string $revision): Response
+    {
+        $this->adoption->cancel(strtolower($revision), $request->bearerToken());
+
+        return response()->noContent()->header('Cache-Control', 'no-store');
     }
 
     public function updatePreference(Request $request): Response

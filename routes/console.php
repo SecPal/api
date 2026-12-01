@@ -14,6 +14,9 @@ Artisan::command('inspire', function () {
 // Due assignments and membership bases are rechecked under account locks.
 Schedule::command('tenant:reconcile-memberships')->everyMinute()->name('tenant-membership-reconciliation');
 
+// Expired Sanctum credentials no longer need their native adoption receipts.
+Schedule::command('sanctum:prune-expired')->daily();
+
 // SAFE_PARALLEL: operation rows serialize proof deletion and reservation release.
 Schedule::command('identity:expire-operations --dispatch-pending-invitations')->everyMinute()->name('identity-operation-expiration');
 
