@@ -20,6 +20,17 @@ import zipfile
 ROLES = ('php-fpm', 'nginx')
 POLICY = '.github/scripts/native-ci.py'
 PREFIX = 'repos/SecPal/api'
+HOTFIX_REF = 'refs/heads/security/deployment-93-openssl'
+HOTFIX_BASELINE = 'abb3bed3db54aa20335e054342ffa5f55b09b1be'
+HOTFIX_PATHS = {
+    '.github/scripts/native-ci.py',
+    '.github/workflows/container-image.yml',
+    '.github/workflows/publish-container.yml',
+    'docker/nginx/Containerfile',
+    'docker/php-fpm/Containerfile',
+    'docker/sqlite/build.sh',
+    'tests/native-ci.py',
+}
 
 
 def require(condition):
@@ -117,6 +128,19 @@ def scope(root, base, head, merge, *, bootstrap=False):
 
 def current_scope(root, bootstrap):
     require(os.environ['GITHUB_REPOSITORY'] == 'SecPal/api')
+    if os.environ.get('GITHUB_REF') == HOTFIX_REF:
+        require(os.environ['GITHUB_EVENT_NAME'] == 'push'
+                and os.environ.get('GITHUB_REF_PROTECTED') == 'true'
+                and os.environ.get('GITHUB_WORKFLOW_REF')
+                == f'SecPal/api/.github/workflows/publish-container.yml@{HOTFIX_REF}')
+        commit = os.environ['GITHUB_SHA']
+        require(re.fullmatch('[0-9a-f]{40}', commit)
+                and git(root, 'rev-parse', 'HEAD').decode().strip() == commit)
+        require(git(root, 'rev-list', '--parents', '-n', '1', commit).decode().split() == [commit, HOTFIX_BASELINE])
+        _, entries = changes(root, HOTFIX_BASELINE, commit)
+        require(entries and all(item['path'] in HOTFIX_PATHS and item['status'] == 'M'
+                                and item['old_mode'] == item['new_mode'] for item in entries))
+        return dict(schema_version='secpal-native-ci-v1', mode='build')
     if os.environ['GITHUB_EVENT_NAME'] != 'pull_request':
         require(os.environ['GITHUB_EVENT_NAME'] in ('push', 'workflow_dispatch')
                 and os.environ['GITHUB_REF'] == 'refs/heads/main')

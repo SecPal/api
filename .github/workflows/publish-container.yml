@@ -6,7 +6,7 @@ name: Publish Container
 "on":
   workflow_dispatch:
   push:
-    branches: [main]
+    branches: [main, security/deployment-93-openssl]
 permissions: {}
 concurrency:
   group: publish-container-${{ github.repository }}-${{ github.sha }}
@@ -31,7 +31,10 @@ jobs:
     uses: ./.github/workflows/container-image.yml
   candidate:
     name: Attest unpublished API deployment candidate
-    if: github.repository == 'SecPal/api' && github.ref == 'refs/heads/main' && github.ref_protected
+    if: >-
+      github.repository == 'SecPal/api' && github.ref_protected &&
+      (github.ref == 'refs/heads/main' ||
+       (github.ref == 'refs/heads/security/deployment-93-openssl' && github.event_name == 'push'))
     needs: [build, repository-security]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -132,7 +135,9 @@ jobs:
           if-no-files-found: error
           retention-days: 14
   prepare:
-    if: github.event_name == 'workflow_dispatch'
+    if: >-
+      github.event_name == 'workflow_dispatch' && github.repository == 'SecPal/api' &&
+      github.ref == 'refs/heads/main' && github.ref_protected
     name: Prepare exact digest subjects
     needs:
       - build

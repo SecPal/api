@@ -276,7 +276,14 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          test "$GITHUB_REF" = refs/heads/main
+          case "$GITHUB_REF" in
+            refs/heads/main) ;;
+            refs/heads/security/deployment-93-openssl)
+              test "$GITHUB_EVENT_NAME" = push
+              test "$GITHUB_WORKFLOW_REF" = "SecPal/api/.github/workflows/publish-container.yml@$GITHUB_REF"
+              ;;
+            *) exit 1 ;;
+          esac
           test "$GITHUB_REF_PROTECTED" = true
           gh api "repos/SecPal/api/commits/$GITHUB_SHA" |
             jq -e --arg sha "$GITHUB_SHA" '.sha == $sha and .commit.verification.verified == true'

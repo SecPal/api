@@ -67,6 +67,39 @@ class ScopeTests(unittest.TestCase):
         head, merge = self.merge()
         return ci.scope(self.root, self.base, head, merge, bootstrap=bootstrap)
 
+    def test_deployment_93_backport_requires_exact_protected_ref_and_packaging_only(self):
+        ref = 'refs/heads/security/deployment-93-openssl'
+        environment = dict(GITHUB_REPOSITORY='SecPal/api', GITHUB_EVENT_NAME='push',
+                           GITHUB_REF=ref, GITHUB_REF_PROTECTED='true',
+                           GITHUB_WORKFLOW_REF='SecPal/api/.github/workflows/publish-container.yml@'+ref)
+
+        def commit():
+            self.git('add', '.')
+            self.git('commit', '-qm', 'qualification candidate')
+            return self.git('rev-parse', 'HEAD')
+
+        self.write('docker/php-fpm/Containerfile', 'FROM fixture\nRUN apk add libssl3\n')
+        selected = commit()
+        with patch.object(ci, 'HOTFIX_BASELINE', self.base):
+            with patch.dict(os.environ, dict(environment, GITHUB_SHA=selected), clear=True):
+                self.assertEqual(ci.current_scope(self.root, False)['mode'], 'build')
+            for invalid in (
+                dict(GITHUB_REF='refs/heads/security/another-hotfix'),
+                dict(GITHUB_REF_PROTECTED='false'),
+                dict(GITHUB_EVENT_NAME='workflow_dispatch'),
+                dict(GITHUB_WORKFLOW_REF='SecPal/api/.github/workflows/another.yml@'+ref),
+            ):
+                with self.subTest(invalid=invalid):
+                    with patch.dict(os.environ, dict(environment, GITHUB_SHA=selected, **invalid), clear=True):
+                        with self.assertRaises(ValueError):
+                            ci.current_scope(self.root, False)
+
+            self.write('app/a.php', '<?php // changed application\n')
+            outside_scope = commit()
+            with patch.dict(os.environ, dict(environment, GITHUB_SHA=outside_scope), clear=True):
+                with self.assertRaises(ValueError):
+                    ci.current_scope(self.root, False)
+
     def test_assertion_only_has_explicit_nonapplicability_without_clean_or_release_authority(self):
         self.write('tests/Unit/a.php', '<?php // changed assertion\n')
         proof = self.scope()
