@@ -25,7 +25,7 @@ jobs:
 
   test:
     name: PHP Test Suite
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 30
 
     services:
@@ -53,7 +53,7 @@ jobs:
         uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962
         with:
           php-version: "8.4"
-          extensions: mbstring, xml, ctype, iconv, intl, pdo, pdo_pgsql
+          extensions: mbstring, xml, ctype, iconv, intl, gettext, pdo, pdo_pgsql
           coverage: xdebug
 
       - name: Get Composer Cache Directory
@@ -71,19 +71,34 @@ jobs:
       - name: Install dependencies
         run: composer install --prefer-dist --no-progress --no-interaction
 
-      - name: Install system test dependencies
+      - name: Prepare audit tool and test locales
         run: |
-          sudo apt-get update
-          sudo apt-get install -y gettext locales ripgrep
+          if ! command -v rg >/dev/null; then
+            distribution=ripgrep-15.1.0-x86_64-unknown-linux-musl
+            tools_dir="$RUNNER_TEMP/secpal-test-tools"
+            mkdir -p "$tools_dir"
+            cd "$tools_dir"
+            curl --fail --silent --show-error --location --max-time 60 \
+              "https://github.com/BurntSushi/ripgrep/releases/download/15.1.0/$distribution.tar.gz" \
+              --output "$distribution.tar.gz"
+            sha256=1c9297be4a084eea7ecaedf93eb03d058d6faae29bbc57ecdaf5063921491599
+            echo "$sha256  $distribution.tar.gz" | sha256sum --check
+            tar -xzf "$distribution.tar.gz" --strip-components=1 "$distribution/rg"
+            ./rg --version
+            echo "$tools_dir" >> "$GITHUB_PATH"
+          fi
           sudo locale-gen en_US.UTF-8 de_DE.UTF-8
-          sudo update-locale LANG=en_US.UTF-8 LC_ALL=en_US.UTF-8
+          echo 'LANG=en_US.UTF-8' >> "$GITHUB_ENV"
           locale -a
 
       - name: Install hash-locked OpenTimestamps core
         run: |
-          sudo apt-get install -y python3-pip
-          pip3 install --break-system-packages --no-cache-dir --only-binary=:all: --require-hashes -r docker/python/opentimestamps-requirements.txt
-          python3 -c 'import opentimestamps; print(opentimestamps.__version__)'
+          venv="$RUNNER_TEMP/secpal-opentimestamps"
+          python3 -m venv "$venv"
+          "$venv/bin/python3" -m pip install --no-cache-dir --only-binary=:all: --require-hashes \
+            -r docker/python/opentimestamps-requirements.txt
+          "$venv/bin/python3" -c 'import opentimestamps; print(opentimestamps.__version__)'
+          echo "$venv/bin" >> "$GITHUB_PATH"
 
       - name: Create parallel test databases
         env:
