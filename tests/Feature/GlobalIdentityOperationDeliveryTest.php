@@ -5,9 +5,11 @@
 
 declare(strict_types=1);
 
+use App\Contracts\GlobalIdentityRotationAuthority;
 use App\Exceptions\GlobalIdentityKeyException;
 use App\Jobs\DeliverGlobalIdentityOperation;
 use App\Models\GlobalIdentityOperation;
+use App\Models\User;
 use App\Services\GlobalIdentity\AccountLifecycleFence;
 use App\Services\GlobalIdentity\FileGlobalIdentityRootProvider;
 use App\Services\GlobalIdentity\GlobalIdentityDeliveryOutcome as Outcome;
@@ -24,8 +26,11 @@ use App\Services\GlobalIdentity\GlobalIdentityOperationRestore;
 use App\Services\GlobalIdentity\GlobalIdentityOperationService;
 use App\Services\GlobalIdentity\GlobalIdentityOperationSubject;
 use App\Services\GlobalIdentity\GlobalIdentityOperationType as Operation;
+use App\Services\GlobalIdentity\GlobalIdentityRotationKind;
+use App\Services\GlobalIdentity\GlobalIdentityRotationPlan;
 use App\Services\GlobalIdentity\GlobalIdentityTerminalJournalEntry;
 use App\Services\GlobalIdentity\GlobalIdentityTerminalReason;
+use App\Services\GlobalIdentity\GlobalIdentityWorkingKeyPurpose;
 use App\Services\GlobalIdentity\GlobalIdentityWorkingKeyRegistry;
 use Carbon\CarbonImmutable;
 use Illuminate\Database\QueryException;
@@ -124,6 +129,46 @@ it('exports minimal committed terminal events with a replayable fixed boundary',
         ->and($page['events'][0])->toMatchArray(['sequence' => '2', 'state' => State::Terminal->value]);
     expect(Artisan::call('identity:terminal-events', $next))->toBe(0)
         ->and(Artisan::output())->toBe($second);
+});
+
+it('exports the exact approved incident that terminated an already reissued operation', function (): void {
+    $user = User::factory()->create();
+    $operation = new GlobalIdentityOperationContext(Operation::PasswordReset, (string) Str::uuid(), $user->id, $user->email_version);
+    $priorIncident = (string) Str::uuid();
+    $this->operations->create($operation, now()->toImmutable()->addMinutes(10), incidentId: $priorIncident, replaces: (string) Str::uuid());
+
+    $purpose = GlobalIdentityWorkingKeyPurpose::OperationDeliverySecret;
+    $source = app(GlobalIdentityWorkingKeyRegistry::class)->activeReference($purpose);
+    $currentIncident = (string) Str::uuid();
+    $plan = new GlobalIdentityRotationPlan(
+        $currentIncident,
+        GlobalIdentityRotationKind::DeliveryCompromise,
+        $source,
+        new GlobalIdentityKeyReference($source->id, $source->version + 1),
+        $purpose,
+    );
+    $authority = Mockery::mock(GlobalIdentityRotationAuthority::class);
+    $authority->shouldReceive('approvedPlan')->with($currentIncident, Mockery::type('string'))->andReturn($plan);
+    app()->instance(GlobalIdentityRotationAuthority::class, $authority);
+
+    expect(Artisan::call('identity:rotation', ['operation' => $currentIncident, 'action' => 'start']))->toBe(0)
+        ->and(Artisan::call('identity:rotation', ['operation' => $currentIncident, 'action' => 'advance']))->toBe(0);
+    $row = GlobalIdentityOperation::query()->findOrFail($operation->id);
+    expect($row->incident_id)->toBe($priorIncident)
+        ->and($row->terminal_reason)->toBe(GlobalIdentityTerminalReason::SecurityRevoked->value)
+        ->and($row->token_hash)->toBeNull();
+
+    expect(Artisan::call('identity:terminal-events'))->toBe(0);
+    $page = json_decode(Artisan::output(), true, flags: JSON_THROW_ON_ERROR);
+    expect($page['events'])->toHaveCount(1)
+        ->and($page['events'][0])->toMatchArray([
+            'sequence' => '1',
+            'operation_id' => $operation->id,
+            'state' => State::Terminal->value,
+            'delivery_key_id' => $source->id,
+            'delivery_key_version' => (string) $source->version,
+            'incident_reference' => $currentIncident,
+        ]);
 });
 
 it('does not expose rollback or ambiguous delivery as a committed terminal event', function (): void {
@@ -262,7 +307,7 @@ it('runs the operation through the database queue after commit with injected ada
 });
 
 it('locks the bound account before the operation row for delivery and consumption', function (): void {
-    $user = App\Models\User::factory()->create();
+    $user = User::factory()->create();
     $service = app(GlobalIdentityOperationService::class);
     $context = new GlobalIdentityOperationContext(Operation::PasswordReset, (string) Str::uuid7(), $user->id, $user->email_version);
     $service->create($context, now()->toImmutable()->addHour());
