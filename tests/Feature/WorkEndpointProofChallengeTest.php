@@ -94,6 +94,31 @@ it('expires a correctly signed challenge at its PostgreSQL deadline', function (
     expect($challenges->consume($binding, $challenge, $signature, $public))->toBeFalse();
 });
 
+it('prunes expired proof state while retaining live proofs and their replay fences', function (): void {
+    $key = openssl_pkey_new(['private_key_type' => OPENSSL_KEYTYPE_EC, 'curve_name' => 'prime256v1']);
+    expect($key)->toBeInstanceOf(OpenSSLAsymmetricKey::class);
+    $public = openssl_pkey_get_details($key)['key'];
+    $challenges = app(WorkEndpointProofChallenges::class);
+    $binding = workProofFixture('https://test.secpal.dev', $public);
+    $expired = $challenges->issue($binding);
+    $used = $challenges->issue($binding);
+    $live = $challenges->issue($binding);
+    $usedSignature = signWorkProofFixture($used, $key);
+    expect($challenges->consume($binding, $used, $usedSignature, $public))->toBeTrue();
+
+    DB::table('work_endpoint_proof_challenges')
+        ->where('nonce_hash', hash('sha256', $expired))
+        ->update(['expires_at' => DB::raw('clock_timestamp()')]);
+
+    expect($challenges->pruneExpired())->toBe(1)
+        ->and($challenges->consume($binding, $used, $usedSignature, $public))->toBeFalse()
+        ->and($challenges->consume($binding, $live, signWorkProofFixture($live, $key), $public))->toBeTrue();
+
+    DB::table('work_endpoint_proof_challenges')->update(['expires_at' => DB::raw('clock_timestamp()')]);
+    expect($challenges->pruneExpired())->toBe(2)
+        ->and($challenges->pruneExpired())->toBe(0);
+});
+
 it('admits only one of two simultaneous PostgreSQL proof submissions', function (): void {
     $key = openssl_pkey_new(['private_key_type' => OPENSSL_KEYTYPE_EC, 'curve_name' => 'prime256v1']);
     expect($key)->toBeInstanceOf(OpenSSLAsymmetricKey::class);

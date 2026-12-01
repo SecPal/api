@@ -52,4 +52,11 @@ final readonly class WorkEndpointProofChallenges
             ->whereNull('consumed_at')
             ->update(['consumed_at' => DB::raw('clock_timestamp()')]) === 1;
     }
+
+    public function pruneExpired(): int
+    {
+        return DB::table(self::TABLE)
+            ->whereRaw('expires_at <= statement_timestamp()')
+            ->delete();
+    }
 }
