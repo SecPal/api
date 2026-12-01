@@ -38,7 +38,7 @@ permissions:
 
 jobs:
   auto-merge:
-    uses: SecPal/.github/.github/workflows/reusable-dependabot-auto-merge.yml@9ef39fce2bf3f49fa56606916cd08fb0e391a7ba # v1.1.7
+    uses: SecPal/.github/.github/workflows/reusable-dependabot-auto-merge.yml@918e6a85dc5472b8722bd8918b11175e6cebd447 # v1.1.8
     secrets:
       dependabot-merger-private-key: ${{ secrets.DEPENDABOT_MERGER_PRIVATE_KEY }}
     with:
