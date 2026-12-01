@@ -30,6 +30,7 @@ HOTFIX_PATHS = {
     'docker/php-fpm/Containerfile',
     'docker/sqlite/build.sh',
     'scripts/scan-container-artifact.sh',
+    'tests/Policy/ContainerPublishingWorkflowTest.php',
     'tests/docker/runtime-component.sh',
     'tests/native-ci.py',
 }
