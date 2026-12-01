@@ -180,7 +180,10 @@ def origin(root, proof_path, run_id):
                            cwd=root, capture_output=True).returncode == 0)
     _, delta = changes(root, commit, proof['source']['merge'])
     require(excluded_context(root, commit, delta))
-    context = pub['candidate_context'](commit, str(run_id), str(producing['run_attempt']))
+    context = pub['candidate_context'](
+        commit, str(run_id), str(producing['run_attempt']), native_reuse=True)
+    if context is None:
+        return None
     inventory = api('actions/runs/'+str(run_id)+'/artifacts?per_page=100')
     require(inventory['total_count'] == len(inventory['artifacts']))
 
@@ -345,8 +348,10 @@ def main():
                     continue
                 _, delta = changes(root, commit, proof['source']['merge'])
                 if excluded_context(root, commit, delta):
-                    proof['baseline'] = origin(root, args.proof, candidate['id'])
-                    break
+                    baseline = origin(root, args.proof, candidate['id'])
+                    if baseline is not None:
+                        proof['baseline'] = baseline
+                        break
             if 'baseline' not in proof:
                 proof['mode'] = 'build'
             write(args.proof, proof)
