@@ -121,15 +121,26 @@ it('follows credential switching and removes revoked actions while retaining unr
     ])->assertCreated()->assertJsonPath('membership_context.preference', 'ask')->json('token');
     $this->withToken($token)->getJson($path)->assertOk()->assertExactJson(['authorization' => null]);
 
-    $firstToken = $this->putJson('/v1/auth/token/membership-context', ['membership_id' => $initial->id])
-        ->assertOk()->json('token');
+    $switch = function (string $token, string $membership): string {
+        $path = '/v1/auth/token/membership-context';
+        Auth::forgetGuards();
+        $revision = $this->withToken($token)->getJson('/v1/auth/membership-context')->assertOk()
+            ->headers->get('SecPal-Adoption-Revision');
+        Auth::forgetGuards();
+        $candidate = $this->putJson($path, ['membership_id' => $membership, 'revision' => $revision])
+            ->assertOk()->json('token');
+        Auth::forgetGuards();
+        $this->withToken($candidate)->postJson($path.'/adoptions/'.$revision.'/confirm')->assertNoContent();
+
+        return $candidate;
+    };
+    $firstToken = $switch($token, $initial->id);
     Auth::forgetGuards();
     $this->withToken($firstToken)->getJson("$path?membership_id={$selected->id}")->assertOk()
         ->assertJsonPath('authorization.context.membership_id', $initial->id)
         ->assertJsonPath('authorization.collections.customers', 'none')
         ->assertJsonPath('authorization.targetless_actions', []);
-    $secondToken = $this->putJson('/v1/auth/token/membership-context', ['membership_id' => $selected->id])
-        ->assertOk()->json('token');
+    $secondToken = $switch($firstToken, $selected->id);
 
     Auth::forgetGuards();
     $this->withToken($firstToken)->getJson($path)->assertUnauthorized();

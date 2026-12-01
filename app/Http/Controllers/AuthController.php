@@ -229,8 +229,10 @@ class AuthController extends Controller
         $token = $user->currentAccessToken();
 
         if ($token instanceof PersonalAccessToken) {
-            // Idempotent token revocation; safe even if a concurrent logout already removed it
-            $token->delete();
+            app(AccountLifecycleFence::class)->run([$user->id], static function () use ($user, $token): void {
+                // A concurrent adoption may already have retired this exact token.
+                $user->tokens()->whereKey($token->getKey())->where('token', $token->token)->delete();
+            });
 
             return response()->json([
                 'message' => __('Logged out successfully'),

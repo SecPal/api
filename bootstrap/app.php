@@ -77,6 +77,14 @@ return Application::configure(basePath: dirname(__DIR__))
         ]);
     })
     ->withExceptions(function (Exceptions $exceptions): void {
+        $exceptions->respond(static function (Symfony\Component\HttpFoundation\Response $response): Symfony\Component\HttpFoundation\Response {
+            if (request()->is('v1/auth/token/membership-context', 'v1/auth/token/membership-context/adoptions/*')) {
+                $response->headers->set('Cache-Control', 'no-store');
+            }
+
+            return $response;
+        });
+
         $shouldRenderApiJson = static function (Request $request): bool {
             return $request->is('v1', 'v1/*') || $request->expectsJson();
         };
