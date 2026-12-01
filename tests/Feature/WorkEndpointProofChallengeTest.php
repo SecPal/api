@@ -47,8 +47,20 @@ function signWorkProofFixture(string $challenge, OpenSSLAsymmetricKey $key): str
 
 function workProofConsumer(WorkEndpointProofBinding $binding, string $challenge, string $signature, string $public): Closure
 {
-    return static fn (): bool => app(WorkEndpointProofChallenges::class)
-        ->consume($binding, $challenge, $signature, $public);
+    $database = DB::connection()->getDatabaseName();
+    $schema = (string) DB::scalar('SELECT current_schema()');
+
+    return static function () use ($binding, $challenge, $signature, $public, $database, $schema): bool {
+        // The separate Artisan process does not load the parallel test worker's database configuration.
+        config()->set([
+            'database.connections.pgsql.database' => $database,
+            'database.connections.pgsql.url' => null,
+            'database.connections.pgsql.search_path' => [$schema, 'public'],
+        ]);
+        DB::purge('pgsql');
+
+        return app(WorkEndpointProofChallenges::class)->consume($binding, $challenge, $signature, $public);
+    };
 }
 
 it('binds a one-use proof to its exact authority and refuses consumption in a rollbackable operation', function (): void {
