@@ -105,6 +105,12 @@ class ScopeTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     ci.current_scope(self.root, False)
 
+            self.git('restore', '--source', self.base, '--', 'app/a.php')
+            reverted = commit()
+            with patch.dict(os.environ, dict(environment, GITHUB_SHA=reverted), clear=True):
+                with self.assertRaises(ValueError):
+                    ci.current_scope(self.root, False)
+
     def test_assertion_only_has_explicit_nonapplicability_without_clean_or_release_authority(self):
         self.write('tests/Unit/a.php', '<?php // changed assertion\n')
         proof = self.scope()

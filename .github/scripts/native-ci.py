@@ -139,10 +139,20 @@ def current_scope(root, bootstrap):
         commit = os.environ['GITHUB_SHA']
         require(re.fullmatch('[0-9a-f]{40}', commit)
                 and git(root, 'rev-parse', 'HEAD').decode().strip() == commit)
-        require(git(root, 'merge-base', commit, HOTFIX_BASELINE).decode().strip() == HOTFIX_BASELINE)
+        history = git(root, 'rev-list', '--reverse', '--first-parent', '--parents',
+                      f'{HOTFIX_BASELINE}..{commit}').decode().splitlines()
+        parent = HOTFIX_BASELINE
+        for row in history:
+            parts = row.split()
+            require(len(parts) == 2 and parts[1] == parent)
+            revision = parts[0]
+            _, entries = changes(root, parent, revision)
+            require(entries and all(item['path'] in HOTFIX_PATHS and item['status'] == 'M'
+                                    and item['old_mode'] == item['new_mode'] for item in entries))
+            parent = revision
+        require(parent == commit)
         _, entries = changes(root, HOTFIX_BASELINE, commit)
-        require(entries and all(item['path'] in HOTFIX_PATHS and item['status'] == 'M'
-                                and item['old_mode'] == item['new_mode'] for item in entries))
+        require(entries)
         return dict(schema_version='secpal-native-ci-v1', mode='build')
     if os.environ['GITHUB_EVENT_NAME'] != 'pull_request':
         require(os.environ['GITHUB_EVENT_NAME'] in ('push', 'workflow_dispatch')
