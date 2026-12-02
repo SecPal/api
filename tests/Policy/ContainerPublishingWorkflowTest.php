@@ -252,7 +252,7 @@ function secPalApiImageReferenceIsCanonical(string $reference): bool
 it('gates official publication on source security and native validation', function (): void {
     $w = containerPublishingWorkflow();
     expect(array_keys($w['on']))->toBe(['workflow_dispatch', 'push'])
-        ->and($w['on']['push'])->toBe(['branches' => ['main', 'security/deployment-93-openssl-composer']])
+        ->and($w['on']['push'])->toBe(['branches' => ['main', 'security/deployment-93-openssl-composer-native']])
         ->and($w['jobs']['prepare']['if'])->toBe(
             "github.event_name == 'workflow_dispatch' && github.repository == 'SecPal/api' && "
             ."github.ref == 'refs/heads/main' && github.ref_protected",
@@ -286,7 +286,7 @@ it('attests exact candidate evidence without registry write authority', function
     expect($candidate['needs'])->toBe(['build', 'repository-security'])
         ->and(preg_replace('/\s+/', ' ', $candidate['if']))->toBe(
             "github.repository == 'SecPal/api' && github.ref_protected && (github.ref == 'refs/heads/main' || "
-            ."(github.ref == 'refs/heads/security/deployment-93-openssl-composer' && github.event_name == 'push'))",
+            ."(github.ref == 'refs/heads/security/deployment-93-openssl-composer-native' && github.event_name == 'push'))",
         )
         ->and($candidate['permissions'])->toBe([
             'contents' => 'read', 'actions' => 'read', 'attestations' => 'write', 'id-token' => 'write',
@@ -313,7 +313,7 @@ it('binds the hotfix receipt to the independent protected scope signer', functio
     expect($scope['needs'])->toBe('candidate')
         ->and($scope['if'])->toBe(
             "github.repository == 'SecPal/api' && github.event_name == 'push' && "
-            ."github.ref == 'refs/heads/security/deployment-93-openssl-composer' && github.ref_protected",
+            ."github.ref == 'refs/heads/security/deployment-93-openssl-composer-native' && github.ref_protected",
         )
         ->and($scope['uses'])->toBe(
             'SecPal/deployment/.github/workflows/attest-api93-hotfix-scope.yml@fef26bea58a8bc6cee84de68801f6b98210d8fdc',
@@ -480,7 +480,7 @@ it('keeps Syft authoritative and scans immutable artifacts independently', funct
     expect((string) file_get_contents($root.'/scripts/build-container.sh'))
         ->toContain('"$tools/syft" scan', '"oci-dir:$output/image"', 'spdx-json=', 'verify-syft');
     expect((string) file_get_contents($root.'/scripts/scan-container-artifact.sh'))->toContain(
-        'test "$GITHUB_REF" = refs/heads/security/deployment-93-openssl-composer',
+        'test "$GITHUB_REF" = refs/heads/security/deployment-93-openssl-composer-native',
         'python3 -I .context/ci-scope/native-ci.py verify --proof .context/ci-scope/scope.json',
         'secpal-vulnerability-reevaluation.py" scan-grype',
         '--archive "$tools/grype.tar.gz"', '--spdx "$output/sbom/syft.spdx.json"',

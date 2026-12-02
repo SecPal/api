@@ -11,7 +11,7 @@ case "$mode:${GITHUB_EVENT_NAME:?}" in
     test "${GITHUB_REF_PROTECTED:?}" = true
     if [ "${GITHUB_REF:?}" != refs/heads/main ]; then
       test "$GITHUB_EVENT_NAME" = push
-      test "$GITHUB_REF" = refs/heads/security/deployment-93-openssl-composer
+      test "$GITHUB_REF" = refs/heads/security/deployment-93-openssl-composer-native
       python3 -I .context/ci-scope/native-ci.py verify --proof .context/ci-scope/scope.json
     fi ;;
   published:workflow_dispatch)

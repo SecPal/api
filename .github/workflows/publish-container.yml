@@ -6,7 +6,7 @@ name: Publish Container
 "on":
   workflow_dispatch:
   push:
-    branches: [main, security/deployment-93-openssl-composer]
+    branches: [main, security/deployment-93-openssl-composer-native]
 permissions: {}
 concurrency:
   group: publish-container-${{ github.repository }}-${{ github.sha }}
@@ -34,7 +34,7 @@ jobs:
     if: >-
       github.repository == 'SecPal/api' && github.ref_protected &&
       (github.ref == 'refs/heads/main' ||
-       (github.ref == 'refs/heads/security/deployment-93-openssl-composer' && github.event_name == 'push'))
+       (github.ref == 'refs/heads/security/deployment-93-openssl-composer-native' && github.event_name == 'push'))
     needs: [build, repository-security]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -137,7 +137,7 @@ jobs:
   hotfix-scope:
     if: >-
       github.repository == 'SecPal/api' && github.event_name == 'push' &&
-      github.ref == 'refs/heads/security/deployment-93-openssl-composer' && github.ref_protected
+      github.ref == 'refs/heads/security/deployment-93-openssl-composer-native' && github.ref_protected
     needs: candidate
     permissions:
       contents: read

@@ -20,7 +20,7 @@ import zipfile
 ROLES = ('php-fpm', 'nginx')
 POLICY = '.github/scripts/native-ci.py'
 PREFIX = 'repos/SecPal/api'
-HOTFIX_REF = 'refs/heads/security/deployment-93-openssl-composer'
+HOTFIX_REF = 'refs/heads/security/deployment-93-openssl-composer-native'
 HOTFIX_BASELINE = 'abb3bed3db54aa20335e054342ffa5f55b09b1be'
 HOTFIX_LOCK = 'sha256:45b27349a5ff3020fac15674ae37d88fce95cc84cd6f314efe7c9a91990126ab'
 HOTFIX_PATHS = {

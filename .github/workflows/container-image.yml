@@ -278,7 +278,7 @@ jobs:
         run: |
           case "$GITHUB_REF" in
             refs/heads/main) ;;
-            refs/heads/security/deployment-93-openssl-composer)
+            refs/heads/security/deployment-93-openssl-composer-native)
               test "$GITHUB_EVENT_NAME" = push
               test "$GITHUB_WORKFLOW_REF" = "SecPal/api/.github/workflows/publish-container.yml@$GITHUB_REF"
               ;;

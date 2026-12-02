@@ -68,7 +68,7 @@ class ScopeTests(unittest.TestCase):
         return ci.scope(self.root, self.base, head, merge, bootstrap=bootstrap)
 
     def test_deployment_93_backport_requires_exact_protected_ref_and_packaging_only(self):
-        ref = 'refs/heads/security/deployment-93-openssl-composer'
+        ref = 'refs/heads/security/deployment-93-openssl-composer-native'
         environment = dict(GITHUB_REPOSITORY='SecPal/api', GITHUB_EVENT_NAME='push',
                            GITHUB_REF=ref, GITHUB_REF_PROTECTED='true',
                            GITHUB_WORKFLOW_REF='SecPal/api/.github/workflows/publish-container.yml@'+ref)
@@ -238,7 +238,7 @@ class ScopeTests(unittest.TestCase):
                 head=dict(sha=head)))))
             environment = dict(GITHUB_REPOSITORY='SecPal/api', GITHUB_EVENT_NAME='pull_request',
                                GITHUB_SHA=merge, GITHUB_EVENT_PATH=str(event))
-            with patch.dict(os.environ, environment), patch.object(ci, 'api', return_value=dict(object=dict(sha=self.base))):
+            with patch.dict(os.environ, environment, clear=True), patch.object(ci, 'api', return_value=dict(object=dict(sha=self.base))):
                 self.assertEqual(ci.current_scope(self.root, False)['mode'], 'reuse')
                 counterfeit = Path(temp)/'policy.py'
                 counterfeit.write_text('forged\n')
