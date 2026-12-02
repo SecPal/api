@@ -252,8 +252,11 @@ function secPalApiImageReferenceIsCanonical(string $reference): bool
 it('gates official publication on source security and native validation', function (): void {
     $w = containerPublishingWorkflow();
     expect(array_keys($w['on']))->toBe(['workflow_dispatch', 'push'])
-        ->and($w['on']['push'])->toBe(['branches' => ['main']])
-        ->and($w['jobs']['prepare']['if'])->toBe("github.event_name == 'workflow_dispatch'")
+        ->and($w['on']['push'])->toBe(['branches' => ['main', 'security/deployment-93-openssl-composer-native']])
+        ->and($w['jobs']['prepare']['if'])->toBe(
+            "github.event_name == 'workflow_dispatch' && github.repository == 'SecPal/api' && "
+            ."github.ref == 'refs/heads/main' && github.ref_protected",
+        )
         ->and($w['on']['workflow_dispatch'])->toBeNull()
         ->and($w['permissions'])->toBe([])
         ->and($w['jobs']['repository-security']['uses'])->toBe('./.github/workflows/reusable-repository-security.yml')
@@ -281,7 +284,10 @@ it('gates official publication on source security and native validation', functi
 it('attests exact candidate evidence without registry write authority', function (): void {
     $candidate = containerPublishingWorkflow()['jobs']['candidate'];
     expect($candidate['needs'])->toBe(['build', 'repository-security'])
-        ->and($candidate['if'])->toBe("github.repository == 'SecPal/api' && github.ref == 'refs/heads/main' && github.ref_protected")
+        ->and(preg_replace('/\s+/', ' ', $candidate['if']))->toBe(
+            "github.repository == 'SecPal/api' && github.ref_protected && (github.ref == 'refs/heads/main' || "
+            ."(github.ref == 'refs/heads/security/deployment-93-openssl-composer-native' && github.event_name == 'push'))",
+        )
         ->and($candidate['permissions'])->toBe([
             'contents' => 'read', 'actions' => 'read', 'attestations' => 'write', 'id-token' => 'write',
         ]);
@@ -300,6 +306,21 @@ it('attests exact candidate evidence without registry write authority', function
             'php-fpm/amd64/evaluation.json', 'php-fpm/arm64/evaluation.json',
             'nginx/amd64/evaluation.json', 'nginx/arm64/evaluation.json',
         );
+});
+
+it('binds the hotfix receipt to the independent protected scope signer', function (): void {
+    $scope = containerPublishingWorkflow()['jobs']['hotfix-scope'];
+    expect($scope['needs'])->toBe('candidate')
+        ->and($scope['if'])->toBe(
+            "github.repository == 'SecPal/api' && github.event_name == 'push' && "
+            ."github.ref == 'refs/heads/security/deployment-93-openssl-composer-native' && github.ref_protected",
+        )
+        ->and($scope['uses'])->toBe(
+            'SecPal/deployment/.github/workflows/attest-api93-hotfix-scope.yml@e9892dcf0841cd7d6f3e54447eed922576c3ca09',
+        )
+        ->and($scope['permissions'])->toBe([
+            'contents' => 'read', 'actions' => 'read', 'attestations' => 'write', 'id-token' => 'write',
+        ]);
 });
 
 it('refreshes source evidence on the pristine checkout before materializing publisher inputs', function (): void {
@@ -446,6 +467,10 @@ it('binds remote manifest config and native runtime content before acceptance', 
         "POSTGRES_INITDB_ARGS='--auth-host=scram-sha-256'",
         'assert_http /health/live 200', 'assert_http /health/ready 200', 'podman stop --time 10',
     )->not->toContain('docker run', 'docker build', 'valkey_image=');
+    expect((string) file_get_contents($root.'/tests/docker/runtime-component.sh'))
+        ->toContain('apk info --installed libxml2=2.13.9-r5');
+    expect((string) file_get_contents($root.'/docker/php-fpm/Containerfile'))
+        ->toContain('libxml2=2.13.9-r5');
     expect(secPalApiImageReferenceIsCanonical('ghcr.io/secpal/api@sha256:'.str_repeat('a', 64)))->toBeTrue()
         ->and(secPalApiImageReferenceIsCanonical('ghcr.io/secpal/api:build-example-42-1'))->toBeFalse();
 });
@@ -455,6 +480,8 @@ it('keeps Syft authoritative and scans immutable artifacts independently', funct
     expect((string) file_get_contents($root.'/scripts/build-container.sh'))
         ->toContain('"$tools/syft" scan', '"oci-dir:$output/image"', 'spdx-json=', 'verify-syft');
     expect((string) file_get_contents($root.'/scripts/scan-container-artifact.sh'))->toContain(
+        'test "$GITHUB_REF" = refs/heads/security/deployment-93-openssl-composer-native',
+        'python3 -I .context/ci-scope/native-ci.py verify --proof .context/ci-scope/scope.json',
         'secpal-vulnerability-reevaluation.py" scan-grype',
         '--archive "$tools/grype.tar.gz"', '--spdx "$output/sbom/syft.spdx.json"',
         '--association "$output/sbom/association.json"', '--provenance "$output/grype-input.json"',
