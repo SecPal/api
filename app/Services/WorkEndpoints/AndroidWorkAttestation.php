@@ -32,7 +32,7 @@ final readonly class AndroidWorkAttestation
     /**
      * The caller resolves the expected build and enrollment nonce from server policy and state.
      *
-     * @param  array<array-key, string>  $chain
+     * @param  array<array-key, mixed>  $chain
      */
     public function verify(array $chain, string $nonce, string $signer, int $version, string $model): ?AttestedWorkEndpointKey
     {
@@ -43,7 +43,7 @@ final readonly class AndroidWorkAttestation
             return null;
         }
         foreach ($chain as $certificate) {
-            if ($this->profile->decode($certificate, 1, 8192) === null) {
+            if (! is_string($certificate) || $this->profile->decode($certificate, 1, 8192) === null) {
                 return null;
             }
         }

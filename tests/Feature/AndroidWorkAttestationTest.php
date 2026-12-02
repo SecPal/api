@@ -65,6 +65,23 @@ it('keeps Android attestation unavailable without the deployment verifier', func
     Http::assertNothingSent();
 });
 
+it('denies a non-string enrollment chain entry without contacting the verifier or provider', function (): void {
+    config()->set('work_endpoints.android_verifier', '/qualified/verifier');
+    Http::preventStrayRequests();
+    $executor = Mockery::mock(ProcessExecutor::class);
+    $executor->shouldNotReceive('execute');
+    $this->app->instance(ProcessExecutor::class, $executor);
+    $enrollment = app(WorkEndpointEnrollment::class);
+    $signer = str_repeat('a', 64);
+    $nonce = $enrollment->issue($signer, 1, 'SM-G556B');
+    expect($nonce)->toBeString();
+
+    expect($enrollment->register(['YQ', false, 'Yg'], $nonce, $signer, 1, 'SM-G556B'))->toBeNull()
+        ->and(DB::table('work_endpoint_proof_challenges')->whereNotNull('consumed_at')->count())->toBe(1)
+        ->and(DB::table('work_endpoint_keys')->count())->toBe(0);
+    Http::assertNothingSent();
+});
+
 it('consumes only the exact registered Android enrollment challenge and leaves rejected evidence unregistered', function (): void {
     config()->set('work_endpoints.android_verifier', '/qualified/verifier');
     Http::preventStrayRequests();

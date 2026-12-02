@@ -32,10 +32,15 @@ it('executes protected Work only with current scoped membership, approval and pr
     config()->set('app.url', 'https://work.api.secpal.dev');
     config()->set('work_endpoints.android_verifier', '/qualified/verifier');
     Http::preventStrayRequests();
+    $providerTransactionLevels = [];
     Http::fake([
-        'https://android.googleapis.com/attestation/status' => fn () => Http::response(
-            '{"entries":{}}', 200, ['Cache-Control' => 'max-age=43200', 'Date' => gmdate(DATE_RFC7231)],
-        ),
+        'https://android.googleapis.com/attestation/status' => function () use (&$providerTransactionLevels) {
+            $providerTransactionLevels[] = DB::transactionLevel();
+
+            return Http::response(
+                '{"entries":{}}', 200, ['Cache-Control' => 'max-age=43200', 'Date' => gmdate(DATE_RFC7231)],
+            );
+        },
     ]);
 
     $tenant = Tenant::factory()->create();
@@ -106,4 +111,5 @@ it('executes protected Work only with current scoped membership, approval and pr
         ->and(fn () => $run())->toThrow(AuthorizationException::class)
         ->and($issue())->toBeNull();
     expect(DB::table('work_endpoint_proof_challenges')->whereNotNull('consumed_at')->count())->toBe(2);
+    expect(array_values(array_unique($providerTransactionLevels)))->toBe([0]);
 });

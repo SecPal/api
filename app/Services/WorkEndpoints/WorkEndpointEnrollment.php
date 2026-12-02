@@ -25,7 +25,7 @@ final readonly class WorkEndpointEnrollment
             : null;
     }
 
-    /** @param list<string> $chain */
+    /** @param array<array-key, mixed> $chain */
     public function register(array $chain, string $nonce, string $signer, int $version, string $model): ?string
     {
         if (! $this->attestation->supportsBuild($signer, $version, $model)) {

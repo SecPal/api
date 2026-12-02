@@ -13,6 +13,7 @@ use App\Services\Access\AccessAssignmentService;
 use App\Services\Access\AccessScope;
 use App\Services\MembershipContext\AuthorizationGeneration;
 use App\Services\MembershipContext\CredentialMembershipService;
+use Closure;
 use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Auth\AuthenticationException;
 use Illuminate\Http\Request;
@@ -37,31 +38,49 @@ final readonly class NativeWorkEndpointAuthority implements WorkEndpointAuthorit
      */
     public function challenge(Request $request, int $tenantId, string $action, AccessScope $scope): ?string
     {
-        if (DB::transactionLevel() !== 0) {
+        $status = $this->fetchStatus($request);
+        if ($status === null) {
             return null;
         }
-        $approval = $this->approval($request, $tenantId, $action, $scope);
+        $approval = $this->approval($request, $tenantId, $action, $scope, $status);
 
         return $approval === null ? null : $this->challenges->issue($approval['binding']);
     }
 
-    public function allows(Request $request, int $tenantId, string $action, AccessScope $scope): bool
+    public function prepare(Request $request, string $action, AccessScope $scope): ?Closure
     {
-        if (DB::transactionLevel() === 0) {
-            return false;
-        }
         $nonce = $this->singleHeader($request, 'SecPal-Work-Challenge');
         $signature = $this->singleHeader($request, 'SecPal-Work-Proof');
         if ($nonce === null || strlen($nonce) !== 43 || $signature === null || strlen($signature) > 96) {
-            return false;
+            return null;
         }
-        $approval = $this->approval($request, $tenantId, $action, $scope);
+        $status = $this->fetchStatus($request);
+        if ($status === null) {
+            return null;
+        }
 
-        return $approval !== null && $this->challenges->consume($approval['binding'], $nonce, $signature, $approval['key']);
+        return function (int $tenantId) use ($request, $action, $scope, $status, $nonce, $signature): bool {
+            if (DB::transactionLevel() === 0) {
+                return false;
+            }
+            $approval = $this->approval($request, $tenantId, $action, $scope, $status);
+
+            return $approval !== null && $this->challenges->consume($approval['binding'], $nonce, $signature, $approval['key']);
+        };
+    }
+
+    private function fetchStatus(Request $request): ?AndroidAttestationRevocations
+    {
+        $endpoint = $this->singleHeader($request, 'SecPal-Work-Endpoint');
+
+        return DB::transactionLevel() === 0 && $this->attestation->isConfigured()
+            && $endpoint !== null && Str::isUuid($endpoint)
+            ? $this->status->fetch()
+            : null;
     }
 
     /** @return array{binding: WorkEndpointProofBinding, key: string}|null */
-    private function approval(Request $request, int $tenantId, string $action, AccessScope $scope): ?array
+    private function approval(Request $request, int $tenantId, string $action, AccessScope $scope, AndroidAttestationRevocations $status): ?array
     {
         $audience = config('app.url');
         $endpoint = $this->singleHeader($request, 'SecPal-Work-Endpoint');
@@ -83,10 +102,6 @@ final readonly class NativeWorkEndpointAuthority implements WorkEndpointAuthorit
                 $request->headers->all('If-Match'),
                 hash('sha256', $request->getContent()),
             ]));
-            $status = $this->status->fetch();
-            if ($status === null) {
-                return null;
-            }
 
             return $this->credentials->withCurrent(
                 $user,

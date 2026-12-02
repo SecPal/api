@@ -1396,8 +1396,10 @@ it('requires all present User, resource, endpoint and policy authorities on prot
     $request->headers->set('X-Work-Approved', '1');
 
     $assignments = app(AccessAssignmentService::class);
+    $workAllows = fn (Request $current, TenantMembership $membership, AccessScope $target, bool $policy): bool => app(ProtectedWorkAuthorization::class)
+        ->prepare($current, 'employees.read', $target)?->__invoke($membership, $policy) ?? false;
     expect($assignments->allows($member, 'employees.read', $scope))->toBeTrue()
-        ->and(app(ProtectedWorkAuthorization::class)->allows($request, $member, 'employees.read', $scope, true))->toBeFalse();
+        ->and($workAllows($request, $member, $scope, true))->toBeFalse();
 
     $endpoint = new class($request, $member->tenant_id, $scope) implements WorkEndpointAuthority
     {
@@ -1407,21 +1409,22 @@ it('requires all present User, resource, endpoint and policy authorities on prot
 
         public function __construct(private Request $request, private int $tenantId, private AccessScope $scope) {}
 
-        public function allows(Request $request, int $tenantId, string $action, AccessScope $scope): bool
+        public function prepare(Request $request, string $action, AccessScope $scope): ?Closure
         {
-            $this->onVerify?->__invoke();
+            return function (int $tenantId) use ($request, $action, $scope): bool {
+                $this->onVerify?->__invoke();
 
-            return $this->approved && $request === $this->request && $this->tenantId === $tenantId
-                && $action === 'employees.read' && $this->scope->key() === $scope->key();
+                return $this->approved && $request === $this->request && $this->tenantId === $tenantId
+                    && $action === 'employees.read' && $this->scope->key() === $scope->key();
+            };
         }
     };
     $this->app->instance(WorkEndpointAuthority::class, $endpoint);
-    $work = app(ProtectedWorkAuthorization::class);
-    expect($work->allows($request, $member, 'employees.read', $scope, true))->toBeTrue()
-        ->and($work->allows($request, $member, 'employees.read', $scope, false))->toBeFalse()
-        ->and($work->allows($request, $member, 'employees.read', $wrongScope, true))->toBeFalse()
-        ->and($work->allows($request, $this->recipient, 'employees.read', $scope, true))->toBeFalse()
-        ->and($work->allows($request->duplicate(), $member, 'employees.read', $scope, true))->toBeFalse();
+    expect($workAllows($request, $member, $scope, true))->toBeTrue()
+        ->and($workAllows($request, $member, $scope, false))->toBeFalse()
+        ->and($workAllows($request, $member, $wrongScope, true))->toBeFalse()
+        ->and($workAllows($request, $this->recipient, $scope, true))->toBeFalse()
+        ->and($workAllows($request->duplicate(), $member, $scope, true))->toBeFalse();
     $login = app(CredentialMembershipService::class)->issueToken($this->user, 'proof-fixture');
     $token = PersonalAccessToken::findToken($login['token']);
     $request->setUserResolver(fn (): User => $this->user->withAccessToken($token));
@@ -1437,11 +1440,11 @@ it('requires all present User, resource, endpoint and policy authorities on prot
     $this->travelTo($this->at);
 
     $endpoint->approved = false;
-    expect($work->allows($request, $member, 'employees.read', $scope, true))->toBeFalse()
+    expect($workAllows($request, $member, $scope, true))->toBeFalse()
         ->and($assignments->allows($member, 'employees.read', $scope))->toBeTrue();
     $endpoint->approved = true;
     app(TenantMembershipService::class)->setSuspended($member->tenant_id, $member->user_id, true);
-    expect($work->allows($request, $member, 'employees.read', $scope, true))->toBeFalse()
+    expect($workAllows($request, $member, $scope, true))->toBeFalse()
         ->and($endpoint->approved)->toBeTrue();
 });
 
