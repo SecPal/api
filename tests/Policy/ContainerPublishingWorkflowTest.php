@@ -308,6 +308,21 @@ it('attests exact candidate evidence without registry write authority', function
         );
 });
 
+it('binds the hotfix receipt to the independent protected scope signer', function (): void {
+    $scope = containerPublishingWorkflow()['jobs']['hotfix-scope'];
+    expect($scope['needs'])->toBe('candidate')
+        ->and($scope['if'])->toBe(
+            "github.repository == 'SecPal/api' && github.event_name == 'push' && "
+            ."github.ref == 'refs/heads/security/deployment-93-openssl' && github.ref_protected",
+        )
+        ->and($scope['uses'])->toBe(
+            'SecPal/deployment/.github/workflows/attest-api93-hotfix-scope.yml@0af7cb75f97c578f305eecbb8a7c94c40e86e15d',
+        )
+        ->and($scope['permissions'])->toBe([
+            'contents' => 'read', 'actions' => 'read', 'attestations' => 'write', 'id-token' => 'write',
+        ]);
+});
+
 it('refreshes source evidence on the pristine checkout before materializing publisher inputs', function (): void {
     $steps = containerPublishingWorkflow()['jobs']['scan']['steps'];
 

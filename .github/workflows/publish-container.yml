@@ -134,6 +134,17 @@ jobs:
           path: candidate
           if-no-files-found: error
           retention-days: 14
+  hotfix-scope:
+    if: >-
+      github.repository == 'SecPal/api' && github.event_name == 'push' &&
+      github.ref == 'refs/heads/security/deployment-93-openssl' && github.ref_protected
+    needs: candidate
+    permissions:
+      contents: read
+      actions: read
+      attestations: write
+      id-token: write
+    uses: SecPal/deployment/.github/workflows/attest-api93-hotfix-scope.yml@0af7cb75f97c578f305eecbb8a7c94c40e86e15d # Deployment #565
   prepare:
     if: >-
       github.event_name == 'workflow_dispatch' && github.repository == 'SecPal/api' &&
