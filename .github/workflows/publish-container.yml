@@ -144,7 +144,7 @@ jobs:
       actions: read
       attestations: write
       id-token: write
-    uses: SecPal/deployment/.github/workflows/attest-api93-hotfix-scope.yml@fef26bea58a8bc6cee84de68801f6b98210d8fdc # Deployment #572
+    uses: SecPal/deployment/.github/workflows/attest-api93-hotfix-scope.yml@e9892dcf0841cd7d6f3e54447eed922576c3ca09 # Deployment #574
   prepare:
     if: >-
       github.event_name == 'workflow_dispatch' && github.repository == 'SecPal/api' &&

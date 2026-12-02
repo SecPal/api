@@ -316,7 +316,7 @@ it('binds the hotfix receipt to the independent protected scope signer', functio
             ."github.ref == 'refs/heads/security/deployment-93-openssl-composer-native' && github.ref_protected",
         )
         ->and($scope['uses'])->toBe(
-            'SecPal/deployment/.github/workflows/attest-api93-hotfix-scope.yml@fef26bea58a8bc6cee84de68801f6b98210d8fdc',
+            'SecPal/deployment/.github/workflows/attest-api93-hotfix-scope.yml@e9892dcf0841cd7d6f3e54447eed922576c3ca09',
         )
         ->and($scope['permissions'])->toBe([
             'contents' => 'read', 'actions' => 'read', 'attestations' => 'write', 'id-token' => 'write',
