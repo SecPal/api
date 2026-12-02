@@ -16,6 +16,8 @@ use App\Services\MembershipContext\MembershipRequestAuthorization;
 use App\Services\TenantMembershipService;
 use App\Services\WorkEndpoints\AttestedWorkEndpointKey;
 use App\Services\WorkEndpoints\NativeWorkEndpointAuthority;
+use App\Services\WorkEndpoints\WorkEndpointProofBinding;
+use App\Services\WorkEndpoints\WorkEndpointProofChallenges;
 use App\Services\WorkEndpoints\WorkEndpointRegistry;
 use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Http\Request;
@@ -45,7 +47,8 @@ it('executes protected Work only with current scoped membership, approval and pr
     $memberships->change($tenant->id, $user->id, fn ($member) => app(AccessAssignmentRepository::class)->issue(
         $member, null, AccessAssignmentInput::permission('customers.read', [$scope], now()->toImmutable(), null), [],
     ));
-    $issued = app(CredentialMembershipService::class)->issueToken($user, 'work-proof-fixture');
+    $credentials = app(CredentialMembershipService::class);
+    $issued = $credentials->issueToken($user, 'work-proof-fixture');
     $token = PersonalAccessToken::findToken($issued['token']);
     $request = Request::create("/v1/customers/{$customer->id}", 'GET');
     $request->setUserResolver(fn (): User => $user->withAccessToken($token));
@@ -60,19 +63,32 @@ it('executes protected Work only with current scoped membership, approval and pr
     $enforcer = app(NativeWorkEndpointAuthority::class);
     $issue = fn () => $enforcer->challenge($request, $tenant->id, 'customers.read', $scope);
     $run = fn () => $work->runWork($request, 'customers.read', $scope, fn (): bool => true, fn () => 'protected');
+    $setProof = static function (string $nonce) use ($request, $hardwareShape): void {
+        $variant = SODIUM_BASE64_VARIANT_URLSAFE_NO_PADDING;
+        expect(openssl_sign(
+            "SecPal work endpoint proof v1\0".sodium_base642bin($nonce, $variant),
+            $signature, $hardwareShape, OPENSSL_ALGO_SHA256,
+        ))->toBeTrue();
+        $request->headers->set('SecPal-Work-Challenge', $nonce);
+        $request->headers->set('SecPal-Work-Proof', sodium_bin2base64($signature, $variant));
+    };
+
     expect($issue())->toBeNull()
-        ->and(fn () => $run())->toThrow(AuthorizationException::class)
-        ->and($registry->approve($endpoint, $tenant, 'customers.read', $scope))->toBeTrue();
+        ->and(fn () => $run())->toThrow(AuthorizationException::class);
+    // Seed a bound challenge in the test store because the public challenge path requires approval.
+    $binding = $credentials->withCurrent($user, $token, fn (): bool => true, fn ($member, $generation) => new WorkEndpointProofBinding(
+        $tenant->id, $member->id, $generation, hash('sha256', $public),
+        'https://work.api.secpal.dev', 'customers.read', $scope,
+        hash('sha256', serialize(['GET', $request->getRequestUri(), [], [], hash('sha256', '')])),
+    ));
+    $setProof(app(WorkEndpointProofChallenges::class)->issue($binding));
+    expect(fn () => $run())->toThrow(AuthorizationException::class)
+        ->and($registry->approve($endpoint, $tenant, 'customers.read', $scope))->toBeTrue()
+        ->and($run())->toBe('protected');
 
     $nonce = $issue();
     expect($nonce)->toBeString();
-    $variant = SODIUM_BASE64_VARIANT_URLSAFE_NO_PADDING;
-    expect(openssl_sign(
-        "SecPal work endpoint proof v1\0".sodium_base642bin($nonce, $variant),
-        $signature, $hardwareShape, OPENSSL_ALGO_SHA256,
-    ))->toBeTrue();
-    $request->headers->set('SecPal-Work-Challenge', $nonce);
-    $request->headers->set('SecPal-Work-Proof', sodium_bin2base64($signature, $variant));
+    $setProof($nonce);
 
     expect(fn () => $work->runWork($request, 'customers.read', $scope, fn (): bool => false, fn () => 'protected'))
         ->toThrow(AuthorizationException::class);
@@ -81,8 +97,13 @@ it('executes protected Work only with current scoped membership, approval and pr
     $request->headers->remove('If-Match');
 
     expect($run())->toBe('protected')
+        ->and(fn () => $run())->toThrow(AuthorizationException::class);
+
+    $unused = $issue();
+    expect($unused)->toBeString();
+    $setProof($unused);
+    expect($registry->revoke($endpoint))->toBeTrue()
         ->and(fn () => $run())->toThrow(AuthorizationException::class)
-        ->and($registry->revoke($endpoint))->toBeTrue()
         ->and($issue())->toBeNull();
-    expect(DB::table('work_endpoint_proof_challenges')->whereNotNull('consumed_at')->count())->toBe(1);
+    expect(DB::table('work_endpoint_proof_challenges')->whereNotNull('consumed_at')->count())->toBe(2);
 });
