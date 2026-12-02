@@ -8,10 +8,15 @@ declare(strict_types=1);
 namespace App\Contracts;
 
 use App\Services\Access\AccessScope;
+use Closure;
 use Illuminate\Http\Request;
 
 interface WorkEndpointAuthority
 {
-    /** Verify current endpoint proof, server approval, and the endpoint's authority for this exact action and scope. */
-    public function allows(Request $request, int $tenantId, string $action, AccessScope $scope): bool;
+    /**
+     * Prepare external evidence before the lifecycle transaction and verify current authority inside it.
+     *
+     * @return (Closure(int): bool)|null
+     */
+    public function prepare(Request $request, string $action, AccessScope $scope): ?Closure;
 }

@@ -11,6 +11,7 @@ use App\Contracts\WorkEndpointAuthority;
 use App\Models\TenantMembership;
 use App\Services\Access\AccessAssignmentService;
 use App\Services\Access\AccessScope;
+use Closure;
 use Illuminate\Http\Request;
 
 /** Protected Work callers select this boundary in server policy. */
@@ -21,11 +22,16 @@ final readonly class ProtectedWorkAuthorization
         private ?WorkEndpointAuthority $endpoints = null,
     ) {}
 
-    public function allows(Request $request, TenantMembership $membership, string $action, AccessScope $scope, bool $allowedByServerPolicy): bool
+    /** @return (Closure(TenantMembership, bool): bool)|null */
+    public function prepare(Request $request, string $action, AccessScope $scope): ?Closure
     {
-        return $allowedByServerPolicy
-            && $this->endpoints !== null
-            && $this->endpoints->allows($request, $membership->tenant_id, $action, $scope)
+        $endpoint = $this->endpoints?->prepare($request, $action, $scope);
+        if ($endpoint === null) {
+            return null;
+        }
+
+        return fn (TenantMembership $membership, bool $allowedByServerPolicy): bool => $allowedByServerPolicy
+            && $endpoint($membership->tenant_id)
             && $this->access->allows($membership, $action, $scope);
     }
 }

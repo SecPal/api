@@ -50,11 +50,12 @@ final readonly class MembershipRequestAuthorization
     public function runWork(Request $request, string $action, AccessScope $scope, Closure $serverPolicyAllows, Closure $operation): mixed
     {
         [$user, $credential] = $this->credentials->requestCredential($request);
+        $allows = $this->work->prepare($request, $action, $scope);
 
         return $this->credentials->withCurrent(
             $user,
             $credential,
-            fn (TenantMembership $membership): bool => $this->work->allows($request, $membership, $action, $scope, $serverPolicyAllows($membership)),
+            fn (TenantMembership $membership): bool => $allows?->__invoke($membership, $serverPolicyAllows($membership)) ?? false,
             $operation,
         );
     }

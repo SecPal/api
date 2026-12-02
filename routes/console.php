@@ -3,6 +3,7 @@
 // SPDX-FileCopyrightText: 2025-2026 SecPal Contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
+use App\Services\WorkEndpoints\WorkEndpointProofChallenges;
 use Illuminate\Foundation\Inspiring;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\Schedule;
@@ -19,6 +20,11 @@ Schedule::command('sanctum:prune-expired')->daily();
 
 // SAFE_PARALLEL: operation rows serialize proof deletion and reservation release.
 Schedule::command('identity:expire-operations --dispatch-pending-invitations')->everyMinute()->name('identity-operation-expiration');
+
+// SAFE_PARALLEL: only expired proofs are deleted and consumption checks the same deadline.
+Schedule::call(fn (): int => app(WorkEndpointProofChallenges::class)->pruneExpired())
+    ->hourly()
+    ->name('work-endpoint-proof-pruning');
 
 // DURABLE_DUE_WORK_DISPATCHER: persisted expiry dates drive status catch-up.
 Schedule::command('employees:update-qualifications')
