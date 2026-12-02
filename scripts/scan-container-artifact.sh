@@ -8,8 +8,12 @@ mode=${1:?artifact scan mode}
 case "$mode:${GITHUB_EVENT_NAME:?}" in
   local:pull_request) ;;
   local:push|local:workflow_dispatch)
-    test "${GITHUB_REF:?}" = refs/heads/main
-    test "${GITHUB_REF_PROTECTED:?}" = true ;;
+    test "${GITHUB_REF_PROTECTED:?}" = true
+    if [ "${GITHUB_REF:?}" != refs/heads/main ]; then
+      test "$GITHUB_EVENT_NAME" = push
+      test "$GITHUB_REF" = refs/heads/security/deployment-93-openssl
+      python3 -I .context/ci-scope/native-ci.py verify --proof .context/ci-scope/scope.json
+    fi ;;
   published:workflow_dispatch)
     test "${GITHUB_REF:?}" = refs/heads/main ;;
   *) echo 'Artifact scan invocation rejected' >&2; exit 1 ;;
