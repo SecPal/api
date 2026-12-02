@@ -6,7 +6,7 @@ name: Publish Container
 "on":
   workflow_dispatch:
   push:
-    branches: [main]
+    branches: [main, security/deployment-93-openssl-composer]
 permissions: {}
 concurrency:
   group: publish-container-${{ github.repository }}-${{ github.sha }}
@@ -31,7 +31,10 @@ jobs:
     uses: ./.github/workflows/container-image.yml
   candidate:
     name: Attest unpublished API deployment candidate
-    if: github.repository == 'SecPal/api' && github.ref == 'refs/heads/main' && github.ref_protected
+    if: >-
+      github.repository == 'SecPal/api' && github.ref_protected &&
+      (github.ref == 'refs/heads/main' ||
+       (github.ref == 'refs/heads/security/deployment-93-openssl-composer' && github.event_name == 'push'))
     needs: [build, repository-security]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -131,8 +134,21 @@ jobs:
           path: candidate
           if-no-files-found: error
           retention-days: 14
+  hotfix-scope:
+    if: >-
+      github.repository == 'SecPal/api' && github.event_name == 'push' &&
+      github.ref == 'refs/heads/security/deployment-93-openssl-composer' && github.ref_protected
+    needs: candidate
+    permissions:
+      contents: read
+      actions: read
+      attestations: write
+      id-token: write
+    uses: SecPal/deployment/.github/workflows/attest-api93-hotfix-scope.yml@fef26bea58a8bc6cee84de68801f6b98210d8fdc # Deployment #572
   prepare:
-    if: github.event_name == 'workflow_dispatch'
+    if: >-
+      github.event_name == 'workflow_dispatch' && github.repository == 'SecPal/api' &&
+      github.ref == 'refs/heads/main' && github.ref_protected
     name: Prepare exact digest subjects
     needs:
       - build
