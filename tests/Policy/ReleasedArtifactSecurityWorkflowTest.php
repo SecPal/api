@@ -82,13 +82,15 @@ it('uses the pinned read-only scanner without issue delivery', function (): void
     }
 });
 
-it('selects every monitored pair daily and supports exact component digests', function (): void {
+it('schedules the installed pair and supports exact historical incident digests', function (): void {
     $workflow = releasedArtifactWorkflow();
     $environment = $workflow['jobs']['subject']['env'];
     $releases = json_decode($environment['MONITORING_SUBJECTS'], true, 512, JSON_THROW_ON_ERROR);
     $current = $releases['installed'];
+    $incident = json_decode($environment['INCIDENT_SUBJECTS'], true, 512, JSON_THROW_ON_ERROR);
+    expect(array_keys($releases))->toBe(['installed']);
     expect($current['reference'])->toBe('ghcr.io/secpal/api@sha256:9afce6dbd3bbefcf13168f8668a79a5f9656242c7abf0e0eb33bc84c05f84e44')
-        ->and($releases['production']['reference'])->toBe('ghcr.io/secpal/api@sha256:e278d615aecdbc37e03af74fe6f7ca862989403fe075edea1edbcdc2e8316ef6');
+        ->and($incident['production']['reference'])->toBe('ghcr.io/secpal/api@sha256:e278d615aecdbc37e03af74fe6f7ca862989403fe075edea1edbcdc2e8316ef6');
     $scheduled = [];
     $expected = [];
 
@@ -99,10 +101,14 @@ it('selects every monitored pair daily and supports exact component digests', fu
         $scheduled[] = $selected['platform-digest'];
     }
 
-    foreach ($releases as $release) {
+    foreach ([...$releases, ...$incident] as $release) {
         foreach ($release['components'] as $name => $component) {
             foreach ($component['platforms'] as $platform => $subject) {
-                $expected[] = $subject['platform-digest'];
+                if ($release === $current) {
+                    $expected[] = $subject['platform-digest'];
+                } else {
+                    expect($subject)->not->toHaveKey('schedule');
+                }
                 $indexes = $release === $current ? ['', $component['index-digest']] : [$component['index-digest']];
                 foreach ($indexes as $index) {
                     [$exit, $selected] = selectReleasedArtifact($workflow, ['COMPONENT' => $name, 'PLATFORM' => $platform, 'INDEX_DIGEST' => $index]);
@@ -121,7 +127,7 @@ it('selects every monitored pair daily and supports exact component digests', fu
             }
         }
     }
-    expect($scheduled)->toBe($expected)->toHaveCount(8);
+    expect($scheduled)->toBe($expected)->toHaveCount(4);
 });
 
 it('rejects candidates and unsupported monitoring contexts before scanning', function (array $request): void {
@@ -136,6 +142,7 @@ it('rejects candidates and unsupported monitoring contexts before scanning', fun
     'missing component' => [['COMPONENT' => '']],
     'wrong platform' => [['PLATFORM' => 'linux/s390x']],
     'missing platform' => [['PLATFORM' => '']],
+    'historical schedule' => [['EVENT' => 'schedule', 'SCHEDULE' => '17 11 * * *', 'PLATFORM' => '', 'COMPONENT' => '']],
     'unknown schedule' => [['EVENT' => 'schedule', 'SCHEDULE' => '* * * * *', 'PLATFORM' => '']],
     'wrong repository' => [['GITHUB_REPOSITORY' => 'Other/api']],
     'unprotected branch' => [['GITHUB_REF_PROTECTED' => 'false']],
