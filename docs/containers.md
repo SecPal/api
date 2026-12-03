@@ -275,21 +275,26 @@ policy protects the builder-independent evidence model and its immutable subject
 
 ## Released-artifact re-evaluation
 
-`.github/workflows/released-artifact-security.yml` re-evaluates the current
-accepted PHP-FPM/Nginx pair and the predecessor still referenced by Deployment.
-The current pair runs at 07:17 and 09:17 UTC for FPM and 07:37 and 09:37 UTC
-for Nginx, in AMD64 then ARM64 order. The retained consumer pair keeps its
-03:17, 05:17, 03:37 and 05:37 UTC schedule.
+`.github/workflows/released-artifact-security.yml` re-evaluates the exact
+published API pair installed on the Labs and public reference and the pair
+pinned by the protected production and integration contract. Each is monitored
+daily on both architectures at these UTC times.
 
-Manual dispatch selects the current pair by default. An exact component index
-digest selects that component of either reviewed pair. Each invocation evaluates
-one platform and preserves its own index, SBOM and security identities. It
-rejects swapped component indices, other digests and incomplete candidates.
+| Pair                                 | PHP-FPM AMD64 | PHP-FPM ARM64 | Nginx AMD64 | Nginx ARM64 |
+| ------------------------------------ | ------------- | ------------- | ----------- | ----------- |
+| Protected production and integration | 11:17         | 13:17         | 11:37       | 13:37       |
+| Installed                            | 15:17         | 17:17         | 15:37       | 17:37       |
 
-The workflow's `MONITORED_RELEASE` and `RETAINED_CONSUMER_RELEASE` tuples come
-from reviewed, attested build evidence. Publisher repository and workflow
-identities remain fixed in the caller. Deployment owns retirement of the
-retained consumer pair.
+Manual dispatch defaults to the installed pair. Supply an exact reviewed index
+to select that component of either monitored pair. Each invocation evaluates
+one platform. The workflow rejects swapped component indexes, unsupported
+platforms and digests, and unpublished candidate receipts.
+
+`MONITORING_SUBJECTS` binds each slot to its exact published component index,
+native manifest, authoritative Syft artifact, and publisher revision. Operations
+compares the inventory with the protected Deployment pins. Update the monitored
+subject when an adopted published artifact changes. Deployment records
+[the exact retirement scope for the prior pairs](https://github.com/SecPal/deployment/issues/93#issuecomment-7377311819).
 
 The immutable shared workflow verifies publisher attestations and authoritative
 Syft association, then applies the existing policy to fresh Grype and Trivy
