@@ -483,6 +483,20 @@ class CandidateContinuation(unittest.TestCase):
             publisher.candidate_context(SHA,'42','1',api=self.api)
         self.assertEqual(publisher.candidate_context(SHA,'42','1',api=self.api,retained=True)['source_commit'],SHA)
 
+    def test_retained_inspection_without_candidate_is_ineligible_only_for_native_reuse(self):
+        self.artifacts = dict(total_count=1, artifacts=[
+            dict(name='retained-admission-42-1', expired=False, digest='sha256:'+'b'*64)])
+        self.assertIsNone(publisher.candidate_context(SHA, '42', '1', api=self.api, native_reuse=True))
+        with self.assertRaisesRegex(ValueError, 'publisher-ambiguous-candidate-attempt'):
+            publisher.candidate_context(SHA, '42', '1', api=self.api, retained=True)
+
+    def test_native_ci_rejects_multiple_prepared_attempts_even_without_native_outputs(self):
+        self.artifacts['artifacts'].append(
+            dict(name='api-prepared-42-2', expired=False, digest='sha256:'+'b'*64))
+        self.artifacts['total_count'] += 1
+        with self.assertRaisesRegex(ValueError, 'publisher-ambiguous-candidate-attempt'):
+            publisher.candidate_context(SHA, '42', '2', api=self.api, native_reuse=True)
+
     def test_native_ci_reuses_only_an_original_native_build(self):
         self.assertIsNone(publisher.candidate_context(SHA, '42', '1', api=self.api, native_reuse=True))
         for arch in ('amd64', 'arm64'):
