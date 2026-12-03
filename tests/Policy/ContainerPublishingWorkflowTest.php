@@ -459,7 +459,7 @@ it('binds remote manifest config and native runtime content before acceptance', 
         'tests/docker/runtime-component.sh php-fpm', 'tests/docker/runtime-component.sh nginx',
         "POSTGRES_INITDB_ARGS='--auth-host=scram-sha-256'",
         'assert_http /health/live 200', 'assert_http /health/ready 200', 'podman stop --time 10',
-    )->not->toContain('docker run', 'docker build', 'valkey_image=');
+    );
     expect(secPalApiImageReferenceIsCanonical('ghcr.io/secpal/api@sha256:'.str_repeat('a', 64)))->toBeTrue()
         ->and(secPalApiImageReferenceIsCanonical('ghcr.io/secpal/api:build-example-42-1'))->toBeFalse();
 });

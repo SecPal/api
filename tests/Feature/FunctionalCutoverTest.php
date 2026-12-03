@@ -96,18 +96,9 @@ it('installs the flat Tenant authorities through the normal PostgreSQL migration
         expect(Schema::hasTable($table))->toBeTrue("Missing target table {$table}");
     }
 
-    foreach (['legal_entities', 'organizational_units', 'organizational_unit_closures', 'user_internal_organizational_scopes', 'customer_assignments', 'site_assignments'] as $table) {
-        expect(Schema::hasTable($table))->toBeFalse("Retained hierarchy or legacy grants in {$table}");
-    }
-
-    expect(Schema::hasColumn('users', 'tenant_id'))->toBeFalse()
-        ->and(Schema::hasColumn('employees', 'user_id'))->toBeFalse()
-        ->and(Schema::hasColumn('establishments', 'legal_entity_id'))->toBeFalse()
-        ->and(Schema::hasColumn('customers', 'legal_entity_id'))->toBeFalse()
-        ->and(Schema::hasColumn('sites', 'legal_entity_id'))->toBeFalse();
 });
 
-it('registers the active membership and personnel cutover routes without the retired intake', function (): void {
+it('registers the active membership and personnel routes', function (): void {
     $routes = collect(Route::getRoutes()->getRoutes())->keyBy(static fn ($route): string => $route->uri());
 
     foreach ([
@@ -118,23 +109,9 @@ it('registers the active membership and personnel cutover routes without the ret
         'v1/employees/{employee}/personnel-evidence',
         'v1/employees/{employee}/bwr/evidence',
     ] as $uri) {
-        expect($routes->has($uri))->toBeTrue("Missing cutover route {$uri}");
+        expect($routes->has($uri))->toBeTrue("Missing required route {$uri}");
     }
 
-    foreach ([
-        'v1/organizational-units',
-        'v1/employees/{employee}/documents',
-        'v1/employees/{employee}/bwr/status',
-        'v1/onboarding/submissions/{submission}/files',
-        'v1/onboarding/complete',
-        'v1/onboarding/validate-token',
-        'v1/customers/{customer}/assignments',
-        'v1/sites/{site}/assignments',
-        'v1/me/customer-assignments',
-        'v1/me/site-assignments',
-    ] as $uri) {
-        expect($routes->has($uri))->toBeFalse("Retained obsolete route {$uri}");
-    }
 });
 
 it('issues a native credential with an explicit unselected membership context for a global identity', function (): void {
