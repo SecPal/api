@@ -24,6 +24,7 @@ function selectReleasedArtifact(array $workflow, array $request): array
     $env = array_merge($job['env'], [
         'GITHUB_REPOSITORY' => 'SecPal/api',
         'GITHUB_REF' => 'refs/heads/main',
+        'GITHUB_REF_PROTECTED' => 'true',
         'EVENT' => 'workflow_dispatch',
         'SCHEDULE' => '',
         'PLATFORM' => 'linux/amd64',
@@ -49,7 +50,7 @@ it('uses the pinned read-only scanner without issue delivery', function (): void
     $workflow = releasedArtifactWorkflow();
     $subject = $workflow['jobs']['subject'];
     $scan = $workflow['jobs']['reevaluate'];
-    $release = json_decode($subject['env']['MONITORED_RELEASE'], true, 512, JSON_THROW_ON_ERROR);
+    $release = json_decode($subject['env']['MONITORING_SUBJECTS'], true, 512, JSON_THROW_ON_ERROR)['installed'];
 
     expect($workflow['permissions'])->toBe([])
         ->and(array_keys($workflow['on']))->toBe(['schedule', 'workflow_dispatch'])
@@ -65,7 +66,7 @@ it('uses the pinned read-only scanner without issue delivery', function (): void
         ->and($scan['with'])->not->toHaveKey('triage')
         ->and($scan)->not->toHaveKeys(['steps', 'secrets', 'continue-on-error', 'strategy', 'if'])
         ->and(array_keys($release['components']))->toBe(['php-fpm', 'nginx'])
-        ->and($release['pair-artifact'])->toMatch('/^ghcr\.io\/secpal\/api@sha256:[a-f0-9]{64}$/')
+        ->and($release['reference'])->toMatch('/^ghcr\.io\/secpal\/api@sha256:[a-f0-9]{64}$/')
         ->and($release['publisher-workflow-sha'])->toMatch('/^[a-f0-9]{40}$/');
 
     foreach (['index-digest', 'platform-digest', 'platform', 'syft-spdx-artifact', 'publisher-workflow-sha'] as $input) {
@@ -81,13 +82,13 @@ it('uses the pinned read-only scanner without issue delivery', function (): void
     }
 });
 
-it('selects both reviewed pairs daily and supports exact component digests', function (): void {
+it('selects every monitored pair daily and supports exact component digests', function (): void {
     $workflow = releasedArtifactWorkflow();
     $environment = $workflow['jobs']['subject']['env'];
-    expect($environment)->toHaveKeys(['MONITORED_RELEASE', 'RETAINED_CONSUMER_RELEASE']);
-    $current = json_decode($environment['MONITORED_RELEASE'], true, 512, JSON_THROW_ON_ERROR);
-    $retained = json_decode($environment['RETAINED_CONSUMER_RELEASE'], true, 512, JSON_THROW_ON_ERROR);
-    expect($current['pair-artifact'])->not->toBe($retained['pair-artifact']);
+    $releases = json_decode($environment['MONITORING_SUBJECTS'], true, 512, JSON_THROW_ON_ERROR);
+    $current = $releases['installed'];
+    expect($current['reference'])->toBe('ghcr.io/secpal/api@sha256:9afce6dbd3bbefcf13168f8668a79a5f9656242c7abf0e0eb33bc84c05f84e44')
+        ->and($releases['production']['reference'])->toBe('ghcr.io/secpal/api@sha256:e278d615aecdbc37e03af74fe6f7ca862989403fe075edea1edbcdc2e8316ef6');
     $scheduled = [];
     $expected = [];
 
@@ -98,7 +99,7 @@ it('selects both reviewed pairs daily and supports exact component digests', fun
         $scheduled[] = $selected['platform-digest'];
     }
 
-    foreach ([$retained, $current] as $release) {
+    foreach ($releases as $release) {
         foreach ($release['components'] as $name => $component) {
             foreach ($component['platforms'] as $platform => $subject) {
                 $expected[] = $subject['platform-digest'];
@@ -127,6 +128,8 @@ it('rejects candidates and unsupported monitoring contexts before scanning', fun
     [$exit, $selected] = selectReleasedArtifact(releasedArtifactWorkflow(), $request);
     expect($exit)->not->toBe(0)->and($selected)->toBe([]);
 })->with([
+    'retired consumer FPM' => [['INDEX_DIGEST' => 'sha256:e6bd9bb7608298e2d4ac807883cbb378d58134025a9b5e8dbec88af919112024']],
+    'retired release Nginx' => [['COMPONENT' => 'nginx', 'INDEX_DIGEST' => 'sha256:b7bf2e04b178fdde287daac4ac41331f2728385b18372b98ecef0ddd2dc750b4']],
     'unreviewed index' => [['INDEX_DIGEST' => 'sha256:'.str_repeat('a', 64)]],
     'moving tag' => [['INDEX_DIGEST' => 'latest']],
     'wrong component' => [['COMPONENT' => 'legacy']],
@@ -135,6 +138,7 @@ it('rejects candidates and unsupported monitoring contexts before scanning', fun
     'missing platform' => [['PLATFORM' => '']],
     'unknown schedule' => [['EVENT' => 'schedule', 'SCHEDULE' => '* * * * *', 'PLATFORM' => '']],
     'wrong repository' => [['GITHUB_REPOSITORY' => 'Other/api']],
+    'unprotected branch' => [['GITHUB_REF_PROTECTED' => 'false']],
     'wrong source ref' => [['GITHUB_REF' => 'refs/heads/topic']],
     'unsupported event' => [['EVENT' => 'pull_request']],
 ]);

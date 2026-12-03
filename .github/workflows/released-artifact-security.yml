@@ -2,18 +2,19 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 ---
 name: Released API Artifact Security
+run-name: ${{ github.event.schedule || 'Incident re-evaluation' }}
 
 on:
   schedule:
-    # One shared call per run: central evidence names are run-scoped.
-    - cron: "17 3 * * *" # Retained consumer FPM AMD64, UTC
-    - cron: "17 5 * * *" # Retained consumer FPM ARM64, UTC
-    - cron: "37 3 * * *" # Retained consumer Nginx AMD64, UTC
-    - cron: "37 5 * * *" # Retained consumer Nginx ARM64, UTC
-    - cron: "17 7 * * *" # Current FPM AMD64, UTC
-    - cron: "17 9 * * *" # Current FPM ARM64, UTC
-    - cron: "37 7 * * *" # Current Nginx AMD64, UTC
-    - cron: "37 9 * * *" # Current Nginx ARM64, UTC
+    # One shared call per run: evidence names are run-scoped.
+    - cron: "17 11 * * *"
+    - cron: "17 13 * * *"
+    - cron: "37 11 * * *"
+    - cron: "37 13 * * *"
+    - cron: "17 15 * * *"
+    - cron: "17 17 * * *"
+    - cron: "37 15 * * *"
+    - cron: "37 17 * * *"
   workflow_dispatch:
     inputs:
       component:
@@ -29,7 +30,7 @@ on:
         type: choice
         options: [linux/amd64, linux/arm64]
       index-digest:
-        description: Exact component index of either reviewed pair. Empty uses the current release.
+        description: Exact monitored component index. Empty uses the installed release.
         required: false
         default: ""
         type: string
@@ -43,81 +44,88 @@ jobs:
     timeout-minutes: 5
     permissions: {}
     env:
-      # Exact accepted pair from protected publisher 46137194899/1.
-      MONITORED_RELEASE: |
+      # Historical pair retirement is recorded in SecPal/deployment#93.
+      MONITORING_SUBJECTS: |
         {
-          "pair-artifact": "ghcr.io/secpal/api@sha256:65169507b1ba2da84484436354dbbbf568bd9939655ebc7cb268f9f1b927ffc5",
-          "publisher-workflow-sha": "9f039cbf1684190b2614aaf0c4952b4d96052ebc",
-          "components": {
-            "php-fpm": {
-              "index-digest": "sha256:53b540f63c417430b6b54bc7489e95ec691b6682886b9ae8f40b186968741baf",
-              "platforms": {
-                "linux/amd64": {
-                  "platform-digest": "sha256:be6a455bc795cbc23bdb52eba3376417da2bf06d6b84eb7078bae152e8efd5ef",
-                  "syft-spdx-artifact":
-                    "ghcr.io/secpal/api@sha256:e7a5f935d8c6d09273dc20ac81793d74abb0c3da86c64a46d24952e43970e102"
-                },
-                "linux/arm64": {
-                  "platform-digest": "sha256:79d6f12dfa1925a6c4f3ea02a4f67e3e2199cf49ef5a2b1d08d8a881360aa6cc",
-                  "syft-spdx-artifact":
-                    "ghcr.io/secpal/api@sha256:775354400339f61ff0f97c6992ac5b4a6b8be1fa61634b72444f0a22e0f25105"
+          "production": {
+            "publisher-workflow-sha": "73bc8d6f46170a772e533ee615075b4f16574045",
+            "components": {
+              "php-fpm": {
+                "index-digest": "sha256:631d86bd421103b6e2ab82fe71a5372b4ce849fb04ab58f26768e1d17cf4061e",
+                "platforms": {
+                  "linux/amd64": {
+                    "platform-digest": "sha256:e517abfe222212a5fb1231b64560bb8e9139951d40c17d137ca42949c727c162",
+                    "syft-spdx-artifact":
+                  "ghcr.io/secpal/api@sha256:3a98c9a7c72846421e1fb597143c290ecfc8403c6a3bf5139385956b6bcf67d1",
+                    "schedule": "17 11 * * *"
+                  },
+                  "linux/arm64": {
+                    "platform-digest": "sha256:8d6ae8839a6e5e621e1b8b2c1de33d855c7a7920e7c00707ac83757b165d120f",
+                    "syft-spdx-artifact":
+                  "ghcr.io/secpal/api@sha256:8012f799e9ba043bef8bc16eb9d98916d930c3d2de82ed93174b6a4eb74e76fc",
+                    "schedule": "17 13 * * *"
+                  }
+                }
+              },
+              "nginx": {
+                "index-digest": "sha256:d801509d2c7cb4d5ab78314484560b19261548395c71361cf1d7f3edcaf6ec69",
+                "platforms": {
+                  "linux/amd64": {
+                    "platform-digest": "sha256:bda63e90ab116e28478bb2780fc148d1c5c04e34308f075bfc04259b1df67573",
+                    "syft-spdx-artifact":
+                  "ghcr.io/secpal/api@sha256:e1f58e5959264b3e325ec910e3b5861ed09e2ebf224022d446898b63ddd3d4b6",
+                    "schedule": "37 11 * * *"
+                  },
+                  "linux/arm64": {
+                    "platform-digest": "sha256:b14eca782b78ea9f23763b7f52af23eaaf2089c555fbb0f20be0264f1d73fb66",
+                    "syft-spdx-artifact":
+                  "ghcr.io/secpal/api@sha256:fcc06417b5cce3a4f2748cd43fbf44d2eab2e22dafaf92c2217be7171142ac95",
+                    "schedule": "37 13 * * *"
+                  }
                 }
               }
             },
-            "nginx": {
-              "index-digest": "sha256:b7bf2e04b178fdde287daac4ac41331f2728385b18372b98ecef0ddd2dc750b4",
-              "platforms": {
-                "linux/amd64": {
-                  "platform-digest": "sha256:ca9898a3a7b438d68575435e378a606688f75f0565741d88d87ba373ad0b164a",
-                  "syft-spdx-artifact":
-                    "ghcr.io/secpal/api@sha256:0c83f54a5d647ebe66df08ddd99c3d23be1bcd8ebc4e9deaaba7bc5059c96484"
-                },
-                "linux/arm64": {
-                  "platform-digest": "sha256:0a3456b03b5935cb36a64fcb44221be23e4cbb200be73207a0685d9907d8159b",
-                  "syft-spdx-artifact":
-                    "ghcr.io/secpal/api@sha256:ba81f0ec6bc94f02c1cc2ddeadf0d6ba676da6468f94bdc066334dd7a251477e"
+            "reference": "ghcr.io/secpal/api@sha256:e278d615aecdbc37e03af74fe6f7ca862989403fe075edea1edbcdc2e8316ef6"
+          },
+          "installed": {
+            "publisher-workflow-sha": "eedacc0fc66a4bd59ded0fc8b71b8e9490c2c946",
+            "components": {
+              "php-fpm": {
+                "index-digest": "sha256:1f65a65d07831d44cbf777edc21189cde04c61a62cbbe9037c62bf965bbdc6a5",
+                "platforms": {
+                  "linux/amd64": {
+                    "platform-digest": "sha256:90f73a03c2347abf076ef6d992689909f920544d7fb75652a49e04c60b4efccf",
+                    "syft-spdx-artifact":
+                  "ghcr.io/secpal/api@sha256:fab61994900e8e10dc814044bacc8740eec55bd8b8f96e4279d8b0cb7e940853",
+                    "schedule": "17 15 * * *"
+                  },
+                  "linux/arm64": {
+                    "platform-digest": "sha256:5d05d139590d7a60498d88eeee6daba9861868e338dc7969f4f6c34dd5f1109c",
+                    "syft-spdx-artifact":
+                  "ghcr.io/secpal/api@sha256:ce9f665ece743cef880f8bca73fddb3c272380f4fe0b5900a400f9bf00699e89",
+                    "schedule": "17 17 * * *"
+                  }
                 }
-              }
-            }
-          }
-        }
-      # Publisher 42987289933: candidate attempt 1, acceptance 2.
-      # Deployment still references this accepted pair.
-      RETAINED_CONSUMER_RELEASE: |
-        {
-          "pair-artifact": "ghcr.io/secpal/api@sha256:b95c184cfc999d8be7a36c3d9f8a8b9bf402856a0d0923c095fe828e20a3d80a",
-          "publisher-workflow-sha": "30a326d6c2e32a9e1251d75bfe603b3026babfc1",
-          "components": {
-            "php-fpm": {
-              "index-digest": "sha256:e6bd9bb7608298e2d4ac807883cbb378d58134025a9b5e8dbec88af919112024",
-              "platforms": {
-                "linux/amd64": {
-                  "platform-digest": "sha256:4eeda7c044430073b16cf52ae83a5b1c9a66b8d65902f5df2ea7c6386fec955f",
-                  "syft-spdx-artifact":
-                    "ghcr.io/secpal/api@sha256:160a54d0a4ff91a88047c8483bfb8b1540f4b720081cb98fc830126b2b9bb27d"
-                },
-                "linux/arm64": {
-                  "platform-digest": "sha256:cc3fe6fd421a6692e2fe90026fe855c18cf7525f2fac3c6b1f545cc3e75ad455",
-                  "syft-spdx-artifact":
-                    "ghcr.io/secpal/api@sha256:83d3dd20f84b0202d1253d54676189ed886ae56f34c6f601b876cff2d95ae1c3"
+              },
+              "nginx": {
+                "index-digest": "sha256:9bb6663c82674aac2bcebfc3a1ab22add7e99d58e9acd548a28a20f20e7143ba",
+                "platforms": {
+                  "linux/amd64": {
+                    "platform-digest": "sha256:0f870742054846a315cf5061353c5b45f85cfb725b58e7e88acc26dd73a90f10",
+                    "syft-spdx-artifact":
+                  "ghcr.io/secpal/api@sha256:60dd3e906d7dff8fc5d103728ddd515acc3f6fb6b90975b444b2839c1bcf7435",
+                    "schedule": "37 15 * * *"
+                  },
+                  "linux/arm64": {
+                    "platform-digest": "sha256:4d8d7e5dac801135d74d8b85ae83027f5d311e8bb287203684d8ebc880d9a1e6",
+                    "syft-spdx-artifact":
+                  "ghcr.io/secpal/api@sha256:2931a24605f1b4d28cb9ac319e43eb3d26aa628ce7095594ee2e6dd47920c985",
+                    "schedule": "37 17 * * *"
+                  }
                 }
               }
             },
-            "nginx": {
-              "index-digest": "sha256:4bfeca7ead5436c5c4b9d51823d2438be91e5f88c25d07b8695a0a5c614a8b90",
-              "platforms": {
-                "linux/amd64": {
-                  "platform-digest": "sha256:15a00fa123f26ccc02d29251ceac44be11bf83dde721d8a0a06507e00992c02f",
-                  "syft-spdx-artifact":
-                    "ghcr.io/secpal/api@sha256:f4202119568f2aaf2ba01fd5bacc466df5e13c568db45c39e095ff3c5b9a275e"
-                },
-                "linux/arm64": {
-                  "platform-digest": "sha256:3f8c99815b132bbacd1665c0bc8e0645275b9913f173da3c2560eb1a23e840b6",
-                  "syft-spdx-artifact":
-                    "ghcr.io/secpal/api@sha256:7b3316ba39d855d98898aa86d71598efb6e71c50d63932782e203fc0aba9a3ef"
-                }
-              }
-            }
+            "reference": "ghcr.io/secpal/api@sha256:9afce6dbd3bbefcf13168f8668a79a5f9656242c7abf0e0eb33bc84c05f84e44"
           }
         }
     outputs:
@@ -141,49 +149,32 @@ jobs:
           import os
 
           if (os.environ["GITHUB_REPOSITORY"] != "SecPal/api"
-                  or os.environ["GITHUB_REF"] != "refs/heads/main"):
+                  or os.environ["GITHUB_REF"] != "refs/heads/main"
+                  or os.environ.get("GITHUB_REF_PROTECTED") != "true"):
               raise SystemExit("Unsupported monitoring context.")
 
-          current = json.loads(os.environ["MONITORED_RELEASE"])
-          retained = json.loads(os.environ["RETAINED_CONSUMER_RELEASE"])
+          releases = json.loads(os.environ["MONITORING_SUBJECTS"])
           event, schedule = os.environ["EVENT"], os.environ["SCHEDULE"]
           platform, requested = os.environ["PLATFORM"], os.environ["INDEX_DIGEST"]
           component = os.environ["COMPONENT"]
-          schedules = {
-              "17 3 * * *": (retained, "php-fpm", "linux/amd64"),
-              "17 5 * * *": (retained, "php-fpm", "linux/arm64"),
-              "37 3 * * *": (retained, "nginx", "linux/amd64"),
-              "37 5 * * *": (retained, "nginx", "linux/arm64"),
-              "17 7 * * *": (current, "php-fpm", "linux/amd64"),
-              "17 9 * * *": (current, "php-fpm", "linux/arm64"),
-              "37 7 * * *": (current, "nginx", "linux/amd64"),
-              "37 9 * * *": (current, "nginx", "linux/arm64"),
-          }
-          if (event == "schedule" and schedule in schedules
-                  and not component and not platform and not requested):
-              release, component, platform = schedules[schedule]
+          if event == "schedule" and not component and not platform and not requested:
+              matches = [(release, name, key) for release in releases.values()
+                         for name, value in release["components"].items()
+                         for key, subject in value["platforms"].items()
+                         if subject["schedule"] == schedule]
           elif event == "workflow_dispatch" and not schedule:
-              release = current
-              if requested:
-                  matches = [pair for pair in (current, retained)
-                             if pair["components"].get(component, {}).get("index-digest") == requested]
-                  if len(matches) != 1:
-                      raise SystemExit("Unknown or ambiguous released component index.")
-                  release, = matches
+              choices = releases.values() if requested else [releases["installed"]]
+              matches = [(release, component, platform) for release in choices
+                         if component in release["components"]
+                         and (not requested or release["components"][component]["index-digest"] == requested)]
           else:
               raise SystemExit("Unsupported monitoring event.")
-
-          components = release["components"]
-          if (set(components) != {"php-fpm", "nginx"}
-                  or component not in components
-                  or any(set(value["platforms"]) != {"linux/amd64", "linux/arm64"}
-                         for value in components.values())):
-              raise SystemExit("Unknown runtime pair or component.")
-          selected = components[component]
-          if (platform not in selected["platforms"]
-                  or requested and requested != selected["index-digest"]):
-              raise SystemExit("Unknown released artifact or platform.")
-
+          if len(matches) != 1:
+              raise SystemExit("Unknown or ambiguous release selection.")
+          release, component, platform = matches[0]
+          selected = release["components"][component]
+          if platform not in selected["platforms"]:
+              raise SystemExit("Unknown released platform.")
           subject = selected["platforms"][platform]
           values = {
               "index-digest": selected["index-digest"],
@@ -194,7 +185,7 @@ jobs:
           }
           if os.environ.get("GITHUB_STEP_SUMMARY"):
               with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as summary:
-                  summary.write(f"Accepted runtime pair: `{release['pair-artifact']}`\n\n")
+                  summary.write(f"Accepted runtime pair: `{release['reference']}`\n\n")
                   summary.write(f"Component: `{component}`, platform: `{platform}`\n")
           with open(os.environ["GITHUB_OUTPUT"], "a") as output:
               for key, value in values.items():
@@ -208,7 +199,7 @@ jobs:
       contents: read
       packages: read
     # yamllint disable rule:line-length
-    uses: SecPal/.github/.github/workflows/reusable-vulnerability-reevaluation.yml@663706d3fdabc879654057eb52f9fa74460f1267 # v1.1.3
+    uses: SecPal/.github/.github/workflows/reusable-vulnerability-reevaluation.yml@291a8d50a7ef600a33010b1d12b2537bfef13724 # v1.2.1
     # yamllint enable rule:line-length
     with:
       artifact-repository: ghcr.io/secpal/api

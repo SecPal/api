@@ -436,6 +436,9 @@ def candidate_context(commit, run_id, execution_attempt, *, api=github, retained
     if listing['total_count']!=len(artifacts):
         raise ValueError('publisher-candidate-artifact-inventory')
     prepared=[a for a in artifacts if re.fullmatch(r'api-prepared-'+run_id+r'-[1-9][0-9]*',a['name'])]
+    # A retained inspection can succeed without preparing a build in this run.
+    if native_reuse and not prepared:
+        return None
     if len(prepared)!=1:
         raise ValueError('publisher-ambiguous-candidate-attempt')
     attempt=prepared[0]['name'].rsplit('-',1)[1]
