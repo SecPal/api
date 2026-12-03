@@ -286,7 +286,7 @@ jobs:
       contents: read
       packages: read
     # yamllint disable rule:line-length
-    uses: SecPal/.github/.github/workflows/reusable-vulnerability-reevaluation.yml@663706d3fdabc879654057eb52f9fa74460f1267 # v1.1.3
+    uses: SecPal/.github/.github/workflows/reusable-vulnerability-reevaluation.yml@291a8d50a7ef600a33010b1d12b2537bfef13724 # Reviewed PHP-FPM SQLite VEX
     # yamllint enable rule:line-length
     with:
       artifact-repository: ghcr.io/secpal/api
