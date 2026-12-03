@@ -83,7 +83,7 @@ test('domain policy check rejects an unapproved subdomain beside an allowed host
 
     try {
         $host = unapprovedSecPalSubdomain();
-        file_put_contents($root.'/README.md', 'https://secpal.app https://'.$host.'/releases');
+        file_put_contents($root.'/README.md', 'https://secpal.app https://'.$host.'/releases; see scripts/check-domains.sh');
 
         $result = runDomainPolicyCheck($root);
 
@@ -94,11 +94,10 @@ test('domain policy check rejects an unapproved subdomain beside an allowed host
     }
 });
 
-test('domain policy checks the full hostname of an unapproved lookalike', function (): void {
+test('domain policy checks the full hostname of an unapproved lookalike', function (string $host): void {
     $root = makeDomainPolicyCheckFixture();
 
     try {
-        $host = 'not'.'sec'.'pal.app';
         file_put_contents($root.'/README.md', 'https://'.$host.'/status');
 
         $result = runDomainPolicyCheck($root);
@@ -108,7 +107,10 @@ test('domain policy checks the full hostname of an unapproved lookalike', functi
     } finally {
         File::deleteDirectory($root);
     }
-});
+})->with([
+    'different label' => ['not'.'sec'.'pal.app'],
+    'unapproved suffix' => ['app.secpal.dev'.'.evil.example'],
+]);
 
 test('domain policy check allows active SecPal hosts', function (): void {
     $root = makeDomainPolicyCheckFixture();

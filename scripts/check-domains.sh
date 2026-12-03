@@ -31,7 +31,7 @@ matches=$(git grep -n -E "secpal\.[A-Za-z0-9.-]+" -- \
     '*.md' '*.yaml' '*.yml' '*.json' '*.sh' '*.ts' '*.tsx' '*.js' '*.jsx' '*.php' '*.html' \
     ':(exclude,glob)**/node_modules/**' ':(exclude,glob)**/vendor/**') || test "$?" -eq 1
 matches=$(printf '%s\n' "$matches" | sed 's#^#./#' | \
-    grep -v -- "check-domains.sh" | \
+    grep -v -- '^\./scripts/check-domains\.sh:' | \
     grep -v -- "Forbidden:" | \
     grep -v -- "FORBIDDEN:" | \
     grep -v -- '- "secpal\.' | \
@@ -41,7 +41,7 @@ matches=$(printf '%s\n' "$matches" | sed 's#^#./#' | \
 domains=$(printf '%s\n' "$matches" | \
     grep -oE '([A-Za-z0-9-]+\.)*[A-Za-z0-9-]*secpal\.[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)*' || true)
 violations=$(printf '%s\n' "$domains" | \
-    grep -Ev '^(secpal\.app|apk\.secpal\.app|([A-Za-z0-9-]+\.)*secpal\.dev|api\.secpal\.app)$|\.evil\.example$' | \
+    grep -Ev '^(secpal\.app|apk\.secpal\.app|([A-Za-z0-9-]+\.)*secpal\.dev|api\.secpal\.app)$' | \
     awk 'NF && !seen[$0]++' || true)
 
 deprecated_web_hosts=$(printf '%s\n' "$matches" | \

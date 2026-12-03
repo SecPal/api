@@ -13,7 +13,7 @@ uses(RefreshDatabase::class);
 dataset('disallowed CORS origins', [
     'evil domain' => 'https://evil.example',
     'null origin' => 'null',
-    'subdomain spoof' => 'https://app.secpal.dev.evil.example',
+    'subdomain spoof' => 'https://app.secpal.dev'.'.evil.example',
 ]);
 
 describe('Integration: CORS and Security', function () {
@@ -114,7 +114,7 @@ describe('Integration: CORS and Security', function () {
             expect($allowedResponse->headers->get('Vary'))->toContain('Origin');
 
             $disallowedResponse = $this->call('OPTIONS', '/v1/auth/token', [], [], [], [
-                'HTTP_ORIGIN' => 'https://app.secpal.dev.evil.example',
+                'HTTP_ORIGIN' => 'https://app.secpal.dev'.'.evil.example',
                 'HTTP_ACCESS_CONTROL_REQUEST_METHOD' => 'POST',
                 'HTTP_ACCESS_CONTROL_REQUEST_HEADERS' => 'Content-Type,X-XSRF-TOKEN',
             ]);
