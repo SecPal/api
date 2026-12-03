@@ -39,7 +39,7 @@ matches=$(printf '%s\n' "$matches" | sed 's#^#./#' | \
 
 # Check each extracted host so an allowed host cannot mask another on the line.
 domains=$(printf '%s\n' "$matches" | \
-    grep -oE '([A-Za-z0-9-]+\.)*secpal\.[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)*' || true)
+    grep -oE '([A-Za-z0-9-]+\.)*[A-Za-z0-9-]*secpal\.[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)*' || true)
 violations=$(printf '%s\n' "$domains" | \
     grep -Ev '^(secpal\.app|apk\.secpal\.app|([A-Za-z0-9-]+\.)*secpal\.dev|api\.secpal\.app)$|\.evil\.example$' | \
     awk 'NF && !seen[$0]++' || true)
