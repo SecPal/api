@@ -121,13 +121,15 @@ it('selects every monitored pair daily and supports exact component digests', fu
             }
         }
     }
-    expect($scheduled)->toBe($expected)->toHaveCount(16);
+    expect($scheduled)->toBe($expected)->toHaveCount(8);
 });
 
 it('rejects candidates and unsupported monitoring contexts before scanning', function (array $request): void {
     [$exit, $selected] = selectReleasedArtifact(releasedArtifactWorkflow(), $request);
     expect($exit)->not->toBe(0)->and($selected)->toBe([]);
 })->with([
+    'retired consumer FPM' => [['INDEX_DIGEST' => 'sha256:e6bd9bb7608298e2d4ac807883cbb378d58134025a9b5e8dbec88af919112024']],
+    'retired release Nginx' => [['COMPONENT' => 'nginx', 'INDEX_DIGEST' => 'sha256:b7bf2e04b178fdde287daac4ac41331f2728385b18372b98ecef0ddd2dc750b4']],
     'unreviewed index' => [['INDEX_DIGEST' => 'sha256:'.str_repeat('a', 64)]],
     'moving tag' => [['INDEX_DIGEST' => 'latest']],
     'wrong component' => [['COMPONENT' => 'legacy']],

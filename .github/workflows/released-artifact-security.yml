@@ -7,14 +7,6 @@ run-name: ${{ github.event.schedule || 'Incident re-evaluation' }}
 on:
   schedule:
     # One shared call per run: evidence names are run-scoped.
-    - cron: "17 3 * * *"
-    - cron: "17 5 * * *"
-    - cron: "37 3 * * *"
-    - cron: "37 5 * * *"
-    - cron: "17 7 * * *"
-    - cron: "17 9 * * *"
-    - cron: "37 7 * * *"
-    - cron: "37 9 * * *"
     - cron: "17 11 * * *"
     - cron: "17 13 * * *"
     - cron: "37 11 * * *"
@@ -52,88 +44,9 @@ jobs:
     timeout-minutes: 5
     permissions: {}
     env:
+      # Historical pair retirement is recorded in SecPal/deployment#93.
       MONITORING_SUBJECTS: |
         {
-          "retained-consumer": {
-            "publisher-workflow-sha": "30a326d6c2e32a9e1251d75bfe603b3026babfc1",
-            "components": {
-              "php-fpm": {
-                "index-digest": "sha256:e6bd9bb7608298e2d4ac807883cbb378d58134025a9b5e8dbec88af919112024",
-                "platforms": {
-                  "linux/amd64": {
-                    "platform-digest": "sha256:4eeda7c044430073b16cf52ae83a5b1c9a66b8d65902f5df2ea7c6386fec955f",
-                    "syft-spdx-artifact":
-                  "ghcr.io/secpal/api@sha256:160a54d0a4ff91a88047c8483bfb8b1540f4b720081cb98fc830126b2b9bb27d",
-                    "schedule": "17 3 * * *"
-                  },
-                  "linux/arm64": {
-                    "platform-digest": "sha256:cc3fe6fd421a6692e2fe90026fe855c18cf7525f2fac3c6b1f545cc3e75ad455",
-                    "syft-spdx-artifact":
-                  "ghcr.io/secpal/api@sha256:83d3dd20f84b0202d1253d54676189ed886ae56f34c6f601b876cff2d95ae1c3",
-                    "schedule": "17 5 * * *"
-                  }
-                }
-              },
-              "nginx": {
-                "index-digest": "sha256:4bfeca7ead5436c5c4b9d51823d2438be91e5f88c25d07b8695a0a5c614a8b90",
-                "platforms": {
-                  "linux/amd64": {
-                    "platform-digest": "sha256:15a00fa123f26ccc02d29251ceac44be11bf83dde721d8a0a06507e00992c02f",
-                    "syft-spdx-artifact":
-                  "ghcr.io/secpal/api@sha256:f4202119568f2aaf2ba01fd5bacc466df5e13c568db45c39e095ff3c5b9a275e",
-                    "schedule": "37 3 * * *"
-                  },
-                  "linux/arm64": {
-                    "platform-digest": "sha256:3f8c99815b132bbacd1665c0bc8e0645275b9913f173da3c2560eb1a23e840b6",
-                    "syft-spdx-artifact":
-                  "ghcr.io/secpal/api@sha256:7b3316ba39d855d98898aa86d71598efb6e71c50d63932782e203fc0aba9a3ef",
-                    "schedule": "37 5 * * *"
-                  }
-                }
-              }
-            },
-            "reference": "ghcr.io/secpal/api@sha256:b95c184cfc999d8be7a36c3d9f8a8b9bf402856a0d0923c095fe828e20a3d80a"
-          },
-          "retained-release": {
-            "publisher-workflow-sha": "9f039cbf1684190b2614aaf0c4952b4d96052ebc",
-            "components": {
-              "php-fpm": {
-                "index-digest": "sha256:53b540f63c417430b6b54bc7489e95ec691b6682886b9ae8f40b186968741baf",
-                "platforms": {
-                  "linux/amd64": {
-                    "platform-digest": "sha256:be6a455bc795cbc23bdb52eba3376417da2bf06d6b84eb7078bae152e8efd5ef",
-                    "syft-spdx-artifact":
-                  "ghcr.io/secpal/api@sha256:e7a5f935d8c6d09273dc20ac81793d74abb0c3da86c64a46d24952e43970e102",
-                    "schedule": "17 7 * * *"
-                  },
-                  "linux/arm64": {
-                    "platform-digest": "sha256:79d6f12dfa1925a6c4f3ea02a4f67e3e2199cf49ef5a2b1d08d8a881360aa6cc",
-                    "syft-spdx-artifact":
-                  "ghcr.io/secpal/api@sha256:775354400339f61ff0f97c6992ac5b4a6b8be1fa61634b72444f0a22e0f25105",
-                    "schedule": "17 9 * * *"
-                  }
-                }
-              },
-              "nginx": {
-                "index-digest": "sha256:b7bf2e04b178fdde287daac4ac41331f2728385b18372b98ecef0ddd2dc750b4",
-                "platforms": {
-                  "linux/amd64": {
-                    "platform-digest": "sha256:ca9898a3a7b438d68575435e378a606688f75f0565741d88d87ba373ad0b164a",
-                    "syft-spdx-artifact":
-                  "ghcr.io/secpal/api@sha256:0c83f54a5d647ebe66df08ddd99c3d23be1bcd8ebc4e9deaaba7bc5059c96484",
-                    "schedule": "37 7 * * *"
-                  },
-                  "linux/arm64": {
-                    "platform-digest": "sha256:0a3456b03b5935cb36a64fcb44221be23e4cbb200be73207a0685d9907d8159b",
-                    "syft-spdx-artifact":
-                  "ghcr.io/secpal/api@sha256:ba81f0ec6bc94f02c1cc2ddeadf0d6ba676da6468f94bdc066334dd7a251477e",
-                    "schedule": "37 9 * * *"
-                  }
-                }
-              }
-            },
-            "reference": "ghcr.io/secpal/api@sha256:65169507b1ba2da84484436354dbbbf568bd9939655ebc7cb268f9f1b927ffc5"
-          },
           "production": {
             "publisher-workflow-sha": "73bc8d6f46170a772e533ee615075b4f16574045",
             "components": {
