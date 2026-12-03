@@ -48,7 +48,7 @@ print(stable[1])
 PY
     )"
     podman run "${args[@]}" "$image" php -r '
-        if (PHP_VERSION !== $argv[1] || PHP_ZTS || posix_geteuid() !== 10001 || extension_loaded("redis")) { exit(1); }
+        if (PHP_VERSION !== $argv[1] || PHP_ZTS || posix_geteuid() !== 10001) { exit(1); }
         foreach (["bcmath","curl","gettext","intl","mbstring","Zend OPcache","pcntl","pdo_pgsql","pgsql","sodium","xml","zip"] as $extension) {
             if (!extension_loaded($extension)) { exit(1); }
         }

@@ -31,27 +31,18 @@ matches=$(git grep -n -E "secpal\.[A-Za-z0-9.-]+" -- \
     '*.md' '*.yaml' '*.yml' '*.json' '*.sh' '*.ts' '*.tsx' '*.js' '*.jsx' '*.php' '*.html' \
     ':(exclude,glob)**/node_modules/**' ':(exclude,glob)**/vendor/**') || test "$?" -eq 1
 matches=$(printf '%s\n' "$matches" | sed 's#^#./#' | \
-    grep -v -- "check-domains.sh" | \
+    grep -v -- '^\./scripts/check-domains\.sh:' | \
     grep -v -- "Forbidden:" | \
     grep -v -- "FORBIDDEN:" | \
     grep -v -- '- "secpal\.' | \
     grep -v -- '^[[:space:]]*- \[' || true)
 
-# Allowlist approach: flag any secpal.* domain not matching an approved pattern.
-# Approved or temporarily tolerated here: secpal.app, apk.secpal.app,
-# secpal.dev (including api/app subdomains), and deprecated-but-allowed
-# api.secpal.app (reported separately below).
-# This catches unknown domains (e.g. secpal.xyz) that a denylist-only check would miss.
-retired_changelog_hosts=$(printf '%s\n' "$matches" | \
-    grep -E '(^|[^A-Za-z0-9.-])changelog\.secpal\.app($|[^A-Za-z0-9._-]|\.[^A-Za-z0-9_-]|\.$)' || true)
-
-other_violations=$(printf '%s\n' "$matches" | \
-    grep -Ev '(^|[^A-Za-z0-9.-])secpal\.app($|[^A-Za-z0-9._-]|\.[^A-Za-z0-9_-]|\.$)|(^|[^A-Za-z0-9.-])apk\.secpal\.app($|[^A-Za-z0-9._-]|\.[^A-Za-z0-9_-]|\.$)|(^|[^A-Za-z0-9.-])(\*\.|\.)?([A-Za-z0-9-]+\.)*secpal\.dev(\.[A-Za-z0-9_-]+)*($|[^A-Za-z0-9._-]|\.[^A-Za-z0-9_-]|\.$)|(^|[^A-Za-z0-9.-])api\.secpal\.app($|[^A-Za-z0-9._-]|\.[^A-Za-z0-9_-]|\.$)' | \
-    grep -v -- '.evil.example' | \
-    grep -E 'secpal\.' || true)
-
-violations=$(printf '%s\n%s\n' "$retired_changelog_hosts" "$other_violations" | \
-    awk 'NF && !seen[$0]++')
+# Check each extracted host so an allowed host cannot mask another on the line.
+domains=$(printf '%s\n' "$matches" | \
+    grep -oE '([A-Za-z0-9-]+\.)*[A-Za-z0-9-]*secpal\.[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)*' || true)
+violations=$(printf '%s\n' "$domains" | \
+    grep -Ev '^(secpal\.app|apk\.secpal\.app|([A-Za-z0-9-]+\.)*secpal\.dev|api\.secpal\.app)$' | \
+    awk 'NF && !seen[$0]++' || true)
 
 deprecated_web_hosts=$(printf '%s\n' "$matches" | \
     grep -E 'api\.secpal\.app' | \

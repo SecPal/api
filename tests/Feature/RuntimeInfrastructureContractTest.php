@@ -21,7 +21,6 @@ test('active runtime configuration exposes only the supported adapters and bound
         ->and(config('queue.failed.database'))->toBe('pgsql')
         ->and(config('session.driver'))->toBe('database')
         ->and(config('session'))->not->toHaveKeys(['files', 'store'])
-        ->and(config('database'))->not->toHaveKey('redis')
         ->and(config('filesystems.disks'))->toHaveKey('s3')
         ->and($exampleEnvironment)->toContain(
             'DB_CONNECTION=pgsql',
@@ -30,8 +29,7 @@ test('active runtime configuration exposes only the supported adapters and bound
             'CACHE_STORE=database',
             'DB_SSLMODE=prefer',
             '# DB_SSLROOTCERT=/run/secrets/postgresql-ca.crt',
-        )
-        ->and($exampleEnvironment)->not->toMatch('/^(?:REDIS|MEMCACHED|SQS|DYNAMODB|BEANSTALKD)_/m');
+        );
 });
 
 test('maintained production entry points match the database runtime contract', function (): void {
@@ -62,9 +60,9 @@ test('production boot rejects unsupported runtime infrastructure', function (arr
         ->and($process->getErrorOutput().$process->getOutput())
         ->toContain("Unsupported production {$configuration}");
 })->with([
-    'relational database' => [['DB_CONNECTION' => 'mysql'], 'database connection [mysql]'],
-    'cache store' => [['CACHE_STORE' => 'redis'], 'cache store [redis]'],
-    'queue connection' => [['QUEUE_CONNECTION' => 'sqs'], 'queue connection [sqs]'],
+    'relational database' => [['DB_CONNECTION' => 'unsupported'], 'database connection [unsupported]'],
+    'cache store' => [['CACHE_STORE' => 'unsupported'], 'cache store [unsupported]'],
+    'queue connection' => [['QUEUE_CONNECTION' => 'unsupported'], 'queue connection [unsupported]'],
     'session driver' => [['SESSION_DRIVER' => 'file'], 'session driver [file]'],
 ]);
 

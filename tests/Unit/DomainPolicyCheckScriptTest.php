@@ -18,9 +18,9 @@ function makeDomainPolicyCheckFixture(): string
     return $root;
 }
 
-function retiredChangelogHost(): string
+function unapprovedSecPalSubdomain(): string
 {
-    return 'changelog.'.'sec'.'pal.app';
+    return 'unapproved.'.'sec'.'pal.app';
 }
 
 function runDomainPolicyCheck(string $root): array
@@ -61,11 +61,11 @@ function runDomainPolicyCheck(string $root): array
     ];
 }
 
-test('domain policy check rejects the retired standalone changelog host', function (): void {
+test('domain policy check rejects an unapproved subdomain', function (): void {
     $root = makeDomainPolicyCheckFixture();
 
     try {
-        $host = retiredChangelogHost();
+        $host = unapprovedSecPalSubdomain();
         file_put_contents($root.'/README.md', 'https://'.$host.'/releases');
 
         $result = runDomainPolicyCheck($root);
@@ -78,12 +78,12 @@ test('domain policy check rejects the retired standalone changelog host', functi
     }
 });
 
-test('domain policy check rejects the retired host when an allowed host shares its line', function (): void {
+test('domain policy check rejects an unapproved subdomain beside an allowed host', function (): void {
     $root = makeDomainPolicyCheckFixture();
 
     try {
-        $host = retiredChangelogHost();
-        file_put_contents($root.'/README.md', 'https://secpal.app https://'.$host.'/releases');
+        $host = unapprovedSecPalSubdomain();
+        file_put_contents($root.'/README.md', 'https://secpal.app https://'.$host.'/releases; see scripts/check-domains.sh');
 
         $result = runDomainPolicyCheck($root);
 
@@ -93,6 +93,24 @@ test('domain policy check rejects the retired host when an allowed host shares i
         File::deleteDirectory($root);
     }
 });
+
+test('domain policy checks the full hostname of an unapproved lookalike', function (string $host): void {
+    $root = makeDomainPolicyCheckFixture();
+
+    try {
+        file_put_contents($root.'/README.md', 'https://'.$host.'/status');
+
+        $result = runDomainPolicyCheck($root);
+
+        expect($result['exit_code'])->toBe(1)
+            ->and($result['stdout'])->toContain($host);
+    } finally {
+        File::deleteDirectory($root);
+    }
+})->with([
+    'different label' => ['not'.'sec'.'pal.app'],
+    'unapproved suffix' => ['app.secpal.dev'.'.evil.example'],
+]);
 
 test('domain policy check allows active SecPal hosts', function (): void {
     $root = makeDomainPolicyCheckFixture();
@@ -116,7 +134,7 @@ test('domain validation checks tracked source without scanning ignored qualifica
         file_put_contents($root.'/README.md', 'https://api.secpal.dev/health');
         file_put_contents($root.'/.gitignore', ".context/\n");
         mkdir($root.'/.context');
-        file_put_contents($root.'/.context/history.md', 'https://'.retiredChangelogHost().'/historical-evidence');
+        file_put_contents($root.'/.context/history.md', 'https://'.unapprovedSecPalSubdomain().'/historical-evidence');
 
         expect(runDomainPolicyCheck($root)['exit_code'])->toBe(0);
 

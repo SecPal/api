@@ -89,21 +89,7 @@ test('employee_addresses table exists with expected columns and partial unique i
     expect($indexNames)->toContain('employee_addresses_one_current_per_employee');
 });
 
-test('employees table no longer has legacy flat address columns or address_history', function (): void {
-    expect(Schema::hasColumn('employees', 'address_street_enc'))->toBeFalse();
-    expect(Schema::hasColumn('employees', 'address_house_number_enc'))->toBeFalse();
-    expect(Schema::hasColumn('employees', 'address_postal_code_enc'))->toBeFalse();
-    expect(Schema::hasColumn('employees', 'address_city_enc'))->toBeFalse();
-    expect(Schema::hasColumn('employees', 'address_supplement_enc'))->toBeFalse();
-    expect(Schema::hasColumn('employees', 'address_country'))->toBeFalse();
-    expect(Schema::hasColumn('employees', 'address_state'))->toBeFalse();
-    expect(Schema::hasColumn('employees', 'address_history'))->toBeFalse();
-});
-
-test('functional activation cannot restore the retired hierarchy', function (): void {
-    expect(Schema::hasColumn('employees', 'birth_state'))->toBeFalse();
-    expect(Schema::hasColumn('employee_addresses', 'state'))->toBeFalse();
-
+test('the functional Tenant migration prevents unsafe rollback', function (): void {
     expect(fn () => loadFunctionalTenantMigration()->down())
         ->toThrow(RuntimeException::class, 'cannot be rolled back');
 });

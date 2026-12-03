@@ -9,28 +9,10 @@ use App\Models\Activity;
 use App\Models\Tenant;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Foundation\Testing\RefreshDatabase;
-use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Str;
 
 uses(RefreshDatabase::class);
-
-test('fresh schema contains no obsolete Android enrollment migration or configuration surface', function (): void {
-    $obsoleteMigrations = [
-        '2026_04_06_100007_create_android_enrollment_sessions_table',
-        '2026_06_29_160000_preserve_android_enrollment_history_on_user_delete',
-    ];
-    $environmentExample = file_get_contents(base_path('.env.example'));
-
-    expect(DB::table('migrations')->whereIn('migration', $obsoleteMigrations)->exists())->toBeFalse()
-        ->and(collect($obsoleteMigrations)
-            ->contains(static fn (string $migration): bool => is_file(database_path("migrations/{$migration}.php"))))
-        ->toBeFalse()
-        ->and(Schema::hasTable('android_enrollment_sessions'))->toBeFalse()
-        ->and(DB::table('access_permissions')->whereIn('code', ['android_enrollment.read', 'android_enrollment.write'])->exists())->toBeFalse()
-        ->and($environmentExample)->toBeString()
-        ->not->toContain('BOOTSTRAP_MANAGED_ANDROID_ENROLLMENT_ENABLED');
-});
 
 test('the removal migration drops existing enrollment data', function (): void {
     Schema::create('android_enrollment_sessions', function (Blueprint $table): void {

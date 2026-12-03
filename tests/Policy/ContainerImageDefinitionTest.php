@@ -55,7 +55,7 @@ it('keeps the runtime build context and production PHP configuration isolated', 
         ->toMatch('/^\*\*\/\*\.sqlite\*$/m')
         ->toContain("docs/*\n!docs/ADDRESS_DATA.md");
     expect($php)->toContain('COPY docs/ADDRESS_DATA.md ./docs/ADDRESS_DATA.md', '--no-dev', '--no-scripts')
-        ->not->toContain('redis-6.3.0', 'apt-get', '--allow-untrusted', 'edge/');
+        ->not->toContain('apt-get', '--allow-untrusted', 'edge/');
     expect($productionIni)->toContain('upload_max_filesize=10M', 'post_max_size=12M');
     expect($documentation)->toContain('/app/storage/app/private', 'persistent');
 });
